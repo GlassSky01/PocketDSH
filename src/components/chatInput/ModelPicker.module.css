@@ -1,0 +1,135 @@
+/* Composer picker layout adapted from DeepSeek Harness ModelSelect.module.css (MIT). */
+.trigger[aria-haspopup='dialog'] {
+  flex-shrink: 1;
+  min-width: 0;
+  max-width: 235px;
+}
+.triggerLabel,
+.value,
+.optionLabel {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.triggerEffort,
+.triggerChevron {
+  flex: none;
+  color: var(--dsw-alias-label-caption);
+}
+.triggerChevron {
+  display: flex;
+}
+.trigger[aria-expanded='true'] .triggerChevron {
+  transform: rotate(180deg);
+}
+.popup {
+  position: fixed;
+  z-index: 900;
+  box-sizing: border-box;
+  width: min(320px, calc(100vw - 16px));
+  max-height: min(360px, calc(100vh - 40px));
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 6px;
+  border: 1px solid var(--dsw-alias-border-l1);
+  border-radius: 16px;
+  background: var(--dsw-specific-menu);
+  box-shadow: 0 5px 22px rgb(0 0 0 / 9%);
+  color: var(--dsw-alias-label-primary);
+  font-size: 14px;
+}
+.popup:not([style]) {
+  visibility: hidden;
+}
+.row,
+.back,
+.manage {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 38px;
+  padding: 5px 8px;
+  text-align: start;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+}
+button.row,
+.back,
+.manage {
+  cursor: pointer;
+}
+.row > :first-child {
+  flex: none;
+}
+.row > .optionLabel {
+  flex: 1;
+}
+.row svg {
+  flex: none;
+}
+.row:disabled {
+  color: var(--dsw-alias-label-tertiary);
+  cursor: default;
+}
+.value {
+  margin-inline-start: auto;
+  color: var(--dsw-alias-label-tertiary);
+}
+.back {
+  justify-content: flex-start;
+}
+.back svg {
+  transform: rotate(180deg);
+}
+.groupTitle {
+  padding: 6px 8px 2px;
+  color: var(--dsw-alias-label-tertiary);
+  font-size: 12px;
+}
+.manage {
+  color: var(--dsw-alias-brand-text);
+}
+.trigger:hover,
+button.row:not(:disabled):hover,
+.back:hover,
+.manage:hover {
+  background: var(--dsw-alias-interactive-bg-hover);
+}
+.trigger:focus-visible,
+.popup button:focus-visible {
+  outline: 2px solid var(--dsw-alias-button-primary-fill);
+  outline-offset: -1px;
+}
+.teamSwitch {
+  position: relative;
+  width: 34px;
+  height: 20px;
+  padding: 0;
+  border: 0;
+  border-radius: 20px;
+  background: var(--dsw-alias-border-l3);
+}
+.teamSwitch::before {
+  content: '';
+  position: absolute;
+  inset: 3px auto 3px 3px;
+  width: 14px;
+  border-radius: 50%;
+  background: var(--dsw-specific-menu);
+}
+.error {
+  margin: 6px 8px;
+  color: var(--dsw-alias-state-error-primary);
+}
+@media (max-width: 350px) {
+  .triggerEffort {
+    display: none;
+  }
+}
