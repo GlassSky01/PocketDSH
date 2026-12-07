@@ -1,5 +1,5 @@
 import clsx from 'clsx'
-import { useState, type ReactNode } from 'react'
+import { Fragment, useLayoutEffect, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { useAnchoredPosition, useDismiss } from './anchored.js'
 import styles from './Menu.module.css'
@@ -9,7 +9,9 @@ export type MenuOption = {
   label: string
   icon: ReactNode
   danger?: boolean
-  onSelect: () => void
+  separatorBefore?: boolean
+  disabledReason?: string
+  onSelect?: () => void
 }
 
 /** 点击触发，向下展开；点外部或 Esc 关闭 */
@@ -25,9 +27,16 @@ export const Menu = ({
   // 左侧对齐并再左移 5px，让菜单文字与触发元素图标对齐
   const { anchorRef, floatingRef, position } = useAnchoredPosition<HTMLSpanElement, HTMLDivElement>(
     open,
-    { align: 'start', alignOffset: -5, offset: 4 }
+    { align: 'start', alignOffset: -5, offset: 4, maxHeight: 400 }
   )
   useDismiss(open, [anchorRef, floatingRef], close)
+  useLayoutEffect(() => {
+    if (open) {
+      floatingRef.current
+        ?.querySelector<HTMLButtonElement>('button:not([aria-disabled="true"])')
+        ?.focus()
+    }
+  }, [open, floatingRef])
 
   return (
     <>
@@ -41,20 +50,47 @@ export const Menu = ({
               className={styles.menu}
               style={position ?? undefined}
               role="menu"
+              onKeyDown={(event) => {
+                if (event.key === 'Escape') {
+                  anchorRef.current?.querySelector('button')?.focus()
+                }
+                if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+                  const items = Array.from(
+                    event.currentTarget.querySelectorAll<HTMLButtonElement>(
+                      'button:not([aria-disabled="true"])'
+                    )
+                  )
+                  const index = items.findIndex((item) => item === document.activeElement)
+                  const direction = event.key === 'ArrowDown' ? 1 : -1
+                  event.preventDefault()
+                  items[(index + direction + items.length) % items.length]?.focus()
+                }
+              }}
             >
               {options.map((option) => (
-                <div
-                  key={option.key}
-                  role="menuitem"
-                  className={clsx(styles.option, option.danger && styles.danger)}
-                  onClick={() => {
-                    setOpen(false)
-                    option.onSelect()
-                  }}
-                >
-                  <span className={styles.icon}>{option.icon}</span>
-                  {option.label}
-                </div>
+                <Fragment key={option.key}>
+                  {option.separatorBefore ? (
+                    <div className={styles.separator} role="separator" />
+                  ) : null}
+                  <button
+                    type="button"
+                    role="menuitem"
+                    aria-disabled={Boolean(option.disabledReason) || undefined}
+                    aria-description={option.disabledReason}
+                    tabIndex={option.disabledReason ? -1 : undefined}
+                    title={option.disabledReason}
+                    className={clsx(styles.option, option.danger && styles.danger)}
+                    onClick={() => {
+                      if (!option.disabledReason) {
+                        setOpen(false)
+                        option.onSelect?.()
+                      }
+                    }}
+                  >
+                    <span className={styles.icon}>{option.icon}</span>
+                    {option.label}
+                  </button>
+                </Fragment>
               ))}
             </div>,
             document.body

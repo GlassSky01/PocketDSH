@@ -64,8 +64,8 @@ export const App = () => {
   useEffect(closeSearchPanel, [activeId])
   // 切换会话时停止朗读
   useEffect(stopReadAloud, [activeId])
-  // 移动端选中会话、切换布局后收起抽屉
-  useEffect(closeMobileSider, [activeId, isMobile])
+  // 选中会话和开启新对话由侧栏收起抽屉；切换工作区时保留侧栏供浏览。
+  useEffect(closeMobileSider, [isMobile])
 
   useEffect(() => {
     void initChat()

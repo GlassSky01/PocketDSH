@@ -14,6 +14,7 @@ import {
 } from '../attachments.js'
 import { useSettings } from '../settings.js'
 import { getSystemPrompt } from '../presetSettings.js'
+import { useWorkspaceSettings } from '../workspaceSettings.js'
 import {
   chooseModel,
   getModelConnection,
@@ -27,9 +28,10 @@ import { appendBranch, getVisibleMessages, normalizeSession, selectVersion } fro
 import * as db from './db.js'
 import {
   clearAllDrafts,
-  clearDraft,
   clearSentDraft,
+  clearSessionDraft,
   getDraft,
+  getDraftId,
   prepareDraftMessage,
 } from './drafts.js'
 import { createLatestReminder } from './latestReminder.js'
@@ -47,6 +49,7 @@ import {
   type Message,
   type Session,
   type SessionSummary,
+  type SessionListPatch,
   type UserMessage,
 } from './types.js'
 
@@ -135,7 +138,12 @@ const getStreamController = (id: string) => {
 }
 
 const sameSummary = (a: SessionSummary, b: SessionSummary) =>
-  a.title === b.title && a.createdAt === b.createdAt && a.updatedAt === b.updatedAt
+  a.title === b.title &&
+  a.createdAt === b.createdAt &&
+  a.updatedAt === b.updatedAt &&
+  a.workspaceId === b.workspaceId &&
+  !!a.pinned === !!b.pinned &&
+  !!a.archived === !!b.archived
 
 const sessionAccess = new Map<string, number>()
 const unsavedSessions = new Set<string>()
@@ -492,25 +500,80 @@ export const selectSession = (id: string) => {
   }
 }
 
-export const renameSession = (id: string, title: string) => {
+const updateSessionListFields = (id: string, patch: SessionListPatch) => {
   if (get().importingHistory || deletingSessions.has(id)) {
     return
   }
-  const controller = getStreamController(id)
-  if (controller) {
-    titleRequests.delete(controller)
-  }
   if (getSession(id)) {
-    updateSession(id, (session) => ({ ...session, title }))
+    updateSession(id, (session) => ({ ...session, ...patch }))
     persist(id)
   } else {
     set((state) => ({
       sessions: state.sessions.map((session) =>
-        session.id === id ? { ...session, title } : session
+        session.id === id ? { ...session, ...patch } : session
       ),
     }))
-    void db.renameSession(id, title).catch(db.reportStorageError('rename session'))
+    void db.updateSessionListFields(id, patch).catch(db.reportStorageError('update session metadata'))
   }
+}
+
+export const renameSession = (id: string, title: string) => {
+  const controller = getStreamController(id)
+  if (controller) {
+    titleRequests.delete(controller)
+  }
+  updateSessionListFields(id, { title })
+}
+
+export const setSessionPinned = (id: string, pinned: boolean) => {
+  if (!get().sessions.find((session) => session.id === id)?.archived) {
+    updateSessionListFields(id, { pinned })
+  }
+}
+
+export const setSessionArchived = (id: string, archived: boolean) => {
+  if (get().importingHistory || deletingSessions.has(id)) {
+    return
+  }
+  updateSessionListFields(id, archived ? { archived, pinned: false } : { archived })
+  if (archived && get().activeId === id) {
+    newChat()
+  }
+}
+
+/** 快照化源会话并复用本地附件引用；源会话可以继续生成。 */
+export const forkSession = async (id: string, title: (source: string) => string) => {
+  if (get().importingHistory || deletingSessions.has(id)) {
+    return null
+  }
+  const epoch = historyEpoch
+  streamFlushes.get(id)?.()
+  const source = getSession(id) ?? (await db.loadSession(id))
+  const summary = get().sessions.find((session) => session.id === id)
+  if (!source || !summary || epoch !== historyEpoch || get().importingHistory || deletingSessions.has(id)) {
+    return null
+  }
+  const now = Date.now()
+  const fork: Session = {
+    ...settleInterrupted(normalizeSession(source)),
+    id: createId(),
+    title: title(summary.title),
+    createdAt: now,
+    updatedAt: now,
+    pinned: false,
+    archived: false,
+  }
+  const files = pendingFiles.get(id)
+  if (files) {
+    pendingFiles.set(fork.id, files)
+  }
+  touchSession(fork.id)
+  set((state) => ({
+    sessions: [toSessionSummary(fork), ...state.sessions],
+    sessionCache: { ...state.sessionCache, [fork.id]: fork },
+  }))
+  persist(fork.id)
+  return fork.id
 }
 
 /**
@@ -544,7 +607,7 @@ const removeSessionData = async (id: string): Promise<boolean> => {
     sessionAccess.delete(id)
     unsavedSessions.delete(id)
     pendingFiles.delete(id)
-    clearDraft(id)
+    clearSessionDraft(id)
     set((state) => ({
       sessions: state.sessions.filter((session) => session.id !== id),
       sessionCache: Object.fromEntries(
@@ -585,7 +648,9 @@ export const sendMessage = (targetSessionId: string | null) => {
   if (get().importingHistory || !get().ready) {
     return false
   }
-  const prepared = prepareDraftMessage(getDraft(targetSessionId), useUploads.getState().tasks)
+  const workspaceId = useWorkspaceSettings.getState().activeId
+  const draftId = getDraftId(targetSessionId, workspaceId)
+  const prepared = prepareDraftMessage(getDraft(draftId), useUploads.getState().tasks)
   if (!prepared) {
     return false
   }
@@ -607,6 +672,7 @@ export const sendMessage = (targetSessionId: string | null) => {
       messages: [],
       rootMessageId: null,
       modelSelection: getSessionModelConnection(null).selection,
+      workspaceId,
     }
     sessionId = session.id
     touchSession(session.id)
@@ -649,7 +715,7 @@ export const sendMessage = (targetSessionId: string | null) => {
     ])
   }
   persist(sessionId)
-  clearSentDraft(targetSessionId)
+  clearSentDraft(draftId)
   void streamReply(sessionId, reply, { history, question })
   return true
 }

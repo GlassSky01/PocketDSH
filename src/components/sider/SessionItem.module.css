@@ -3,31 +3,43 @@
   display: flex;
   align-items: center;
   box-sizing: border-box;
-  height: 40px;
-  padding: 9px 6px 9px 10px;
-  border-radius: 12px;
+  min-height: 34px;
+  border-radius: 8px;
   font-size: 14px;
-  line-height: 22px;
   color: var(--dsw-alias-label-primary);
+
+  &.active,
+  &:hover,
+  &:focus-within {
+    background: var(--dsw-specific-sidebar-nav-item-hover);
+  }
+}
+
+.openSession {
+  display: flex;
+  align-items: center;
+  flex: 1;
+  min-width: 0;
+  min-height: inherit;
+  gap: 8px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: inherit;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: start;
   cursor: pointer;
+}
 
-  &.active {
-    background-color: var(--dsw-specific-sidebar-nav-item-active-accent);
-    color: var(--dsw-alias-brand-primary-invert);
-  }
+.openSession:focus-visible {
+  outline: 2px solid var(--dsw-alias-brand-primary);
+  outline-offset: -2px;
+}
 
-  @media (hover: hover) {
-    &:not(.active):hover {
-      background-color: var(--dsw-specific-sidebar-nav-item-hover);
-    }
-
-    &:hover,
-    &.active {
-      .action {
-        display: flex;
-      }
-    }
-  }
+.indented .openSession,
+.renameInput.indented {
+  padding-inline-start: 31px;
 }
 
 .title {
@@ -40,9 +52,40 @@
 }
 
 .action {
-  display: none;
+  display: flex;
   flex-shrink: 0;
-  margin-left: 4px;
+}
+
+.pinnedMark {
+  display: flex;
+  flex: none;
+  color: var(--dsw-alias-brand-primary);
+}
+
+@media (hover: none) {
+  .quickAction {
+    display: none;
+  }
+}
+
+.elapsed {
+  flex: none;
+  color: var(--dsw-alias-label-secondary);
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+@media (hover: hover) {
+  .item:not(:hover, :focus-within, :has(.action [aria-expanded='true'])) .action {
+    position: absolute;
+    inset-inline-end: 0;
+    opacity: 0;
+    pointer-events: none;
+  }
+
+  .item:is(:hover, :focus-within, :has(.action [aria-expanded='true'])) .elapsed {
+    display: none;
+  }
 }
 
 .renameInput {
@@ -59,18 +102,10 @@
   outline: none;
 }
 
-@media (hover: none) {
-  .action {
-    display: flex;
-  }
-}
-
 @media not all and (min-width: 768px) {
   .item {
-    height: 44px;
-    padding: 11px 6px 11px 12px;
-    border-radius: 16px;
-    font-size: 16px;
+    min-height: 40px;
+    font-size: 15px;
   }
 
   .title {
@@ -78,9 +113,6 @@
   }
 
   .renameInput {
-    height: 44px;
-    padding: 0 12px;
-    border-radius: 16px;
     font-size: 16px;
   }
 }

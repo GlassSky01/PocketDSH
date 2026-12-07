@@ -7,6 +7,7 @@ import {
   IconStopFill16,
 } from '../base/icons.js'
 import { setSearch, useSettings } from '../../services/settings.js'
+import { useWorkspaceSettings } from '../../services/workspaceSettings.js'
 import {
   resolveModel,
   supportsDeepSeekChatExtras,
@@ -24,6 +25,7 @@ import {
   addDraftFiles,
   EMPTY_DRAFT,
   getDraft,
+  getDraftId,
   prepareDraftMessage,
   removeDraftAttachment,
   retryDraftAttachment,
@@ -47,15 +49,16 @@ import styles from './ChatInput.module.css'
 
 /** 输入框与模型、搜索、附件、语音、发送和停止入口。 */
 export const ChatInput = memo(function ChatInput({ sessionId }: { sessionId: string | null }) {
+  const draftId = useWorkspaceSettings((state) => getDraftId(sessionId, state.activeId))
   // 切换目标时释放录音、转写和 DOM 状态；文字与附件由草稿服务保留。
-  return <Input key={sessionId === null ? 'new' : `session:${sessionId}`} sessionId={sessionId} />
+  return <Input key={draftId} sessionId={sessionId} draftId={draftId} />
 })
 
-const Input = ({ sessionId }: { sessionId: string | null }) => {
+const Input = ({ sessionId, draftId }: { sessionId: string | null; draftId: string }) => {
   const t = useTranslate()
-  const draft = useDrafts((state) => state.drafts.get(sessionId) ?? EMPTY_DRAFT)
+  const draft = useDrafts((state) => state.drafts.get(draftId) ?? EMPTY_DRAFT)
   const { text, attachments } = draft
-  const setText = (value: string) => setDraftText(sessionId, value)
+  const setText = (value: string) => setDraftText(draftId, value)
   const draftReady = useUploads((state) => prepareDraftMessage(draft, state.tasks) !== null)
   const streaming = useChatStore(
     (state) => sessionId !== null && Object.hasOwn(state.streaming, sessionId)
@@ -87,7 +90,7 @@ const Input = ({ sessionId }: { sessionId: string | null }) => {
     ) {
       return
     }
-    const error = addDraftFiles(sessionId, files, getSessionModelConnection(sessionId).apiKey)
+    const error = addDraftFiles(draftId, files, getSessionModelConnection(sessionId).apiKey)
     if (error) {
       showToast(error)
     }
@@ -95,25 +98,25 @@ const Input = ({ sessionId }: { sessionId: string | null }) => {
   const retryFile = useCallback(
     (id: string) => {
       if (supportsChatExtras && !useChatStore.getState().importingHistory && ensureApiKey(sessionId)) {
-        retryDraftAttachment(sessionId, id, getSessionModelConnection(sessionId).apiKey)
+        retryDraftAttachment(draftId, id, getSessionModelConnection(sessionId).apiKey)
       }
     },
-    [sessionId, supportsChatExtras]
+    [draftId, sessionId, supportsChatExtras]
   )
   const removeFile = useCallback(
     (id: string) => {
       if (!useChatStore.getState().importingHistory) {
-        removeDraftAttachment(sessionId, id)
+        removeDraftAttachment(draftId, id)
       }
     },
-    [sessionId]
+    [draftId]
   )
   const dragging = useFileDrop(acceptFiles)
 
   /** 转写结果插入到光标处，并把光标移到插入内容之后 */
   const voice = useVoiceInput(sessionId, (transcript) => {
     const textarea = textareaRef.current
-    const current = getDraft(sessionId).text
+    const current = getDraft(draftId).text
     const start = textarea?.selectionStart ?? current.length
     const end = textarea?.selectionEnd ?? current.length
     setText(current.slice(0, start) + transcript + current.slice(end))
@@ -145,7 +148,7 @@ const Input = ({ sessionId }: { sessionId: string | null }) => {
     if (
       useChatStore.getState().importingHistory ||
       voice.status !== 'idle' ||
-      !prepareDraftMessage(getDraft(sessionId), useUploads.getState().tasks)
+      !prepareDraftMessage(getDraft(draftId), useUploads.getState().tasks)
     ) {
       return
     }
