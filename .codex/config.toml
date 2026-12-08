@@ -1,0 +1,5 @@
+[mcp_servers.deepseek_worker]
+command = "node"
+args = [".codex/tools/deepseek-worker.mjs"]
+env_vars = ["POCKETDSH_WORKER_BASE_URL", "POCKETDSH_WORKER_MODEL", "POCKETDSH_WORKER_API_KEY"]
+tool_timeout_sec = 200
