@@ -307,7 +307,7 @@ const ProviderEditor = ({
   copy: Copy
   legacyKey: string | null
   onClose: () => void
-  onSave: (provider: ModelProvider) => void
+  onSave: (provider: ModelProvider, clearLegacyKey: boolean) => Promise<void>
 }) => {
   const providers = useModelSettings((state) => state.providers)
   const [draft, setDraft] = useState(provider)
@@ -318,6 +318,7 @@ const ProviderEditor = ({
   const [retries, setRetries] = useState(provider.maxRetries?.toString() ?? '')
   const [failure, setFailure] = useState('')
   const [loading, setLoading] = useState(false)
+  const [saving, setSaving] = useState(false)
   const [candidates, setCandidates] = useState<ModelEntry[] | null>(null)
   const controller = useRef<AbortController>()
   useEffect(() => () => controller.current?.abort(), [])
@@ -358,8 +359,11 @@ const ProviderEditor = ({
     })
   }
 
-  const submit = (event: FormEvent) => {
+  const submit = async (event: FormEvent) => {
     event.preventDefault()
+    if (saving) {
+      return
+    }
     const id = draft.id.trim()
     const ids = models.map((model) => model.id.trim())
     if (!/^[a-z][a-z0-9-]*$/.test(id)) {
@@ -381,27 +385,30 @@ const ProviderEditor = ({
     } else if (retries && (!/^\d+$/.test(retries) || Number(retries) > 10)) {
       setFailure(copy.invalidRetries)
     } else {
+      setSaving(true)
       try {
-        onSave({
-          ...draft,
-          id,
-          name: draft.name.trim() || id,
-          baseURL,
-          apiKey: key.trim() || (clearKey ? '' : storedKey),
-          maxRetries: retries ? Number(retries) : undefined,
-          models: models.map((model) => ({
-            id: model.id.trim(),
-            name: model.name.trim(),
-            image: model.image || undefined,
-            maxTokens: capacity(model.maxTokens),
-            contextWindow: capacity(model.contextWindow),
-          })),
-        })
-        if (official && legacyKey && (clearKey || key.trim() || baseURL === provider.baseURL)) {
-          setApiKey(null)
-        }
+        await onSave(
+          {
+            ...draft,
+            id,
+            name: draft.name.trim() || id,
+            baseURL,
+            apiKey: key.trim() || (clearKey ? '' : storedKey),
+            maxRetries: retries ? Number(retries) : undefined,
+            models: models.map((model) => ({
+              id: model.id.trim(),
+              name: model.name.trim(),
+              image: model.image || undefined,
+              maxTokens: capacity(model.maxTokens),
+              contextWindow: capacity(model.contextWindow),
+            })),
+          },
+          Boolean(official && legacyKey && (clearKey || key.trim() || baseURL === provider.baseURL))
+        )
       } catch (error) {
         setFailure(error instanceof Error ? error.message : String(error))
+      } finally {
+        setSaving(false)
       }
     }
   }
@@ -610,7 +617,7 @@ const ProviderEditor = ({
         <button type="button" className={styles.secondaryButton} onClick={onClose}>
           {copy.cancel}
         </button>
-        <button type="submit" className={styles.primaryButton} disabled={loading}>
+        <button type="submit" className={styles.primaryButton} disabled={loading || saving}>
           {creating ? copy.create : copy.apply}
         </button>
       </div>
@@ -645,16 +652,19 @@ export const ModelsSettings = () => {
   const [pageError, setPageError] = useState('')
   const available = catalog.filter(({ id }) => !providers.some((provider) => provider.id === id))
   const catalogProvider = available.find(({ id }) => id === catalogId) ?? available[0]
-  const save = (provider: ModelProvider) => {
-    saveProvider(provider)
+  const save = async (provider: ModelProvider, clearLegacyKey: boolean) => {
+    await saveProvider(provider)
+    if (clearLegacyKey) {
+      await setApiKey(null)
+    }
     setEditing(null)
     setAdding(false)
     setPageError('')
     setNotice(`${copy.saved} ${provider.name}`)
   }
-  const withStorage = (operation: () => void) => {
+  const withStorage = async (operation: () => Promise<void>) => {
     try {
-      operation()
+      await operation()
       setPageError('')
     } catch (error) {
       setPageError(error instanceof Error ? error.message : String(error))
@@ -837,8 +847,8 @@ export const ModelsSettings = () => {
                 className={styles.dangerButton}
                 type="button"
                 onClick={() =>
-                  withStorage(() => {
-                    removeProvider(deleting.id)
+                  void withStorage(async () => {
+                    await removeProvider(deleting.id)
                     setDeleting(null)
                   })
                 }

@@ -3,3 +3,6 @@ dist/
 .env*
 *.local
 /tmp/
+/android/.gradle/
+/android/**/build/
+/android/local.properties

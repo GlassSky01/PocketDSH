@@ -1,12 +1,11 @@
 import clsx from 'clsx'
 import { memo, useCallback, useEffect, useRef } from 'react'
 import {
-  IconGlobeLanguageOutline14,
   IconPaperclipOutline16,
   IconSendOutline16,
   IconStopFill16,
 } from '../base/icons.js'
-import { setSearch, useSettings } from '../../services/settings.js'
+import { isAndroidApp } from '../../services/android/bridge.js'
 import { useWorkspaceSettings } from '../../services/workspaceSettings.js'
 import {
   resolveModel,
@@ -34,7 +33,6 @@ import {
 } from '../../services/chat/drafts.js'
 import { stopReadAloud } from '../../services/speech/readAloud.js'
 import { IconButton } from '../base/IconButton.js'
-import { Tooltip } from '../base/Tooltip.js'
 import { ensureApiKey } from '../settings/settingsDialogState.js'
 import { DragMask, useFileDrop } from './DragMask.js'
 import { showToast } from '../base/toastState.js'
@@ -47,7 +45,10 @@ import { ModelPicker } from './ModelPicker.js'
 import { useTranslate } from '../../i18n/index.js'
 import styles from './ChatInput.module.css'
 
-/** 输入框与模型、搜索、附件、语音、发送和停止入口。 */
+const TEXT_FILE_TYPES = 'text/*,.txt,.md,.csv,.json,.jsonl,.xml,.yaml,.yml,.log,.ts,.tsx,.js,.java,.kt,.py'
+const MAX_DRAFT_FILE_BYTES = 128 * 1024
+
+/** 输入框与模型、附件、语音、发送和停止入口。 */
 export const ChatInput = memo(function ChatInput({ sessionId }: { sessionId: string | null }) {
   const draftId = useWorkspaceSettings((state) => getDraftId(sessionId, state.activeId))
   // 切换目标时释放录音、转写和 DOM 状态；文字与附件由草稿服务保留。
@@ -65,7 +66,6 @@ const Input = ({ sessionId, draftId }: { sessionId: string | null; draftId: stri
   )
   const importingHistory = useChatStore((state) => state.importingHistory)
   const isMobile = useIsMobile()
-  const search = useSettings((state) => state.search)
   const selection = useChatStore((state) =>
     sessionId === null ? undefined : state.sessionCache[sessionId]?.modelSelection
   )
@@ -76,18 +76,40 @@ const Input = ({ sessionId, draftId }: { sessionId: string | null; draftId: stri
   const supportsSpeech = useModelSettings((state) =>
     supportsDeepSeekSpeech(resolveModel(state, selection).provider)
   )
-  const searchEnabled = supportsChatExtras && search
-  const unavailableHint = supportsSpeech ? 'flashFeaturesOnly' : 'providerTextOnly'
   const fileInputRef = useRef<HTMLInputElement>(null)
   const textareaRef = useRef<HTMLTextAreaElement>(null)
 
-  const acceptFiles = (files: File[]) => {
+  const acceptFiles = async (files: File[]) => {
     if (
-      !supportsChatExtras ||
       files.length === 0 ||
-      useChatStore.getState().importingHistory ||
-      !ensureApiKey(sessionId)
+      useChatStore.getState().importingHistory
     ) {
+      return
+    }
+    if (!supportsChatExtras) {
+      if (!isAndroidApp) {
+        return
+      }
+      try {
+        if (files.reduce((total, file) => total + file.size, 0) > MAX_DRAFT_FILE_BYTES) {
+          throw new Error('Selected text is too large.')
+        }
+        const textFiles = await Promise.all(files.map(async (file) => {
+          const content = new TextDecoder('utf-8', { fatal: true }).decode(await file.arrayBuffer())
+          if (content.includes('\u0000')) {
+            throw new Error('The selected file is not text.')
+          }
+          return `[${t('uploadFile')} ${JSON.stringify(file.name)}]\n${content}`
+        }))
+        if (!useChatStore.getState().importingHistory) {
+          setText([getDraft(draftId).text, ...textFiles].filter(Boolean).join('\n\n'))
+        }
+      } catch {
+        showToast({ key: 'workspaceTextFileFailed', type: 'error' })
+      }
+      return
+    }
+    if (!ensureApiKey(sessionId)) {
       return
     }
     const error = addDraftFiles(draftId, files, getSessionModelConnection(sessionId).apiKey)
@@ -214,19 +236,6 @@ const Input = ({ sessionId, draftId }: { sessionId: string | null; draftId: stri
       <div className={styles.functionRow}>
         <div className={styles.toggles}>
           <ModelPicker sessionId={sessionId} />
-          <Tooltip content={t(supportsChatExtras ? 'deactivatedSearchTooltip' : unavailableHint)}>
-            <button
-              type="button"
-              className={clsx(styles.toggle, searchEnabled && styles.selected)}
-              aria-label={t('search')}
-              disabled={!supportsChatExtras}
-              aria-pressed={searchEnabled}
-              onClick={() => setSearch(!search)}
-            >
-              <IconGlobeLanguageOutline14 />
-              <span className={styles.toggleLabel}>{t('search')}</span>
-            </button>
-          </Tooltip>
         </div>
         <div className={styles.right}>
           <VoiceButton
@@ -246,16 +255,20 @@ const Input = ({ sessionId, draftId }: { sessionId: string | null; draftId: stri
             size="m"
             tone="primary"
             icon={<IconPaperclipOutline16 />}
-            tooltip={t('uploadFile')}
-            disabled={importingHistory || !supportsChatExtras}
-            onClick={() => ensureApiKey(sessionId) && fileInputRef.current?.click()}
+            tooltip={t(supportsChatExtras ? 'uploadFile' : 'workspaceOpenTextFile')}
+            disabled={importingHistory || (!isAndroidApp && !supportsChatExtras)}
+            onClick={() => {
+              if (!supportsChatExtras || ensureApiKey(sessionId)) {
+                fileInputRef.current?.click()
+              }
+            }}
           />
           <input
             ref={fileInputRef}
             type="file"
             multiple
             hidden
-            accept={ACCEPT}
+            accept={supportsChatExtras ? ACCEPT : TEXT_FILE_TYPES}
             onChange={(event) => {
               acceptFiles(Array.from(event.target.files ?? []))
               event.target.value = ''

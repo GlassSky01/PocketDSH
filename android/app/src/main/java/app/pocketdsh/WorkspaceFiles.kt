@@ -1,0 +1,79 @@
+package app.pocketdsh
+
+import android.content.Context
+import java.io.ByteArrayOutputStream
+import java.io.InputStream
+import java.io.OutputStream
+import java.nio.ByteBuffer
+
+internal interface WorkspaceStorage {
+    fun list(): List<String>
+    fun exists(path: String): Boolean
+    fun open(path: String): InputStream
+    fun write(path: String, writer: (OutputStream) -> Unit)
+    fun location(): String
+    fun listFolder(path: String): List<String>
+    fun createFolder(path: String): String
+    fun renameFolder(path: String, name: String): String
+    fun moveFolder(path: String, destination: String): String
+}
+
+private val workspaceIdPattern = Regex("[A-Za-z0-9-]{1,80}")
+internal fun validateWorkspaceId(id: String): String =
+    id.also { require(workspaceIdPattern.matches(it)) { "Invalid workspace ID" } }
+
+internal fun validPathPart(part: String): Boolean =
+    part.isNotBlank() && part !in setOf(".", "..") && !part.startsWith(".incoming-") &&
+        part.none { it == '/' || it == '\\' || it.isISOControl() }
+
+internal fun workspacePath(path: String): List<String> =
+    path.split('/').also { require(it.size <= 13 && it.all(::validPathPart)) { "Provide a relative file path inside this workspace." } }
+
+internal object WorkspaceFiles {
+    private const val MAX_TEXT_BYTES = 262_144
+
+    fun storage(context: Context, id: String): DocumentWorkspaceStorage =
+        DocumentWorkspaceStorage(context.contentResolver, WorkspaceFolderBindings(context).requireFolder(id))
+
+    fun readText(storage: WorkspaceStorage, path: String): String {
+        val output = ByteArrayOutputStream()
+        storage.open(path).use { input ->
+            val buffer = ByteArray(8192)
+            while (true) {
+                val size = input.read(buffer)
+                if (size < 0) break
+                require(output.size() + size <= MAX_TEXT_BYTES) { "The text file is larger than 256 KiB." }
+                output.write(buffer, 0, size)
+            }
+        }
+        return Charsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(output.toByteArray())).toString().also {
+            require('\u0000' !in it) { "The selected file is not plain text." }
+        }
+    }
+
+    @Synchronized
+    fun writeText(storage: WorkspaceStorage, path: String, text: String): String {
+        val bytes = text.toByteArray(Charsets.UTF_8)
+        require(bytes.size <= MAX_TEXT_BYTES) { "Text output cannot exceed 256 KiB." }
+        val previous = if (storage.exists(path)) readText(storage, path) else null
+        try {
+            storage.write(path) { it.write(bytes) }
+        } catch (error: Exception) {
+            if (previous != null) {
+                runCatching { storage.write(path) { it.write(previous.toByteArray(Charsets.UTF_8)) } }
+            }
+            throw error
+        }
+        return "Saved $path (${bytes.size} bytes)."
+    }
+
+    fun searchText(storage: WorkspaceStorage, query: String): String {
+        require(query.isNotBlank()) { "A search query is required." }
+        return storage.list().asSequence().take(200).flatMap { path ->
+            val text = runCatching { readText(storage, path) }.getOrNull().orEmpty()
+            text.lineSequence().mapIndexedNotNull { index, line ->
+                if (line.contains(query, ignoreCase = true)) "$path:${index + 1}: ${line.take(300)}" else null
+            }
+        }.take(60).joinToString("\n").ifEmpty { "No matching lines." }
+    }
+}

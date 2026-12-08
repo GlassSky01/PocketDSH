@@ -18,9 +18,11 @@ export type MenuOption = {
 export const Menu = ({
   options,
   children,
+  variant,
 }: {
   options: MenuOption[]
   children: (props: { open: boolean; toggle: () => void }) => ReactNode
+  variant?: 'workspace'
 }) => {
   const [open, setOpen] = useState(false)
   const close = () => setOpen(false)
@@ -47,7 +49,7 @@ export const Menu = ({
         ? createPortal(
             <div
               ref={floatingRef}
-              className={styles.menu}
+              className={clsx(styles.menu, variant === 'workspace' && styles.workspaceMenu)}
               style={position ?? undefined}
               role="menu"
               onKeyDown={(event) => {

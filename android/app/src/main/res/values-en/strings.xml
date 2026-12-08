@@ -1,0 +1,5 @@
+<resources>
+    <string name="stream_channel">Model requests</string>
+    <string name="stream_running">Receiving the model reply</string>
+    <string name="stream_finished">Model request finished</string>
+</resources>

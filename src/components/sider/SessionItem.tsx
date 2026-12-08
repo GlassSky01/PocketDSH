@@ -5,7 +5,6 @@ import {
   IconCopyOutline16,
   IconEditOutline16,
   IconEllipsisOutline16,
-  IconRightUpOutline14,
   IconTrashOutline16,
 } from '../base/icons.js'
 import {
@@ -15,11 +14,14 @@ import {
   setSessionPinned,
 } from '../../services/chat/store.js'
 import type { SessionSummary } from '../../services/chat/types.js'
+import { isAndroidApp } from '../../services/android/bridge.js'
+import { useWorkspaceSettings } from '../../services/workspaceSettings.js'
 import { copyText } from '../../utils/clipboard.js'
 import { IconButton } from '../base/IconButton.js'
 import { Menu } from '../base/Menu.js'
 import { showToast } from '../base/toastState.js'
 import { WorkspaceIcon } from './WorkspaceIcon.js'
+import { revealWorkspaceFolder } from './revealWorkspaceFolder.js'
 import styles from './SessionItem.module.css'
 
 export const SessionItem = memo(function SessionItem({
@@ -40,6 +42,9 @@ export const SessionItem = memo(function SessionItem({
   onDelete: () => void
 }) {
   const t = useTranslate()
+  const folderId = useWorkspaceSettings((state) =>
+    state.custom.find(({ id }) => id === session.workspaceId)?.id
+  )
   const [editing, setEditing] = useState(false)
   const [forking, setForking] = useState(false)
   const displayTitle = session.title || t('untitledChat')
@@ -151,10 +156,13 @@ export const SessionItem = memo(function SessionItem({
               },
             },
             {
-              key: 'open-in-app',
-              label: t('workspaceOpenInApp'),
-              icon: <IconRightUpOutline14 />,
-              disabledReason: t('workspaceNativeUnavailable'),
+              key: 'reveal',
+              label: t('workspaceRevealFolder'),
+              icon: <WorkspaceIcon name="closed" />,
+              disabledReason: !isAndroidApp
+                ? t('workspaceNativeUnavailable')
+                : folderId ? undefined : t('workspaceToolsNeedsFolder'),
+              onSelect: folderId ? () => revealWorkspaceFolder(folderId) : undefined,
             },
             {
               key: 'archive',

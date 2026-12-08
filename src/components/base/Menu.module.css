@@ -51,6 +51,17 @@
   border-top: 1px solid var(--dsw-alias-border-l2);
 }
 
+.workspaceMenu {
+  min-width: 172px;
+  padding: 6px;
+  border-radius: 16px;
+
+  .option {
+    min-height: 42px;
+    font-size: 15px;
+  }
+}
+
 .icon {
   display: flex;
   font-size: 16px;

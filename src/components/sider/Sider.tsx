@@ -12,6 +12,7 @@ import {
 } from '../base/icons.js'
 import { WorkspaceIcon } from './WorkspaceIcon.js'
 import { setSiderCollapsed } from '../../services/settings.js'
+import { callAndroid, isAndroidApp } from '../../services/android/bridge.js'
 import {
   createWorkspace,
   DEFAULT_WORKSPACE_ID,
@@ -23,14 +24,16 @@ import {
 } from '../../services/workspaceSettings.js'
 import { newChat, removeSession, selectSession, useChatStore } from '../../services/chat/store.js'
 import type { SessionSummary } from '../../services/chat/types.js'
+import { createId } from '../../utils/id.js'
 import { Button } from '../base/Button.js'
 import { IconButton } from '../base/IconButton.js'
-import { Menu } from '../base/Menu.js'
+import { Menu, type MenuOption } from '../base/Menu.js'
 import { Modal } from '../base/Modal.js'
 import { showToast } from '../base/toastState.js'
 import { openSettings } from '../settings/settingsDialogState.js'
 import { closeMobileSider, useMobileSider } from './mobileSiderState.js'
 import { SessionItem } from './SessionItem.js'
+import { revealWorkspaceFolder } from './revealWorkspaceFolder.js'
 import styles from './Sider.module.css'
 
 /** 侧边栏按工作区显示会话，也可切换到按最近活动排列的列表。 */
@@ -44,6 +47,7 @@ export const Sider = ({ mobile = false }: { mobile?: boolean }) => {
   const [groupByWorkspace, setGroupByWorkspace] = useState(true)
   const [archivedView, setArchivedView] = useState(false)
   const [creatingWorkspace, setCreatingWorkspace] = useState(false)
+  const [pickingFolder, setPickingFolder] = useState(false)
   const [renamingWorkspace, setRenamingWorkspace] = useState<Workspace | null>(null)
   const [deletingWorkspace, setDeletingWorkspace] = useState<Workspace | null>(null)
   const [now, setNow] = useState(Date.now)
@@ -53,7 +57,10 @@ export const Sider = ({ mobile = false }: { mobile?: boolean }) => {
   const searchToggle = useRef<HTMLButtonElement>(null)
   const query = searchText.trim().toLowerCase()
   const { groups, results } = useMemo(() => {
-    const folders = [{ id: DEFAULT_WORKSPACE_ID, name: t('workspaceDefault') }, ...workspaces]
+    const folders = [
+      { id: DEFAULT_WORKSPACE_ID, name: t(isAndroidApp ? 'workspaceUnassigned' : 'workspaceDefault') },
+      ...workspaces.map((workspace) => ({ ...workspace, name: workspace.name || t('workspaceDefault') })),
+    ]
     const groups = folders.map((folder) => ({ ...folder, sessions: [] as SessionSummary[] }))
     const byId = new Map(groups.map((group) => [group.id, group]))
     const sorted = sessions.filter((session) => Boolean(session.archived) === archivedView)
@@ -116,6 +123,70 @@ export const Sider = ({ mobile = false }: { mobile?: boolean }) => {
       closeMobileSider()
     }
   }
+
+  const finishWorkspaceCreation = () => {
+    setCreatingWorkspace(false)
+    closeSearch()
+    setArchivedView(false)
+    setGroupByWorkspace(true)
+    setExpanded((previous) => new Set([...previous, useWorkspaceSettings.getState().activeId]))
+    newChat()
+  }
+
+  const chooseWorkspaceFolder = async () => {
+    if (pickingFolder || importingHistory) {
+      return
+    }
+    const id = createId()
+    setPickingFolder(true)
+    try {
+      const result = await callAndroid<{ name: string } | { cancelled: true }>(
+        'workspace.pickFolder',
+        { id },
+        null
+      )
+      if ('cancelled' in result) {
+        return
+      }
+      try {
+        createWorkspace(result.name, id)
+      } catch {
+        await callAndroid('workspace.detachFolder', { id }).catch(() => {})
+        showToast({ key: 'workspaceSaveFailed', type: 'error' })
+        return
+      }
+      finishWorkspaceCreation()
+    } catch {
+      showToast({ key: 'workspaceChooseFolderFailed', type: 'error' })
+    } finally {
+      setPickingFolder(false)
+    }
+  }
+
+  const workspaceOptions = (workspace: Workspace): MenuOption[] =>
+    workspace.id === DEFAULT_WORKSPACE_ID ? [] : [
+      {
+        key: 'rename',
+        label: t('sessionItemMenuRenameOption'),
+        icon: <IconEditOutline16 />,
+        onSelect: () => setRenamingWorkspace(workspace),
+      },
+      {
+        key: 'reveal',
+        label: t('workspaceRevealFolder'),
+        icon: <WorkspaceIcon name="closed" />,
+        disabledReason: isAndroidApp ? undefined : t('workspaceNativeUnavailable'),
+        onSelect: () => revealWorkspaceFolder(workspace.id),
+      },
+      {
+        key: 'delete',
+        label: t('workspaceDelete'),
+        icon: <IconTrashOutline16 />,
+        onSelect: () => setDeletingWorkspace(workspace),
+        danger: true,
+        separatorBefore: true,
+      },
+    ]
 
   const renderSession = (session: SessionSummary, owner: string, indented: boolean) => (
     <SessionItem
@@ -242,8 +313,8 @@ export const Sider = ({ mobile = false }: { mobile?: boolean }) => {
             className={styles.workspaceAction}
             aria-label={t('workspaceCreate')}
             title={t('workspaceCreate')}
-            disabled={importingHistory}
-            onClick={() => setCreatingWorkspace(true)}
+            disabled={importingHistory || pickingFolder}
+            onClick={() => isAndroidApp ? void chooseWorkspaceFolder() : setCreatingWorkspace(true)}
           >
             <WorkspaceIcon name="add" />
           </button>
@@ -271,7 +342,9 @@ export const Sider = ({ mobile = false }: { mobile?: boolean }) => {
       <div className={styles.listWrap}>
         <div className={styles.list}>
           {query &&
-          (groupByWorkspace && !archivedView ? groups.length === 0 : results.length === 0) ? (
+          (groupByWorkspace && !archivedView
+            ? !groups.some((group) => !isAndroidApp || group.id !== DEFAULT_WORKSPACE_ID || group.sessions.length)
+            : results.length === 0) ? (
             <p className={styles.noResults}>{t('noMatchingSessions')}</p>
           ) : null}
           {archivedView && !query && !results.length ? (
@@ -279,8 +352,12 @@ export const Sider = ({ mobile = false }: { mobile?: boolean }) => {
           ) : null}
           {groupByWorkspace && !archivedView
             ? groups.map((group) => {
+                if (isAndroidApp && group.id === DEFAULT_WORKSPACE_ID) {
+                  return group.sessions.map((session) => renderSession(session, group.id, false))
+                }
                 const active = workspaceId === group.id
                 const open = Boolean(query) || expanded.has(group.id)
+                const options = workspaceOptions(group)
                 return (
                   <div key={group.id}>
                     <div className={styles.folderLine}>
@@ -311,31 +388,8 @@ export const Sider = ({ mobile = false }: { mobile?: boolean }) => {
                         <span>{group.name}</span>
                       </button>
                       <div className={styles.folderActions}>
-                        {group.id !== DEFAULT_WORKSPACE_ID ? (
-                          <Menu
-                            options={[
-                              {
-                                key: 'rename',
-                                label: t('sessionItemMenuRenameOption'),
-                                icon: <IconEditOutline16 />,
-                                onSelect: () => setRenamingWorkspace(group),
-                              },
-                              {
-                                key: 'reveal',
-                                label: t('workspaceRevealFolder'),
-                                icon: <WorkspaceIcon name="closed" />,
-                                disabledReason: t('workspaceNativeUnavailable'),
-                              },
-                              {
-                                key: 'delete',
-                                label: t('workspaceDelete'),
-                                icon: <IconTrashOutline16 />,
-                                onSelect: () => setDeletingWorkspace(group),
-                                danger: true,
-                                separatorBefore: true,
-                              },
-                            ]}
-                          >
+                        {options.length ? (
+                          <Menu options={options} variant="workspace">
                             {({ open, toggle }) => (
                               <IconButton
                                 icon={<IconEllipsisOutline16 />}
@@ -378,16 +432,7 @@ export const Sider = ({ mobile = false }: { mobile?: boolean }) => {
       {creatingWorkspace ? (
         <WorkspaceNameDialog
           onClose={() => setCreatingWorkspace(false)}
-          onSaved={() => {
-            setCreatingWorkspace(false)
-            closeSearch()
-            setArchivedView(false)
-            setGroupByWorkspace(true)
-            setExpanded(
-              (previous) => new Set([...previous, useWorkspaceSettings.getState().activeId])
-            )
-            newChat()
-          }}
+          onSaved={finishWorkspaceCreation}
         />
       ) : null}
       {renamingWorkspace ? (
@@ -413,6 +458,11 @@ export const Sider = ({ mobile = false }: { mobile?: boolean }) => {
                 onClick={() => {
                   try {
                     removeWorkspace(deletingWorkspace.id)
+                    if (isAndroidApp) {
+                      void callAndroid('workspace.detachFolder', { id: deletingWorkspace.id }).catch(
+                        () => showToast({ key: 'workspaceSaveFailed', type: 'error' })
+                      )
+                    }
                     setExpanded(
                       (previous) =>
                         new Set(
@@ -436,7 +486,7 @@ export const Sider = ({ mobile = false }: { mobile?: boolean }) => {
             </>
           }
         >
-          {t('workspaceDeleteDescription', { title: deletingWorkspace.name })}
+          {t(isAndroidApp ? 'workspaceDeleteFolderDescription' : 'workspaceDeleteDescription', { title: deletingWorkspace.name })}
         </Modal>
       ) : null}
       {deleting ? (

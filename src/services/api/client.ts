@@ -1,4 +1,5 @@
 import { translate, type TranslationMessage } from '../../i18n/index.js'
+import { fetchWithAndroid, type AndroidRequestInit } from '../android/network.js'
 import { resizeUploadImage } from '../../utils/resizeUploadImage.js'
 import { readMessageEvent } from './parseEvent.js'
 import { readServerSentEvents } from './sse.js'
@@ -67,10 +68,10 @@ const readErrorResponse = async (
   return new ApiError(kind, message, response.status)
 }
 
-export const request = async (url: string, init: RequestInit): Promise<Response> => {
+export const request = async (url: string, init: AndroidRequestInit): Promise<Response> => {
   let response: Response
   try {
-    response = await fetch(url, init)
+    response = await fetchWithAndroid(url, init)
   } catch (error) {
     if (init.signal?.aborted) {
       throw error
@@ -149,7 +150,8 @@ export async function* streamMessage(
   signal: AbortSignal,
   endpoint = `${ANTHROPIC_BASE_URL}/messages`,
   generic = false,
-  maxTokens?: number
+  maxTokens?: number,
+  workspaceId?: string
 ): AsyncGenerator<MessageStreamEvent> {
   const response = await request(endpoint, {
     method: 'POST',
@@ -172,6 +174,7 @@ export async function* streamMessage(
         : { ...body, ...(maxTokens !== undefined ? { max_tokens: maxTokens } : {}), stream: true }
     ),
     signal,
+    workspace: workspaceId ? { id: workspaceId, openAI: false } : undefined,
   })
   const contentType = response.headers.get('Content-Type') ?? ''
   if (!response.body || !contentType.includes('text/event-stream')) {

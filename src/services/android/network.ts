@@ -1,0 +1,100 @@
+import { callAndroid, isAndroidApp } from './bridge.js'
+
+type Packet = {
+  response?: { status: number; contentType: string }
+  chunk: string
+  done: boolean
+}
+
+export type AndroidRequestInit = RequestInit & { workspace?: { id: string; openAI: boolean } }
+
+const pause = () => new Promise<void>((resolve) => window.setTimeout(resolve, 100))
+
+export const fetchWithAndroid = async (
+  url: string,
+  init: AndroidRequestInit
+): Promise<Response> => {
+  if (!isAndroidApp || (init.body != null && typeof init.body !== 'string')) {
+    return fetch(url, init)
+  }
+
+  const { signal } = init
+  signal?.throwIfAborted()
+  const id = crypto.randomUUID()
+  const headers = new Headers(init.headers)
+  let released = false
+  let started = false
+  const release = () => {
+    if (!released && started) {
+      released = true
+      signal?.removeEventListener('abort', release)
+      void callAndroid('network.release', { id }).catch(() => {})
+    }
+  }
+  signal?.addEventListener('abort', release, { once: true })
+
+  let offset = 0
+  const poll = async () => {
+    signal?.throwIfAborted()
+    return callAndroid<Packet>('network.poll', { id, offset })
+  }
+  try {
+    // Mark it pending before invoking the bridge so AbortSignal can cancel a scheduled request.
+    started = true
+    await callAndroid('network.start', {
+      id,
+      url,
+      method: init.method ?? 'GET',
+      headers: Object.fromEntries(headers),
+      body: init.body ?? '',
+      foreground: headers.get('Accept')?.includes('text/event-stream') ?? false,
+      workspace: init.workspace,
+    })
+    let first: Packet | undefined = await poll()
+    while (!first.response && !first.done) {
+      await pause()
+      first = await poll()
+    }
+    const response = first.response
+    if (!response) {
+      throw new Error('The Android request ended before sending a response.')
+    }
+    const options: ResponseInit = {
+      status: response.status,
+      headers: response.contentType ? { 'Content-Type': response.contentType } : undefined,
+    }
+    if ([204, 205, 304].includes(response.status)) {
+      release()
+      return new Response(null, options)
+    }
+    const stream = new ReadableStream<Uint8Array>({
+      async pull(controller) {
+        try {
+          let packet = first ?? (await poll())
+          first = undefined
+          while (!packet.chunk && !packet.done) {
+            await pause()
+            packet = await poll()
+          }
+          if (packet.chunk) {
+            const bytes = Uint8Array.from(atob(packet.chunk), (char) => char.charCodeAt(0))
+            offset += bytes.length
+            controller.enqueue(bytes)
+          }
+          if (packet.done) {
+            release()
+            controller.close()
+          }
+        } catch (error) {
+          release()
+          controller.error(signal?.aborted ? signal.reason : error)
+        }
+      },
+      cancel: release,
+    })
+    return new Response(stream, options)
+  } catch (error) {
+    release()
+    throw signal?.aborted ? signal.reason : error
+  }
+}

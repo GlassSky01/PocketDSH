@@ -1,4 +1,6 @@
 import { create } from 'zustand'
+import { isAndroidApp } from './android/bridge.js'
+import { readAndroidKey, saveAndroidKey } from './android/credentials.js'
 
 export type ModelProtocol = 'deepseek' | 'openai-completions' | 'anthropic-messages'
 export const deepSeekEfforts = ['off', 'low', 'high', 'max'] as const
@@ -51,7 +53,15 @@ const read = (): ModelSettings => {
   try {
     const saved = JSON.parse(localStorage.getItem(storageKey) ?? 'null') as ModelSettings | null
     if (saved?.providers.some(({ id }) => id === deepSeekProvider.id)) {
-      return saved
+      return isAndroidApp
+        ? {
+            ...saved,
+            providers: saved.providers.map((provider) => ({
+              ...provider,
+              apiKey: readAndroidKey(`provider:${provider.id}`) ?? '',
+            })),
+          }
+        : saved
     }
   } catch {
     // Corrupt or unavailable browser storage falls back to the built-in provider.
@@ -62,11 +72,17 @@ const read = (): ModelSettings => {
 export const useModelSettings = create<ModelSettings>(read)
 
 const save = (state: ModelSettings) => {
-  localStorage.setItem(storageKey, JSON.stringify(state))
+  const stored = isAndroidApp
+    ? { ...state, providers: state.providers.map((provider) => ({ ...provider, apiKey: '' })) }
+    : state
+  localStorage.setItem(storageKey, JSON.stringify(stored))
   useModelSettings.setState(state)
 }
 
-export const saveProvider = (provider: ModelProvider) => {
+export const saveProvider = async (provider: ModelProvider) => {
+  if (isAndroidApp) {
+    await saveAndroidKey(`provider:${provider.id}`, provider.apiKey || null)
+  }
   const { providers, active } = useModelSettings.getState()
   const next = providers.some(({ id }) => id === provider.id)
     ? providers.map((entry) => (entry.id === provider.id ? provider : entry))
@@ -84,7 +100,10 @@ export const chooseModel = (active: ModelSelection) => {
   save({ providers: useModelSettings.getState().providers, active })
 }
 
-export const removeProvider = (providerId: string) => {
+export const removeProvider = async (providerId: string) => {
+  if (isAndroidApp) {
+    await saveAndroidKey(`provider:${providerId}`, null)
+  }
   const { providers, active } = useModelSettings.getState()
   const next = providers.filter(({ id }) => id !== providerId)
   const fallback = next.find(({ id }) => id === deepSeekProvider.id) ?? deepSeekProvider

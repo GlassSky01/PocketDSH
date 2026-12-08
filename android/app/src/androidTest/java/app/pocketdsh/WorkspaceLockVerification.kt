@@ -1,0 +1,389 @@
+package app.pocketdsh
+
+import android.app.Activity
+import android.app.Instrumentation
+import android.content.Intent
+import android.os.Bundle
+import android.os.ParcelFileDescriptor
+import android.os.PowerManager
+import android.os.SystemClock
+import android.provider.DocumentsContract
+import android.util.Base64
+import android.view.ViewGroup
+import android.view.accessibility.AccessibilityNodeInfo
+import android.webkit.WebView
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.net.HttpURLConnection
+import java.net.URL
+import java.net.URLStreamHandler
+import java.util.UUID
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
+
+/** Exercises the real foreground service with an in-process provider fixture. */
+class WorkspaceLockVerification : Instrumentation() {
+    private val firstRequest = CountDownLatch(1)
+    private val continueWhileLocked = CountDownLatch(1)
+    private val fixtureFailure = AtomicReference<Throwable?>()
+
+    override fun onCreate(arguments: Bundle?) {
+        super.onCreate(arguments)
+        start()
+    }
+
+    override fun onStart() {
+        val report = Bundle()
+        try {
+            verifyAppStorage()
+            verifyWorkspaceFolder()
+            report.putString("stream", "PASS: Android folder operations and independent DeepSeek search, page reading and file tools with thinking disabled while locked.\n")
+            finish(Activity.RESULT_OK, report)
+        } catch (failure: Throwable) {
+            report.putString("stream", failure.stackTraceToString())
+            finish(Activity.RESULT_CANCELED, report)
+        }
+    }
+
+    private fun verifyAppStorage() {
+        val id = UUID.randomUUID().toString()
+        val fixtureId = "verification:$id"
+        val fixtureKey = "local-fixture-$id"
+        var activity = launch()
+        try {
+            check(awaitState(40_000) { evaluate(activity, "Boolean(document.querySelector('textarea')) && Boolean(window.PocketDSHNative)") == "true" }) {
+                "The packaged chat screen or Android bridge did not load."
+            }
+            evaluate(activity, """
+                (() => {
+                  const channel = window.PocketDSHNative, original = channel.onmessage;
+                  channel.onmessage = (event) => {
+                    const reply = JSON.parse(event.data);
+                    if (reply.callId === 'verification') window.__verificationKeySaved = !reply.error;
+                    else original?.call(channel, event);
+                  };
+                  channel.postMessage(JSON.stringify({callId:'verification', method:'vault.set', args:{id:'$fixtureId',value:'$fixtureKey'}}));
+                  const request = indexedDB.open('chat-demo');
+                  request.onsuccess = () => {
+                    const db = request.result, now = Date.now();
+                    const summary = {id:'$id', title:'PocketDSH storage fixture', createdAt:now, updatedAt:now};
+                    const tx = db.transaction(['sessions','sessionSummaries'],'readwrite');
+                    tx.objectStore('sessions').put({...summary,messages:[{id:'test-user',role:'user',createdAt:now,content:'Local stored conversation',files:[]}]});
+                    tx.objectStore('sessionSummaries').put({...summary,fileIds:[]});
+                    tx.oncomplete = () => { db.close(); window.__verificationHistorySaved = true; };
+                  };
+                })()
+            """.trimIndent())
+            check(awaitState { evaluate(activity, "window.__verificationKeySaved === true && window.__verificationHistorySaved === true") == "true" }) {
+                "The WebView could not save test history and send a vault request."
+            }
+            val encrypted = targetContext.getSharedPreferences("provider-keys", 0).getString(fixtureId, null)
+            check(encrypted != null && !encrypted.contains(fixtureKey))
+            runOnMainSync { activity.finish() }
+            activity = launch()
+            check(awaitState(40_000) { evaluate(activity, "Boolean(document.querySelector('textarea'))") == "true" })
+            check(KeyVault(targetContext).snapshot().getString(fixtureId) == fixtureKey)
+            evaluate(activity, """
+                (() => {
+                  document.querySelector('[role=dialog] button[aria-label="Close"], [role=dialog] button[aria-label="关闭"]')?.click();
+                  document.querySelector('button[aria-label="Open sidebar"], button[aria-label="打开边栏"]')?.click();
+                })()
+            """.trimIndent())
+            check(awaitState {
+                evaluate(activity, "Array.from(document.querySelectorAll('button')).some(button => button.textContent.includes('PocketDSH storage fixture'))") == "true"
+            }) { "The saved chat did not appear in history after reopening." }
+        } finally {
+            KeyVault(targetContext).save(fixtureId, null)
+            runCatching {
+                evaluate(activity, """
+                    (() => {
+                      const request = indexedDB.open('chat-demo');
+                      request.onsuccess = () => {
+                        const db = request.result, tx = db.transaction(['sessions','sessionSummaries'],'readwrite');
+                        tx.objectStore('sessions').delete('$id');
+                        tx.objectStore('sessionSummaries').delete('$id');
+                        tx.oncomplete = () => { db.close(); window.__verificationCleaned = true; };
+                      };
+                    })()
+                """.trimIndent())
+                awaitState { evaluate(activity, "window.__verificationCleaned === true") == "true" }
+            }
+            runOnMainSync { activity.finish() }
+        }
+    }
+
+    private fun launch(): Activity = startActivitySync(
+        Intent(targetContext, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    )
+
+    private fun evaluate(activity: Activity, script: String): String? {
+        val result = AtomicReference<String?>()
+        val completed = CountDownLatch(1)
+        runOnMainSync {
+            val frame = activity.findViewById<ViewGroup>(android.R.id.content).getChildAt(0) as ViewGroup
+            val webView = frame.getChildAt(0) as WebView
+            webView.evaluateJavascript(script) { value -> result.set(value); completed.countDown() }
+        }
+        return if (completed.await(12, TimeUnit.SECONDS)) result.get() else null
+    }
+
+    private fun verifyWorkspaceFolder() {
+        val id = UUID.randomUUID().toString()
+        val folder = "PocketDSH-$id"
+        val publicPath = "/sdcard/Documents/$folder"
+        shell("mkdir -p $publicPath/nested")
+        shell("touch $publicPath/nested/source.txt")
+        check(shell("ls $publicPath/nested").trim() == "source.txt") { "The shared storage fixture could not be created." }
+        val bindings = WorkspaceFolderBindings(targetContext)
+        val activity = launch() as MainActivity
+        try {
+            val initial = DocumentsContract.buildDocumentUri("com.android.externalstorage.documents", "primary:Documents/$folder")
+            val selected = AtomicReference<String?>()
+            runOnMainSync {
+                activity.pickWorkspaceFolder(initial) { uri, flags ->
+                    selected.set(if (uri == null) "Cancelled" else runCatching { bindings.bind(id, uri, flags) }
+                        .getOrElse { it.stackTraceToString() })
+                }
+            }
+            check(awaitState(25_000) {
+                val insideFixture = uiAutomation.rootInActiveWindow
+                    ?.findAccessibilityNodeInfosByText("nested")
+                    ?.any { it.text?.toString() == "nested" } == true
+                if (insideFixture) clickSystemButton("Use this folder", "使用此文件夹")
+                else {
+                    clickSystemButton(folder) || clickSystemButton("Documents")
+                    false
+                }
+            }) {
+                "Android's folder selection button did not appear. ${screenLabels(uiAutomation.rootInActiveWindow)}"
+            }
+            check(awaitState { clickSystemButton("Allow", "允许") }) {
+                "Android's directory access confirmation did not appear."
+            }
+            check(awaitState { selected.get() != null })
+            check(selected.get() == folder) { "Unexpected selection result: ${selected.get()}" }
+            val storage = WorkspaceFiles.storage(targetContext, id)
+            check(storage.list() == listOf("nested/source.txt"))
+            check(storage.location().contains("Documents/$folder"))
+            check(storage.listFolder(".") == listOf("nested/"))
+            check(storage.createFolder("empty") == "empty")
+            check(storage.listFolder(".").contains("empty/"))
+            check(storage.renameFolder("empty", "renamed") == "renamed")
+            check(storage.moveFolder("renamed", "nested") == "nested/renamed")
+            check("renamed/" in storage.listFolder("nested"))
+            check(runCatching { storage.listFolder("..") }.isFailure)
+            check(runCatching { storage.createFolder("../outside") }.isFailure)
+            check(WorkspaceFiles.readText(storage, "nested/source.txt").isEmpty())
+            WorkspaceFiles.writeText(storage, "nested/source.txt", "updated fixture")
+            WorkspaceFiles.writeText(storage, "nested/result.txt", "new fixture")
+            check(WorkspaceFiles.searchText(storage, "updated").startsWith("nested/source.txt:1:"))
+            check(shell("cat $publicPath/nested/source.txt") == "updated fixture")
+            check(shell("cat $publicPath/nested/result.txt") == "new fixture")
+            val grant = WorkspaceFolderBindings(targetContext).get(id)
+            check(targetContext.contentResolver.persistedUriPermissions.any { it.uri == grant && it.isReadPermission })
+            verify(activity, id, storage)
+            shell("wm dismiss-keyguard")
+            runOnMainSync { activity.showWorkspaceFolder(checkNotNull(grant)) }
+            check(awaitState(20_000) {
+                uiAutomation.rootInActiveWindow?.findAccessibilityNodeInfosByText("nested")
+                    ?.any { it.text?.toString() == "nested" } == true
+            }) { "Show in folder did not open the linked directory. ${screenLabels(uiAutomation.rootInActiveWindow)}" }
+            shell("input keyevent 4")
+            bindings.detach(id)
+            check(runCatching { WorkspaceFiles.storage(targetContext, id) }.isFailure)
+            check(shell("cat $publicPath/nested/result.txt") == "Workspace agent result")
+            check(targetContext.contentResolver.persistedUriPermissions.none { it.uri == grant })
+        } finally {
+            bindings.detach(id)
+            runOnMainSync { activity.finish() }
+            shell("rm -f $publicPath/nested/source.txt $publicPath/nested/result.txt")
+            shell("rmdir $publicPath/nested/renamed")
+            shell("rmdir $publicPath/empty $publicPath/renamed")
+            shell("rmdir $publicPath/nested $publicPath")
+        }
+    }
+
+    private fun clickSystemButton(vararg labels: String): Boolean {
+        val root = uiAutomation.rootInActiveWindow ?: return false
+        return labels.asSequence().flatMap { root.findAccessibilityNodeInfosByText(it).asSequence() }
+            .filter { node -> node.isEnabled && labels.any { it.equals(node.text?.toString(), ignoreCase = true) } }
+            .any { node ->
+                val button = generateSequence(node) { it.parent }.firstOrNull { it.isClickable && it.isEnabled }
+                button?.performAction(AccessibilityNodeInfo.ACTION_CLICK) == true
+            }
+    }
+
+    private fun screenLabels(node: AccessibilityNodeInfo?): String {
+        if (node == null) return ""
+        return listOfNotNull(node.text, node.contentDescription).joinToString(" ") +
+            (0 until node.childCount).joinToString(" ") { screenLabels(node.getChild(it)) }
+    }
+
+    private fun verify(activity: Activity, workspace: String, storage: WorkspaceStorage) {
+        URL.setURLStreamHandlerFactory { scheme ->
+            if (scheme != "https") null else object : URLStreamHandler() {
+                override fun openConnection(url: URL): HttpURLConnection {
+                    check(url.host == "fixture.pocketdsh.test")
+                    return FixtureConnection(url)
+                }
+            }
+        }
+        val context = targetContext
+        val requestId = UUID.randomUUID().toString()
+        WorkspaceFiles.writeText(storage, "nested/source.txt", "original fixture content")
+        val power = context.getSystemService(PowerManager::class.java)
+        try {
+            check(power.isInteractive) { "Start verification with the emulator screen on." }
+            val request = JSONObject().put("id", requestId).put("url", "https://fixture.pocketdsh.test/anthropic/v1/messages")
+                .put("method", "POST").put("headers", JSONObject()).put("foreground", true)
+                .put("workspace", JSONObject().put("id", workspace).put("openAI", false))
+                .put("body", JSONObject()
+                    .put("model", "deepseek-flash")
+                    .put("thinking", JSONObject().put("type", "disabled"))
+                    .put("tools", JSONArray().put(serverTool("deepseek_web_search")).put(serverTool("deepseek_read_url")))
+                    .put("messages", JSONArray().put(JSONObject().put("role", "user").put("content", "Read the local source and check the public reference"))).toString())
+            StreamRequests.start(activity, request)
+            check(firstRequest.await(10, TimeUnit.SECONDS)) { "The foreground request did not start." }
+            shell("input keyevent 223")
+            check(awaitState { !power.isInteractive }) { "The emulator screen did not switch off." }
+            continueWhileLocked.countDown()
+
+            var offset = 0L
+            val output = ByteArrayOutputStream()
+            check(awaitState {
+                val data = try {
+                    StreamRequests.poll(requestId, offset)
+                } catch (error: Exception) {
+                    throw fixtureFailure.get() ?: error
+                }
+                val bytes = Base64.decode(data.getString("chunk"), Base64.NO_WRAP)
+                output.write(bytes)
+                offset += bytes.size
+                data.getBoolean("done")
+            }) { "The native task did not finish while the screen was off." }
+            check(!power.isInteractive) { "The request unexpectedly turned the screen on." }
+            check(output.toString(Charsets.UTF_8.name()).contains("Workspace agent finished"))
+            check(WorkspaceFiles.readText(storage, "nested/result.txt") == "Workspace agent result")
+            val steps = File(context.filesDir, "workspace-runs/$requestId.jsonl").readLines().map(::JSONObject)
+            check(steps.map { it.getString("tool") } == listOf("web_search", "web_fetch", "list_workspace_files", "read_workspace_file", "search_workspace_files", "write_workspace_file"))
+            check(steps.all { it.getBoolean("ok") })
+        } finally {
+            continueWhileLocked.countDown()
+            StreamRequests.release(requestId)
+            shell("input keyevent 224")
+            File(context.filesDir, "workspace-runs/$requestId.jsonl").delete()
+        }
+    }
+
+    private fun awaitState(timeout: Long = 10_000, check: () -> Boolean): Boolean {
+        val deadline = SystemClock.elapsedRealtime() + timeout
+        while (SystemClock.elapsedRealtime() < deadline) {
+            if (check()) return true
+            SystemClock.sleep(100)
+        }
+        return false
+    }
+
+    private fun shell(command: String): String =
+        ParcelFileDescriptor.AutoCloseInputStream(uiAutomation.executeShellCommand(command)).use { it.bufferedReader().readText() }
+
+    private fun serverTool(name: String) = JSONObject().put("type", name).put("name", name)
+
+    private inner class FixtureConnection(url: URL) : HttpURLConnection(url) {
+        private val body = ByteArrayOutputStream()
+        override fun connect() = Unit
+        override fun disconnect() = Unit
+        override fun usingProxy(): Boolean = false
+        override fun getOutputStream() = body
+        override fun getResponseCode(): Int = 200
+        override fun getContentType(): String = "application/json"
+
+        override fun getInputStream(): ByteArrayInputStream = try {
+            fixtureResponse()
+        } catch (error: Throwable) {
+            fixtureFailure.compareAndSet(null, error)
+            throw error
+        }
+
+        private fun fixtureResponse(): ByteArrayInputStream {
+            val input = JSONObject(body.toString(Charsets.UTF_8.name()))
+            val messages = input.getJSONArray("messages")
+            val definitions = input.getJSONArray("tools")
+            check(input.getJSONObject("thinking").getString("type") == "disabled")
+            val sourceUrl = "https://example.org/reference"
+            val serverTool = definitions.getJSONObject(0).optString("type")
+            if (serverTool.isNotEmpty()) {
+                check(definitions.length() == 1 && messages.length() == 1 && !input.getBoolean("stream"))
+                val prompt = messages.getJSONObject(0).getString("content")
+                val block = when (serverTool) {
+                    "deepseek_web_search" -> {
+                        check(prompt.endsWith("public fixture") && !prompt.contains("local source"))
+                        JSONObject().put("type", "web_search_tool_result")
+                            .put("content", JSONArray().put(JSONObject().put("type", "web_search_result")
+                                .put("url", sourceUrl).put("title", "Public reference").put("snippet", "Verified public result")))
+                    }
+                    "deepseek_read_url" -> {
+                        check(prompt.endsWith(sourceUrl))
+                        JSONObject().put("type", "web_fetch_tool_result")
+                            .put("content", JSONObject().put("type", "web_fetch_result").put("url", sourceUrl))
+                    }
+                    else -> error("Unexpected server tool")
+                }
+                return response(JSONArray().put(block).put(JSONObject().put("type", "text").put("text", "Reference summary")), "end_turn")
+            }
+            val tools = (0 until definitions.length()).map(definitions::getJSONObject)
+            check(tools.none { it.has("type") })
+            check(tools.map { it.getString("name") }.containsAll(listOf("web_search", "web_fetch", "list_workspace_files")))
+            val results = (0 until messages.length()).map(messages::getJSONObject).mapNotNull { message ->
+                message.optJSONArray("content")?.optJSONObject(0)?.takeIf { it.optString("type") == "tool_result" }
+            }.map { result ->
+                check(!result.getBoolean("is_error")) { result.getString("content") }
+                result.getString("content")
+            }
+            val block = when (results.size) {
+                0 -> {
+                    firstRequest.countDown()
+                    check(continueWhileLocked.await(10, TimeUnit.SECONDS))
+                    tool("web_search", JSONObject().put("query", "public fixture"))
+                }
+                1 -> {
+                    val result = JSONObject(results[0]).getJSONArray("sources").getJSONObject(0)
+                    check(result.getString("excerpt") == "Verified public result" && result.getString("url") == sourceUrl)
+                    tool("web_fetch", JSONObject().put("url", sourceUrl))
+                }
+                2 -> {
+                    check(results[1].contains("Reference summary"))
+                    tool("list_workspace_files", JSONObject())
+                }
+                3 -> {
+                    check(results[2].contains("source.txt"))
+                    tool("read_workspace_file", JSONObject().put("name", "nested/source.txt"))
+                }
+                4 -> {
+                    check(results[3] == "original fixture content")
+                    tool("search_workspace_files", JSONObject().put("query", "fixture"))
+                }
+                5 -> {
+                    check(results[4].contains("source.txt:1:"))
+                    tool("write_workspace_file", JSONObject().put("name", "nested/result.txt").put("content", "Workspace agent result"))
+                }
+                6 -> {
+                    check(results[5].contains("Saved nested/result.txt"))
+                    JSONObject().put("type", "text").put("text", "Workspace agent finished")
+                }
+                else -> error("Unexpected tool loop")
+            }
+            return response(JSONArray().put(block), if (results.size == 6) "end_turn" else "tool_use")
+        }
+
+        private fun tool(name: String, args: JSONObject) =
+            JSONObject().put("type", "tool_use").put("id", name).put("name", name).put("input", args)
+
+        private fun response(blocks: JSONArray, reason: String) =
+            ByteArrayInputStream(JSONObject().put("content", blocks).put("stop_reason", reason).toString().toByteArray())
+    }
+}

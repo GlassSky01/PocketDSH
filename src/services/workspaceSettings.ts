@@ -1,7 +1,12 @@
 import { create } from 'zustand'
 import { createId } from '../utils/id.js'
+import { isAndroidApp } from './android/bridge.js'
 
-export const DEFAULT_WORKSPACE_ID = 'default'
+const legacyDefault = 'default'
+export const DEFAULT_WORKSPACE_ID = isAndroidApp ? 'unassigned' : legacyDefault
+const androidWorkspaceIds = (
+  window as Window & { __pocketDshWorkspaceIds?: string[] }
+).__pocketDshWorkspaceIds
 
 export type Workspace = { id: string; name: string }
 type WorkspaceSettings = { custom: Workspace[]; activeId: string }
@@ -12,19 +17,21 @@ const defaults: WorkspaceSettings = { custom: [], activeId: DEFAULT_WORKSPACE_ID
 const read = (): WorkspaceSettings => {
   try {
     const saved = JSON.parse(localStorage.getItem(storageKey) ?? 'null') as WorkspaceSettings | null
-    if (Array.isArray(saved?.custom)) {
-      const custom = saved.custom.filter(
+    const custom = Array.isArray(saved?.custom)
+      ? saved.custom.filter(
         (workspace) =>
           typeof workspace?.id === 'string' &&
           workspace.id !== DEFAULT_WORKSPACE_ID &&
           typeof workspace.name === 'string' &&
-          workspace.name.trim()
+          workspace.name.trim() &&
+          (!androidWorkspaceIds || androidWorkspaceIds.includes(workspace.id))
       )
-      const activeId = custom.some(({ id }) => id === saved.activeId)
-        ? saved.activeId
-        : DEFAULT_WORKSPACE_ID
-      return { custom, activeId }
+      : []
+    if (androidWorkspaceIds?.includes(legacyDefault) && !custom.some(({ id }) => id === legacyDefault)) {
+      custom.unshift({ id: legacyDefault, name: '' })
     }
+    const activeId = custom.find(({ id }) => id === saved?.activeId)?.id ?? DEFAULT_WORKSPACE_ID
+    return { custom, activeId }
   } catch {
     // Missing or invalid settings fall back to the default workspace.
   }
@@ -38,8 +45,8 @@ const persist = (state: WorkspaceSettings) => {
   useWorkspaceSettings.setState(state)
 }
 
-export const createWorkspace = (name: string) => {
-  const workspace = { id: createId(), name: name.trim() }
+export const createWorkspace = (name: string, id = createId()) => {
+  const workspace = { id, name: name.trim() }
   const { custom } = useWorkspaceSettings.getState()
   persist({ custom: [...custom, workspace], activeId: workspace.id })
 }

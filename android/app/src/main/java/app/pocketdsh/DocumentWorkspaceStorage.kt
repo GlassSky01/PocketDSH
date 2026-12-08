@@ -1,0 +1,183 @@
+package app.pocketdsh
+
+import android.content.ContentResolver
+import android.net.Uri
+import android.provider.DocumentsContract
+import android.provider.DocumentsContract.Document
+import android.webkit.MimeTypeMap
+import java.io.InputStream
+import java.io.OutputStream
+
+/** Uses only document IDs enumerated below the Android tree grant. */
+internal class DocumentWorkspaceStorage(
+    private val resolver: ContentResolver,
+    private val tree: Uri,
+) : WorkspaceStorage {
+    private data class Entry(val id: String, val name: String, val mime: String, val flags: Int) {
+        val isDirectory get() = mime == Document.MIME_TYPE_DIR
+    }
+
+    private val rootId = DocumentsContract.getTreeDocumentId(tree)
+    private val projection = arrayOf(Document.COLUMN_DOCUMENT_ID, Document.COLUMN_DISPLAY_NAME, Document.COLUMN_MIME_TYPE, Document.COLUMN_FLAGS)
+
+    private fun uri(id: String) = DocumentsContract.buildDocumentUriUsingTree(tree, id)
+
+    private fun entries(location: Uri): List<Entry> =
+        resolver.query(location, projection, null, null, null)?.use { cursor ->
+            buildList {
+                while (cursor.moveToNext()) {
+                    val id = cursor.getString(0) ?: continue
+                    val name = cursor.getString(1) ?: continue
+                    add(Entry(id, name, cursor.getString(2).orEmpty(), cursor.getInt(3)))
+                }
+            }
+        } ?: error("The selected folder could not be opened.")
+
+    private fun children(id: String): List<Entry> =
+        entries(DocumentsContract.buildChildDocumentsUriUsingTree(tree, id))
+
+    fun rootName(): String = entries(uri(rootId)).singleOrNull()?.takeIf { it.isDirectory }?.name
+        ?: error("The selected folder could not be opened.")
+
+    override fun location(): String {
+        val name = rootName()
+        val location = if (tree.authority == "com.android.externalstorage.documents" && ':' in rootId) {
+            val (volume, path) = rootId.split(':', limit = 2)
+            (if (volume == "primary") "Internal storage" else volume) + "/" + path
+        } else {
+            "$name (storage provider: ${tree.authority})"
+        }
+        return "Workspace folder: $location\nUse . for the workspace root and relative paths for its contents."
+    }
+
+    private fun folder(parts: List<String>): Entry =
+        resolve(parts)?.takeIf { it.isDirectory } ?: error("The folder does not exist.")
+
+    private fun requireWritable() {
+        check(resolver.persistedUriPermissions.any { it.uri == tree && it.isWritePermission }) {
+            "The selected folder is read-only."
+        }
+    }
+
+    private fun requireFreeName(parent: Entry, name: String) {
+        require(children(parent.id).none { it.name == name }) { "An item with that name already exists." }
+    }
+
+    private fun folderPath(path: String): List<String> = if (path == ".") emptyList() else workspacePath(path)
+
+    override fun listFolder(path: String): List<String> =
+        children(folder(folderPath(path)).id)
+            .filter { validPathPart(it.name) }
+            .sortedWith(compareByDescending<Entry> { it.isDirectory }.thenBy(String.CASE_INSENSITIVE_ORDER) { it.name })
+            .take(201)
+            .map { it.name + if (it.isDirectory) "/" else "" }
+
+    override fun createFolder(path: String): String {
+        requireWritable()
+        val parts = workspacePath(path)
+        val parent = folder(parts.dropLast(1))
+        val name = parts.last()
+        requireFreeName(parent, name)
+        require(parent.flags and Document.FLAG_DIR_SUPPORTS_CREATE != 0) { "This folder cannot contain new items." }
+        val created = DocumentsContract.createDocument(resolver, uri(parent.id), Document.MIME_TYPE_DIR, name)
+            ?: error("The folder could not be created.")
+        val actualName = entries(created).singleOrNull()?.name ?: name
+        return (parts.dropLast(1) + actualName).joinToString("/")
+    }
+
+    override fun renameFolder(path: String, name: String): String {
+        requireWritable()
+        require(validPathPart(name)) { "Provide a single folder name." }
+        val parts = workspacePath(path)
+        val source = folder(parts)
+        if (name == source.name) return path
+        require(source.flags and Document.FLAG_SUPPORTS_RENAME != 0) { "This folder cannot be renamed." }
+        requireFreeName(folder(parts.dropLast(1)), name)
+        val renamed = DocumentsContract.renameDocument(resolver, uri(source.id), name)
+            ?: error("The folder could not be renamed.")
+        val actualName = entries(renamed).singleOrNull()?.name ?: name
+        return (parts.dropLast(1) + actualName).joinToString("/")
+    }
+
+    override fun moveFolder(path: String, destination: String): String {
+        requireWritable()
+        val parts = workspacePath(path)
+        val targetParts = folderPath(destination)
+        require(targetParts.take(parts.size) != parts) { "A folder cannot be moved into itself." }
+        val source = folder(parts)
+        val parent = folder(parts.dropLast(1))
+        val target = folder(targetParts)
+        if (parent.id == target.id) return path
+        require(source.flags and Document.FLAG_SUPPORTS_MOVE != 0 && target.flags and Document.FLAG_DIR_SUPPORTS_CREATE != 0) {
+            "This storage provider does not allow moving this folder."
+        }
+        requireFreeName(target, source.name)
+        val moved = DocumentsContract.moveDocument(resolver, uri(source.id), uri(parent.id), uri(target.id))
+            ?: error("The folder could not be moved.")
+        val actualName = entries(moved).singleOrNull()?.name ?: source.name
+        return (targetParts + actualName).joinToString("/")
+    }
+
+    private fun resolve(path: List<String>): Entry? {
+        var current = entries(uri(rootId)).singleOrNull() ?: error("The selected folder is unavailable.")
+        for (part in path) {
+            require(current.isDirectory) { "The parent path is not a folder." }
+            val matches = children(current.id).filter { it.name == part }
+            require(matches.size < 2) { "More than one document has the requested name." }
+            current = matches.firstOrNull() ?: return null
+        }
+        return current
+    }
+
+    override fun exists(path: String): Boolean = resolve(workspacePath(path)) != null
+
+    override fun list(): List<String> {
+        val found = mutableListOf<String>()
+        val visited = mutableSetOf<String>()
+        fun walk(parent: String, prefix: String, depth: Int) {
+            if (depth > 12 || found.size >= 1000 || visited.size >= 300 || !visited.add(parent)) return
+            for (entry in children(parent).sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER) { it.name })) {
+                if (found.size >= 1000) break
+                if (!validPathPart(entry.name)) continue
+                val path = prefix + entry.name
+                if (entry.isDirectory) walk(entry.id, "$path/", depth + 1) else found.add(path)
+            }
+        }
+        walk(rootId, "", 0)
+        return found
+    }
+
+    override fun open(path: String): InputStream {
+        val entry = resolve(workspacePath(path))?.takeUnless { it.isDirectory } ?: error("The file does not exist.")
+        return resolver.openInputStream(uri(entry.id)) ?: error("Could not read the selected file.")
+    }
+
+    override fun write(path: String, writer: (OutputStream) -> Unit) {
+        requireWritable()
+        val parts = workspacePath(path)
+        val parent = resolve(parts.dropLast(1))?.takeIf { it.isDirectory } ?: error("The parent folder does not exist.")
+        val name = parts.last()
+        val siblings = children(parent.id).filter { it.name == name }
+        require(siblings.size < 2) { "More than one document has the requested name." }
+        val previous = siblings.firstOrNull()
+        val target = if (previous != null) {
+            require(!previous.isDirectory && previous.flags and Document.FLAG_SUPPORTS_WRITE != 0) { "The file is read-only." }
+            uri(previous.id)
+        } else {
+            require(parent.flags and Document.FLAG_DIR_SUPPORTS_CREATE != 0) { "The folder does not allow new files." }
+            val mime = MimeTypeMap.getSingleton().getMimeTypeFromExtension(name.substringAfterLast('.', "").lowercase())
+                ?: "application/octet-stream"
+            DocumentsContract.createDocument(resolver, uri(parent.id), mime, name) ?: error("Could not create the document.")
+        }
+        try {
+            if (previous == null) {
+                check(entries(target).singleOrNull()?.name == name) { "The storage provider changed the file name." }
+            }
+            val output = resolver.openOutputStream(target, "wt") ?: error("Could not open the destination.")
+            output.use(writer)
+        } catch (error: Exception) {
+            if (previous == null) runCatching { DocumentsContract.deleteDocument(resolver, target) }
+            throw error
+        }
+    }
+}

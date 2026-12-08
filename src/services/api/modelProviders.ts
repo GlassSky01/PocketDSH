@@ -55,7 +55,8 @@ export async function* streamProviderMessage(
   modelMaxTokens: number | undefined,
   apiKey: string,
   body: CreateMessageRequest,
-  signal: AbortSignal
+  signal: AbortSignal,
+  workspaceId?: string
 ): AsyncGenerator<MessageStreamEvent> {
   const base = provider.baseURL || defaultBaseURL(provider)
   if (provider.protocol !== 'openai-completions') {
@@ -65,7 +66,8 @@ export async function* streamProviderMessage(
       signal,
       anthropicEndpoint(base, 'messages'),
       provider.protocol === 'anthropic-messages',
-      modelMaxTokens
+      modelMaxTokens,
+      workspaceId
     )
     return
   }
@@ -75,7 +77,7 @@ export async function* streamProviderMessage(
     supportsDeepSeekChatExtras(provider, body.model) &&
     (hasFile(body) || body.tools?.some(({ type }) => type === 'deepseek_web_search'))
   ) {
-    yield* streamMessage(apiKey, body, signal, undefined, false, modelMaxTokens)
+    yield* streamMessage(apiKey, body, signal, undefined, false, modelMaxTokens, workspaceId)
     return
   }
 
@@ -96,6 +98,7 @@ export async function* streamProviderMessage(
       stream: true,
     }),
     signal,
+    workspace: workspaceId ? { id: workspaceId, openAI: true } : undefined,
   })
   if (!response.body || !response.headers.get('Content-Type')?.includes('text/event-stream')) {
     throw new ApiError('protocol', 'Expected a text/event-stream response.')

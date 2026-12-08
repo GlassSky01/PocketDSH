@@ -1,0 +1,56 @@
+plugins {
+    id 'com.android.application' version '8.11.1'
+    id 'org.jetbrains.kotlin.android' version '2.1.20'
+}
+
+def webRoot = rootProject.projectDir.parentFile
+def version = new groovy.json.JsonSlurper().parse(new File(webRoot, 'package.json')).version
+
+android {
+    namespace 'app.pocketdsh'
+    compileSdk 35
+
+    defaultConfig {
+        applicationId 'app.pocketdsh'
+        minSdk 26
+        targetSdk 35
+        versionCode 1
+        versionName version
+        testInstrumentationRunner 'app.pocketdsh.WorkspaceLockVerification'
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}
+
+kotlin {
+    compilerOptions.jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17)
+}
+
+dependencies {
+    implementation 'androidx.webkit:webkit:1.12.1'
+}
+
+def buildWeb = tasks.register('buildWeb', Exec) {
+    workingDir webRoot
+    if (System.getProperty('os.name').toLowerCase(Locale.ROOT).contains('windows')) {
+        commandLine 'cmd.exe', '/d', '/c', 'npm', 'run', 'build'
+    } else {
+        commandLine 'npm', 'run', 'build'
+    }
+    inputs.dir new File(webRoot, 'src')
+    inputs.files(['package.json', 'pnpm-lock.yaml', 'rspack.config.ts', 'LICENSE'].collect { new File(webRoot, it) })
+    outputs.dir new File(webRoot, 'dist')
+}
+
+// Sync removes obsolete hashed chunks when the Web build changes.
+def bundleWeb = tasks.register('bundleWeb', Sync) {
+    dependsOn buildWeb
+    from(new File(webRoot, 'dist')) { into 'web' }
+    into layout.buildDirectory.dir('generated/assets/pocketdsh')
+}
+
+android.sourceSets.main.assets.srcDir layout.buildDirectory.dir('generated/assets/pocketdsh')
+tasks.named('preBuild').configure { dependsOn bundleWeb }

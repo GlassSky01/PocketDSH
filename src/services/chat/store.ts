@@ -13,6 +13,7 @@ import {
   useUploads,
 } from '../attachments.js'
 import { useSettings } from '../settings.js'
+import { isAndroidApp } from '../android/bridge.js'
 import { getSystemPrompt } from '../presetSettings.js'
 import { useWorkspaceSettings } from '../workspaceSettings.js'
 import {
@@ -293,9 +294,9 @@ export const bindChatPersistence = () => {
   }
 }
 
-/** 按当前开关创建回复：深度思考对应 thinking，智能搜索控制 deepseek_web_search。 */
+/** 按模型能力创建回复。 */
 const createReply = (sessionId: string): AssistantMessage => {
-  const { thinking, search } = useSettings.getState()
+  const { thinking } = useSettings.getState()
   const route = getSessionModelConnection(sessionId)
   const { provider, model } = route
   const reasoningEffort = modelReasoningEffort(route, thinking)
@@ -306,7 +307,7 @@ const createReply = (sessionId: string): AssistantMessage => {
     model: model.id,
     thinking: reasoningEffort !== undefined && reasoningEffort !== 'off',
     reasoningEffort,
-    search: supportsDeepSeekChatExtras(provider, model.id) && search,
+    search: supportsDeepSeekChatExtras(provider, model.id),
     prefix: provider.protocol === 'deepseek',
     status: 'pending',
     blocks: [],
@@ -513,7 +514,9 @@ const updateSessionListFields = (id: string, patch: SessionListPatch) => {
         session.id === id ? { ...session, ...patch } : session
       ),
     }))
-    void db.updateSessionListFields(id, patch).catch(db.reportStorageError('update session metadata'))
+    void db
+      .updateSessionListFields(id, patch)
+      .catch(db.reportStorageError('update session metadata'))
   }
 }
 
@@ -550,7 +553,13 @@ export const forkSession = async (id: string, title: (source: string) => string)
   streamFlushes.get(id)?.()
   const source = getSession(id) ?? (await db.loadSession(id))
   const summary = get().sessions.find((session) => session.id === id)
-  if (!source || !summary || epoch !== historyEpoch || get().importingHistory || deletingSessions.has(id)) {
+  if (
+    !source ||
+    !summary ||
+    epoch !== historyEpoch ||
+    get().importingHistory ||
+    deletingSessions.has(id)
+  ) {
     return null
   }
   const now = Date.now()
@@ -810,13 +819,12 @@ export const continueReply = (sessionId: string, messageId: string) => {
   ) {
     return
   }
-  const { thinking, search } = useSettings.getState()
+  const { thinking } = useSettings.getState()
   const reply: AssistantMessage = {
     ...previous,
     // 未记录请求配置的回复，续写时使用默认模型和当前开关。
     model: previous.model ?? getSessionModelConnection(sessionId).model.id,
     thinking: previous.thinking ?? thinking,
-    search: previous.search ?? search,
     status: 'pending',
     stopReason: undefined,
     stopDetails: undefined,
@@ -1089,8 +1097,13 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
   const { provider, model, apiKey } = getSessionModelConnection(sessionId)
   const systemPrompt = getSystemPrompt()
   const supportsFiles = supportsDeepSeekChatExtras(provider, model.id)
+  const assignedWorkspace = getSession(sessionId)?.workspaceId
+  const workspaceId = isAndroidApp
+    ? useWorkspaceSettings.getState().custom.find(({ id }) => id === assignedWorkspace)?.id
+    : undefined
+  const workspaceTools = Boolean(workspaceId)
   if (!getSession(sessionId)?.title) {
-    if (provider.protocol === 'deepseek') {
+    if (provider.protocol === 'deepseek' && !workspaceTools) {
       titleRequests.add(controller)
     } else {
       const title = Array.from(request.question.content.trim().replace(/\s+/g, ' '))
@@ -1103,7 +1116,7 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
   let reply: AssistantMessage = {
     ...initial,
     model: model.id,
-    search: supportsFiles && (initial.search ?? false),
+    search: supportsFiles,
     prefix: initial.prefix && provider.protocol === 'deepseek',
   }
   updateReply(sessionId, reply)
@@ -1169,7 +1182,8 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
             tools: supportsFiles ? serverTools(reply.search ?? false) : [],
             ...(titleRequests.has(controller) ? { title: { enabled: true } } : {}),
           },
-          controller.signal
+          controller.signal,
+          workspaceId
         )
         const blockIndexes = new Map<number, number>()
         for await (const event of events) {
@@ -1201,6 +1215,7 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
           break
         }
         if (
+          !workspaceTools &&
           !preparing &&
           !receivedContent &&
           networkRetries < (provider.maxRetries ?? 0) &&
@@ -1224,6 +1239,7 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
         }
         // 附件失效：重新补传后重发。收到过内容块（含丢弃的客户端工具）后不自动重发。
         if (
+          !workspaceTools &&
           attempt < FILE_RETRY_LIMIT &&
           !receivedContent &&
           reuploadInvalidatedFiles(sessionId, request, error)
