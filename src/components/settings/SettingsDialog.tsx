@@ -1,5 +1,5 @@
 import clsx from 'clsx'
-import { useRef, useState, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import {
   IconDarkOutline16,
   IconEditOutline16,
@@ -18,6 +18,12 @@ import {
   importHistory,
 } from '../../services/chat/backup.js'
 import { useChatStore } from '../../services/chat/store.js'
+import { isAndroidApp } from '../../services/android/bridge.js'
+import {
+  getSharedStorageStatus,
+  openSharedStorageSettings,
+  type SharedStorageStatus,
+} from '../../services/android/sharedStorage.js'
 import { regionCodes, getRegionName, provinces } from '../../services/location.js'
 import {
   isChineseBrowser,
@@ -105,6 +111,7 @@ const SettingsContent = ({
               <LocaleSetting />
               <TtsVoiceSetting />
               <LocationSetting />
+              {isAndroidApp ? <SharedStorageSetting /> : null}
               <ImportHistory historyImport={historyImport} disabled={historyBusy} />
               <ExportHistory disabled={historyBusy} />
               <SettingCell
@@ -437,6 +444,60 @@ const SettingCell = ({
       </div>
       {action}
     </div>
+  )
+}
+
+const SharedStorageSetting = () => {
+  const t = useTranslate()
+  const [access, setAccess] = useState<SharedStorageStatus | null>(null)
+  const [opening, setOpening] = useState(false)
+  const [failed, setFailed] = useState(false)
+  useEffect(() => {
+    let active = true
+    void getSharedStorageStatus().then(
+      (status) => {
+        if (active) {
+          setAccess(status)
+        }
+      },
+      () => {
+        if (active) {
+          setFailed(true)
+        }
+      }
+    )
+    return () => {
+      active = false
+    }
+  }, [])
+  const open = async () => {
+    setOpening(true)
+    setFailed(false)
+    try {
+      setAccess(await openSharedStorageSettings())
+    } catch {
+      setFailed(true)
+    } finally {
+      setOpening(false)
+    }
+  }
+  return (
+    <SettingCell
+      label={t('sharedStorageLabel')}
+      description={t(access?.supported === false ? 'sharedStorageUnsupported' : 'sharedStorageDescription')}
+      status={null}
+      action={
+        <Button
+          variant="outlined"
+          size="m"
+          className={styles.cellButton}
+          disabled={opening || access?.supported === false || (!access && !failed)}
+          onClick={() => void open()}
+        >
+          {t(failed ? 'sharedStorageRetry' : access?.granted ? 'sharedStorageGranted' : 'sharedStorageAuthorize')}
+        </Button>
+      }
+    />
   )
 }
 

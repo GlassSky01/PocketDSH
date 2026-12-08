@@ -35,16 +35,16 @@ internal object WorkspaceFiles {
     fun storage(context: Context, id: String): DocumentWorkspaceStorage =
         DocumentWorkspaceStorage(context.contentResolver, WorkspaceFolderBindings(context).requireFolder(id))
 
-    fun readText(storage: WorkspaceStorage, path: String): String {
+    fun readText(storage: WorkspaceStorage, path: String): String = storage.open(path).use(::readText)
+
+    fun readText(input: InputStream): String {
         val output = ByteArrayOutputStream()
-        storage.open(path).use { input ->
-            val buffer = ByteArray(8192)
-            while (true) {
-                val size = input.read(buffer)
-                if (size < 0) break
-                require(output.size() + size <= MAX_TEXT_BYTES) { "The text file is larger than 256 KiB." }
-                output.write(buffer, 0, size)
-            }
+        val buffer = ByteArray(8192)
+        while (true) {
+            val size = input.read(buffer)
+            if (size < 0) break
+            require(output.size() + size <= MAX_TEXT_BYTES) { "The text file is larger than 256 KiB." }
+            output.write(buffer, 0, size)
         }
         return Charsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(output.toByteArray())).toString().also {
             require('\u0000' !in it) { "The selected file is not plain text." }

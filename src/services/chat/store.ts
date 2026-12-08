@@ -14,6 +14,7 @@ import {
 } from '../attachments.js'
 import { useSettings } from '../settings.js'
 import { isAndroidApp } from '../android/bridge.js'
+import { getSharedStorageStatus } from '../android/sharedStorage.js'
 import { getSystemPrompt } from '../presetSettings.js'
 import { useWorkspaceSettings } from '../workspaceSettings.js'
 import {
@@ -1101,9 +1102,13 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
   const workspaceId = isAndroidApp
     ? useWorkspaceSettings.getState().custom.find(({ id }) => id === assignedWorkspace)?.id
     : undefined
-  const workspaceTools = Boolean(workspaceId)
-  if (!getSession(sessionId)?.title) {
-    if (provider.protocol === 'deepseek' && !workspaceTools) {
+  set((state) => ({ streaming: { ...state.streaming, [sessionId]: controller } }))
+  const sharedStorage = isAndroidApp
+    ? await getSharedStorageStatus().then(({ granted }) => granted, () => false)
+    : false
+  const fileTools = workspaceId || sharedStorage ? { id: workspaceId, sharedStorage } : undefined
+  if (!controller.signal.aborted && !getSession(sessionId)?.title) {
+    if (provider.protocol === 'deepseek' && !workspaceId) {
       titleRequests.add(controller)
     } else {
       const title = Array.from(request.question.content.trim().replace(/\s+/g, ' '))
@@ -1112,7 +1117,6 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
       updateSession(sessionId, (session) => ({ ...session, title }))
     }
   }
-  set((state) => ({ streaming: { ...state.streaming, [sessionId]: controller } }))
   let reply: AssistantMessage = {
     ...initial,
     model: model.id,
@@ -1183,7 +1187,7 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
             ...(titleRequests.has(controller) ? { title: { enabled: true } } : {}),
           },
           controller.signal,
-          workspaceId
+          fileTools
         )
         const blockIndexes = new Map<number, number>()
         for await (const event of events) {
@@ -1215,7 +1219,7 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
           break
         }
         if (
-          !workspaceTools &&
+          !fileTools &&
           !preparing &&
           !receivedContent &&
           networkRetries < (provider.maxRetries ?? 0) &&
@@ -1239,7 +1243,7 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
         }
         // 附件失效：重新补传后重发。收到过内容块（含丢弃的客户端工具）后不自动重发。
         if (
-          !workspaceTools &&
+          !fileTools &&
           attempt < FILE_RETRY_LIMIT &&
           !receivedContent &&
           reuploadInvalidatedFiles(sessionId, request, error)

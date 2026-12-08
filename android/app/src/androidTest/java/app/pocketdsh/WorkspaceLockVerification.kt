@@ -4,6 +4,7 @@ import android.app.Activity
 import android.app.Instrumentation
 import android.content.Intent
 import android.os.Bundle
+import android.os.Environment
 import android.os.ParcelFileDescriptor
 import android.os.PowerManager
 import android.os.SystemClock
@@ -34,24 +35,134 @@ class WorkspaceLockVerification : Instrumentation() {
     private val finishMessages = CountDownLatch(1)
     private val finishCompletion = CountDownLatch(1)
     private val fixtureFailure = AtomicReference<Throwable?>()
+    private var sharedStorageMode: String? = null
 
     override fun onCreate(arguments: Bundle?) {
         super.onCreate(arguments)
+        sharedStorageMode = arguments?.getString("sharedStorage")
         start()
     }
 
     override fun onStart() {
         val report = Bundle()
         try {
-            verifyAppStorage()
-            verifyWorkspaceFolder()
-            report.putString("stream", "PASS: Workspace Messages and Chat Completions streamed before completion, with folder operations and independent DeepSeek search while locked.\n")
+            val mode = sharedStorageMode
+            if (mode == null) {
+                verifyAppStorage()
+                verifyWorkspaceFolder()
+                report.putString("stream", "PASS: Workspace Messages and Chat Completions streamed before completion, with folder operations and independent DeepSeek search while locked.\n")
+            } else {
+                check(mode in setOf("granted", "denied"))
+                verifySharedStorage(mode == "granted")
+                val result = if (mode == "granted") "Authorized chat found and read the Download log without a workspace."
+                else "Shared storage tools rejected access."
+                report.putString("stream", "PASS: Shared storage permission ($mode). $result\n")
+            }
             finish(Activity.RESULT_OK, report)
         } catch (failure: Throwable) {
             report.putString("stream", failure.stackTraceToString())
             finish(Activity.RESULT_CANCELED, report)
         }
     }
+
+    private fun verifySharedStorage(granted: Boolean) {
+        val id = UUID.randomUUID().toString()
+        val name = "PocketDSH-$id.log"
+        val relative = "Download/$name"
+        val fixture = "sample failure $id"
+        val storage = SharedStorageFiles {}
+        check(SharedStorageFiles.isGranted() == granted) { "Configure MANAGE_EXTERNAL_STORAGE before running this test." }
+        if (!granted) {
+            check(runCatching { storage.search(name, "Download", "name") }.isFailure)
+            check(runCatching { storage.readText(relative) }.isFailure)
+            return
+        }
+        @Suppress("DEPRECATION")
+        val file = File(Environment.getExternalStorageDirectory(), relative)
+        try {
+            file.writeText(fixture)
+            val names = storage.search(name, "Download", "name")
+            check(names.contains(relative)) { "Search result: $names" }
+            check(storage.search(fixture, "Download", "text").contains(relative))
+            check(storage.readText(relative) == fixture)
+            check(runCatching { storage.readText("/sdcard/$relative") }.isFailure)
+            check(runCatching { storage.readText("Download/../$relative") }.isFailure)
+            check(runCatching { storage.search(name, "Android/data", "name") }.isFailure)
+
+            URL.setURLStreamHandlerFactory { scheme ->
+                if (scheme != "https") null else object : URLStreamHandler() {
+                    override fun openConnection(url: URL): HttpURLConnection = sharedStorageConnection(url, relative, name, fixture)
+                }
+            }
+            val request = JSONObject().put("id", id).put("url", "https://fixture.pocketdsh.test/messages")
+                .put("method", "POST").put("headers", JSONObject())
+                .put("workspace", JSONObject().put("openAI", false).put("sharedStorage", true))
+                .put("body", """{"messages":[{"role":"user","content":"Find the test log in Download."}]}""")
+            StreamRequests.start(targetContext, request)
+            var offset = 0L
+            val output = ByteArrayOutputStream()
+            check(awaitState {
+                val data = StreamRequests.poll(id, offset)
+                val bytes = Base64.decode(data.getString("chunk"), Base64.NO_WRAP)
+                output.write(bytes)
+                offset += bytes.size
+                data.getBoolean("done")
+            })
+            check(output.toString(Charsets.UTF_8.name()).contains("Found and read the log")) {
+                fixtureFailure.get()?.stackTraceToString() ?: output.toString(Charsets.UTF_8.name())
+            }
+        } finally {
+            StreamRequests.release(id)
+            file.delete()
+            File(targetContext.filesDir, "workspace-runs/$id.jsonl").delete()
+        }
+    }
+
+    private fun sharedStorageConnection(url: URL, path: String, name: String, fixture: String): HttpURLConnection =
+        object : HttpURLConnection(url) {
+            private val body = ByteArrayOutputStream()
+            override fun connect() = Unit
+            override fun disconnect() = Unit
+            override fun usingProxy() = false
+            override fun getResponseCode() = 200
+            override fun getContentType() = "text/event-stream"
+            override fun getOutputStream() = body
+            override fun getInputStream(): InputStream = try {
+                val input = JSONObject(body.toString(Charsets.UTF_8.name()))
+                val definitions = input.getJSONArray("tools")
+                check(input.getBoolean("stream"))
+                check((0 until definitions.length()).map { definitions.getJSONObject(it).getString("name") } ==
+                    listOf("search_shared_files", "read_shared_file"))
+                val messages = input.getJSONArray("messages")
+                fun result() = messages.getJSONObject(messages.length() - 1)
+                    .getJSONArray("content").getJSONObject(0).getString("content")
+                fun tool(tool: String, args: JSONObject) =
+                    JSONObject().put("type", "tool_use").put("id", tool).put("name", tool).put("input", args)
+                val block = when (messages.length()) {
+                    1 -> tool("search_shared_files", JSONObject().put("query", name).put("directory", "Download").put("mode", "name"))
+                    3 -> {
+                        check(result().contains(path))
+                        tool("read_shared_file", JSONObject().put("path", path))
+                    }
+                    5 -> {
+                        check(result() == fixture)
+                        JSONObject().put("type", "text").put("text", "Found and read the log")
+                    }
+                    else -> error("Unexpected shared storage tool loop")
+                }
+                val reason = if (messages.length() == 5) "end_turn" else "tool_use"
+                val frames = listOf(
+                    JSONObject().put("type", "content_block_start").put("index", 0).put("content_block", block),
+                    JSONObject().put("type", "content_block_stop").put("index", 0),
+                    JSONObject().put("type", "message_delta").put("delta", JSONObject().put("stop_reason", reason)),
+                    JSONObject().put("type", "message_stop"),
+                ).joinToString("") { "data: $it\n\n" }
+                ByteArrayInputStream(frames.toByteArray())
+            } catch (failure: Throwable) {
+                fixtureFailure.set(failure)
+                throw failure
+            }
+        }
 
     private fun verifyAppStorage() {
         val id = UUID.randomUUID().toString()

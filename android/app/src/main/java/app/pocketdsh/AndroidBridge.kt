@@ -65,6 +65,17 @@ internal class AndroidBridge(private val activity: MainActivity, private val web
                     reply.postMessage(result.toString())
                     return@listener
                 }
+                if (method == "sharedStorage.openSettings") {
+                    val result = JSONObject().put("callId", id)
+                    try {
+                        activity.openSharedStorageSettings {
+                            if (!activity.isDestroyed) reply.postMessage(result.put("value", sharedStorageStatus()).toString())
+                        }
+                    } catch (_: Exception) {
+                        reply.postMessage(result.put("error", "Could not open shared storage settings.").toString())
+                    }
+                    return@listener
+                }
                 if (method == "network.start" && args.optBoolean("foreground")) requestNotifications()
                 executor.execute {
                     val result = JSONObject().put("callId", id)
@@ -80,6 +91,7 @@ internal class AndroidBridge(private val activity: MainActivity, private val web
                             "network.start" -> StreamRequests.start(activity, args)
                             "network.poll" -> StreamRequests.poll(args.getString("id"), args.getLong("offset"))
                             "network.release" -> StreamRequests.release(args.getString("id"))
+                            "sharedStorage.status" -> sharedStorageStatus()
                             "workspace.detachFolder" -> {
                                 folders.detach(args.getString("id"))
                                 refreshWorkspaceBootstrap()
@@ -101,6 +113,10 @@ internal class AndroidBridge(private val activity: MainActivity, private val web
             }
         }
     }
+
+    private fun sharedStorageStatus(): JSONObject =
+        JSONObject().put("supported", Build.VERSION.SDK_INT >= 30)
+            .put("granted", SharedStorageFiles.isGranted())
 
     private fun refreshWorkspaceBootstrap() {
         if (!vaultAvailable) return

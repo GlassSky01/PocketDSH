@@ -1,5 +1,5 @@
 import { translate, type TranslationMessage } from '../../i18n/index.js'
-import { fetchWithAndroid, type AndroidRequestInit } from '../android/network.js'
+import { fetchWithAndroid, type AndroidFileTools, type AndroidRequestInit } from '../android/network.js'
 import { resizeUploadImage } from '../../utils/resizeUploadImage.js'
 import { readMessageEvent } from './parseEvent.js'
 import { readServerSentEvents } from './sse.js'
@@ -151,7 +151,7 @@ export async function* streamMessage(
   endpoint = `${ANTHROPIC_BASE_URL}/messages`,
   generic = false,
   maxTokens?: number,
-  workspaceId?: string
+  fileTools?: AndroidFileTools
 ): AsyncGenerator<MessageStreamEvent> {
   const response = await request(endpoint, {
     method: 'POST',
@@ -174,7 +174,7 @@ export async function* streamMessage(
         : { ...body, ...(maxTokens !== undefined ? { max_tokens: maxTokens } : {}), stream: true }
     ),
     signal,
-    workspace: workspaceId ? { id: workspaceId, openAI: false } : undefined,
+    workspace: fileTools ? { ...fileTools, openAI: false } : undefined,
   })
   const contentType = response.headers.get('Content-Type') ?? ''
   if (!response.body || !contentType.includes('text/event-stream')) {

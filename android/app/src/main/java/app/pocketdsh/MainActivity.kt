@@ -10,6 +10,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.DocumentsContract
+import android.provider.Settings
 import android.view.WindowInsets
 import android.widget.FrameLayout
 import android.webkit.PermissionRequest
@@ -26,6 +27,7 @@ class MainActivity : Activity() {
     private var fileChooser: ValueCallback<Array<Uri>>? = null
     private var microphoneRequest: PermissionRequest? = null
     private var folderChooser: ((Uri?, Int) -> Unit)? = null
+    private var sharedStorageSettings: (() -> Unit)? = null
     private var bridge: AndroidBridge? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -152,6 +154,26 @@ class MainActivity : Activity() {
         }
     }
 
+    @Suppress("DEPRECATION")
+    internal fun openSharedStorageSettings(result: () -> Unit) {
+        check(Build.VERSION.SDK_INT >= 30) { "Shared storage access requires Android 11 or later." }
+        check(sharedStorageSettings == null) { "Storage settings are already open." }
+        sharedStorageSettings = result
+        try {
+            try {
+                startActivityForResult(
+                    Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, Uri.fromParts("package", packageName, null)),
+                    SHARED_STORAGE_SETTINGS,
+                )
+            } catch (_: ActivityNotFoundException) {
+                startActivityForResult(Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION), SHARED_STORAGE_SETTINGS)
+            }
+        } catch (error: Exception) {
+            sharedStorageSettings = null
+            throw error
+        }
+    }
+
     @Deprecated("Uses the Activity result callback for the WebView file chooser")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
@@ -164,6 +186,11 @@ class MainActivity : Activity() {
             val callback = folderChooser
             folderChooser = null
             callback?.invoke(data?.data?.takeIf { resultCode == RESULT_OK }, data?.flags ?: 0)
+        }
+        if (requestCode == SHARED_STORAGE_SETTINGS) {
+            val callback = sharedStorageSettings
+            sharedStorageSettings = null
+            callback?.invoke()
         }
     }
 
@@ -183,6 +210,7 @@ class MainActivity : Activity() {
         fileChooser?.onReceiveValue(null)
         microphoneRequest?.deny()
         folderChooser = null
+        sharedStorageSettings = null
         bridge?.close()
         (webView.parent as? android.view.ViewGroup)?.removeView(webView)
         webView.destroy()
@@ -194,6 +222,7 @@ class MainActivity : Activity() {
         private const val FILE_CHOOSER = 10
         private const val MICROPHONE = 11
         private const val WORKSPACE_FOLDER = 13
+        private const val SHARED_STORAGE_SETTINGS = 14
 
         fun isLocalOrigin(uri: Uri): Boolean =
             uri.scheme == "https" && uri.host == "appassets.androidplatform.net" && uri.port in listOf(-1, 443)

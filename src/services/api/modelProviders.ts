@@ -6,6 +6,7 @@ import {
   type ModelProvider,
 } from '../modelSettings.js'
 import { ApiError, hasFile, request, streamMessage, textRequestMessages } from './client.js'
+import type { AndroidFileTools } from '../android/network.js'
 import { readServerSentEvents } from './sse.js'
 import type { CreateMessageRequest, MessageStreamEvent, StopReason } from './types.js'
 
@@ -56,7 +57,7 @@ export async function* streamProviderMessage(
   apiKey: string,
   body: CreateMessageRequest,
   signal: AbortSignal,
-  workspaceId?: string
+  fileTools?: AndroidFileTools
 ): AsyncGenerator<MessageStreamEvent> {
   const base = provider.baseURL || defaultBaseURL(provider)
   if (provider.protocol !== 'openai-completions') {
@@ -67,7 +68,7 @@ export async function* streamProviderMessage(
       anthropicEndpoint(base, 'messages'),
       provider.protocol === 'anthropic-messages',
       modelMaxTokens,
-      workspaceId
+      fileTools
     )
     return
   }
@@ -77,7 +78,7 @@ export async function* streamProviderMessage(
     supportsDeepSeekChatExtras(provider, body.model) &&
     (hasFile(body) || body.tools?.some(({ type }) => type === 'deepseek_web_search'))
   ) {
-    yield* streamMessage(apiKey, body, signal, undefined, false, modelMaxTokens, workspaceId)
+    yield* streamMessage(apiKey, body, signal, undefined, false, modelMaxTokens, fileTools)
     return
   }
 
@@ -98,7 +99,7 @@ export async function* streamProviderMessage(
       stream: true,
     }),
     signal,
-    workspace: workspaceId ? { id: workspaceId, openAI: true } : undefined,
+    workspace: fileTools ? { ...fileTools, openAI: true } : undefined,
   })
   if (!response.body || !response.headers.get('Content-Type')?.includes('text/event-stream')) {
     throw new ApiError('protocol', 'Expected a text/event-stream response.')

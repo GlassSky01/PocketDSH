@@ -6,7 +6,8 @@ type Packet = {
   done: boolean
 }
 
-export type AndroidRequestInit = RequestInit & { workspace?: { id: string; openAI: boolean } }
+export type AndroidFileTools = { id?: string; sharedStorage: boolean }
+export type AndroidRequestInit = RequestInit & { workspace?: AndroidFileTools & { openAI: boolean } }
 
 const pause = () => new Promise<void>((resolve) => window.setTimeout(resolve, 100))
 
