@@ -1,6 +1,8 @@
 # PocketDSH
 
-PocketDSH 的 Web 聊天界面基于 [DeepSeek Chat Demo](https://github.com/deepseek-ai/chat-demo/tree/cdf9617c5f265d58e0e1805635b2c10a3d41284d)。上游采用 MIT 许可证，见 [LICENSE](LICENSE)。
+PocketDSH 是运行在 Android 手机上的独立 Agent，通过手机直连用户配置的模型 API。Web 聊天界面基于 [DeepSeek Chat Demo](https://github.com/deepseek-ai/chat-demo/tree/cdf9617c5f265d58e0e1805635b2c10a3d41284d)，上游采用 [MIT 许可证](LICENSE)。
+
+## Web 开发
 
 ```powershell
 pnpm install --frozen-lockfile
@@ -8,6 +10,40 @@ npm run dev -- --port 4176 --host 127.0.0.1
 npm run build
 ```
 
-旧原型的本地会话会在同一浏览器、同一站点首次打开时导入，旧附件保留原先记录的文件名。Android 打包、原生密钥存储和锁屏任务执行见 [TODO.md](TODO.md)。
+旧原型的本地会话会在同一浏览器、同一站点首次打开时导入，旧附件保留原先记录的文件名。现有历史备份采用 Chat Demo 的 ZIP 格式，导入会在确认并完成校验后替换本地历史。格式说明见[历史导入导出](src/services/chat/history/README.md)。
 
 「设置 → 模型」参考 [DeepSeek Harness 的模型设置源码](https://github.com/deepseek-ai/deepseek-harness/tree/da0d9842537f4ce472691d53ad9467eaa5a0b0a8/packages/client/ui-settings-models)。该项目采用 MIT 许可证。PocketDSH 浏览器版支持 DeepSeek API、OpenAI Chat Completions 和 Anthropic Messages，第三方连接目前只发送文本，模型选项保存在浏览器。
+
+## Android
+
+Android 包将 Web 界面打包进应用，模型请求由手机直接发往配置的 HTTPS API。需要 JDK 17 或更新版本、Android SDK Platform 35 和 Build Tools 35.0.0。
+
+```powershell
+pnpm install --frozen-lockfile
+$env:ANDROID_HOME = Join-Path $env:LOCALAPPDATA 'Android/Sdk'
+Set-Location android
+.\gradlew.bat assembleDebug lintDebug
+```
+
+APK 位于 `android/app/build/outputs/apk/debug/app-debug.apk`。安装后在「设置 → 模型」配置密钥，密钥由 Android Keystore 保护。点击侧栏「工作区」旁的新增按钮，在系统文件管理器中选一个文件夹即可创建工作区。「⋯ → 重命名」只改应用内的显示名称。「在文件夹显示」用 Android 文件界面打开工作区目录。删除工作区会解除目录关联，会话、原文件夹及其中的文件都会保留。
+
+会话菜单和移动端聊天顶栏都可用「在文件夹显示」打开所属工作区。支持联网搜索的模型默认使用搜索，关联工作区且支持工具调用的模型默认获得文件工具。文件工具可查看目录位置及列表，创建、重命名和移动子文件夹，以及读取、搜索和修改文本文件。可执行的操作由 Android 授权和文件提供方决定。
+
+Android 工作区对话中的 DeepSeek 联网搜索和网页阅读由应用单独向同一模型服务发起请求。主对话将搜索、阅读和文件操作作为客户端工具调用，用户所选的推理等级照常生效。辅助联网请求使用 DeepSeek Flash，可能额外消耗模型用量。
+
+当前文件工具的搜索范围是会话所属工作区。需要查看其他目录里的文件时，可以通过输入框的附件按钮手动选择。使用不支持附件上传的模型时，Android 版可将所选 UTF-8 文本文件的内容插入草稿，由用户决定是否发送。
+
+普通回复和文件工具任务由前台服务接收或执行，锁屏期间服务与 WebView 独立运行。文件工具步骤记录在应用私有存储。Android 强制停止应用会结束正在运行的任务。
+
+连接测试设备后，可以验证 App 启动、数据保存和熄屏期间的文件工具任务。
+
+```powershell
+.\gradlew.bat installDebug installDebugAndroidTest
+& "$env:ANDROID_HOME/platform-tools/adb.exe" shell am instrument -w app.pocketdsh.test/app.pocketdsh.WorkspaceLockVerification
+```
+
+## 开发协作
+
+提交标题、拆分原则和验证要求见[开发指南](CONTRIBUTING.md)。
+
+计划和完成状态见[待办](TODO.md)。
