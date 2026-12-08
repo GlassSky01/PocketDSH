@@ -38,6 +38,7 @@ export const MobileHeader = ({
         <IconButton
           size="xl"
           tone="primary"
+          className={styles.folderButton}
           icon={<WorkspaceIcon name="closed" />}
           tooltip={t(folderId ? 'workspaceRevealFolder' : 'workspaceToolsNeedsFolder')}
           aria-label={t('workspaceRevealFolder')}

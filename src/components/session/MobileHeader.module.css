@@ -7,6 +7,12 @@
   padding: 12px 10px 4px;
 }
 
+.folderButton > svg {
+  width: 20px;
+  height: 20px;
+  stroke-width: 1.24; /* 16-unit viewBox scaled to 20px keeps the 1.55px stroke. */
+}
+
 .title {
   flex: 1;
   min-width: 0;
