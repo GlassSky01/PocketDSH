@@ -11,12 +11,13 @@ internal class WorkspaceAgent(
     private val openAI: Boolean,
     private val ensureActive: () -> Unit,
     private val exchange: (String) -> AgentResponse,
+    private val stream: (String, (String) -> Boolean) -> AgentResponse?,
 ) {
     data class AgentResponse(val status: Int, val contentType: String, val body: String)
     private data class ToolCall(val id: String, val name: String, val args: JSONObject?)
 
-    fun run(input: String): AgentResponse {
-        val request = JSONObject(input).put("stream", false)
+    fun run(input: String, emit: (String) -> Unit): AgentResponse? {
+        val request = JSONObject(input).put("stream", true)
         val existing = JSONArray()
         val webTools = mutableSetOf<String>()
         request.optJSONArray("tools")?.let { declared ->
@@ -40,13 +41,17 @@ internal class WorkspaceAgent(
         request.put("tools", existing)
         val messages = request.getJSONArray("messages")
 
+        var blockOffset = 0
         repeat(12) { step ->
-            val reply = exchange(request.toString())
-            if (reply.status !in 200..299) return reply
-            val data = JSONObject(reply.body)
-            val message = if (openAI) data.getJSONArray("choices").getJSONObject(0).getJSONObject("message") else data
-            val calls = calls(message)
-            if (calls.isEmpty()) return finalStream(data, message)
+            val turn = WorkspaceTurn(openAI, blockOffset, emit)
+            stream(request.toString(), turn::accept)?.let { return it }
+            val message = turn.assistant()
+            val calls = if (turn.requestsTools) calls(message) else emptyList()
+            if (calls.isEmpty()) {
+                turn.finish()
+                return null
+            }
+            blockOffset += turn.blockCount
 
             if (openAI) {
                 val assistant = JSONObject().put("role", "assistant").put("content", message.opt("content") ?: JSONObject.NULL)
@@ -123,35 +128,6 @@ internal class WorkspaceAgent(
             "write_workspace_file" -> WorkspaceFiles.writeText(storage, args.getString("name"), args.getString("content"))
             else -> error("Unknown workspace tool.")
         }
-    }
-
-    private fun finalStream(data: JSONObject, message: JSONObject): AgentResponse {
-        fun event(type: String) = JSONObject().put("type", type)
-        val frames = buildString {
-            fun frame(payload: JSONObject) { append("data: ").append(payload).append("\n\n") }
-            if (openAI) {
-                val delta = JSONObject()
-                for (key in listOf("content", "reasoning_content")) {
-                    if (!message.isNull(key)) delta.put(key, message.opt(key))
-                }
-                val choice = JSONObject().put("delta", delta)
-                    .put("finish_reason", data.getJSONArray("choices").getJSONObject(0).optString("finish_reason", "stop"))
-                frame(JSONObject().put("choices", JSONArray().put(choice)))
-                append("data: [DONE]\n\n")
-            } else {
-                val content = message.getJSONArray("content")
-                for (index in 0 until content.length()) {
-                    frame(event("content_block_start").put("index", index).put("content_block", content.getJSONObject(index)))
-                    frame(event("content_block_stop").put("index", index))
-                }
-                val delta = JSONObject().put("stop_reason", message.optString("stop_reason", "end_turn"))
-                    .put("stop_sequence", message.opt("stop_sequence") ?: JSONObject.NULL)
-                if (message.has("title")) delta.put("title", message.opt("title"))
-                frame(event("message_delta").put("delta", delta))
-                frame(event("message_stop"))
-            }
-        }
-        return AgentResponse(200, "text/event-stream", frames)
     }
 
     private data class Tool(val name: String, val description: String, val properties: Map<String, String> = emptyMap())

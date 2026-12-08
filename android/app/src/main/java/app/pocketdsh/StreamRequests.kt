@@ -84,13 +84,7 @@ internal object StreamRequests {
             if (closed) return false
             try {
                 if (workspace != null) {
-                    val answer = WorkspaceAgent(workspace.storage, workspace.journal, workspace.openAI, ::ensureActive, ::exchange).run(body)
-                    if (closed) return false
-                    val bytes = answer.body.toByteArray(Charsets.UTF_8)
-                    file.writeBytes(bytes)
-                    received = bytes.size.toLong()
-                    response = responseInfo(answer.status, answer.contentType)
-                    return answer.status in 200..299
+                    return runWorkspace(workspace)
                 }
                 val current = connect(body)
                 val status = current.responseCode
@@ -109,8 +103,16 @@ internal object StreamRequests {
                     }
                 }
                 return !closed && status in 200..299
-            } catch (_: Exception) {
-                if (!closed && failure == null) failure = "Android could not complete the request."
+            } catch (error: Exception) {
+                if (!closed && failure == null) {
+                    val message = (error as? WorkspaceStreamError)?.message ?: "Android could not complete the request."
+                    if (workspace != null && response != null) {
+                        runCatching { emitFrame(JSONObject().put("error", JSONObject().put("message", message)).toString()) }
+                            .onFailure { if (!closed) failure = message }
+                    } else {
+                        failure = message
+                    }
+                }
                 return false
             } finally {
                 connection?.disconnect()
@@ -123,7 +125,7 @@ internal object StreamRequests {
         private fun responseInfo(status: Int, contentType: String): JSONObject =
             JSONObject().put("status", status).put("contentType", contentType)
 
-        private fun connect(payload: String): HttpURLConnection {
+        private fun connect(payload: String, accept: String? = null): HttpURLConnection {
             ensureActive()
             val current = uri.toURL().openConnection() as HttpURLConnection
             connection = current
@@ -133,7 +135,7 @@ internal object StreamRequests {
             current.connectTimeout = 30_000
             current.readTimeout = 300_000
             for (name in headers.keys()) current.setRequestProperty(name, headers.getString(name))
-            if (workspace != null) current.setRequestProperty("Accept", "application/json")
+            accept?.let { current.setRequestProperty("Accept", it) }
             if (method == "POST") {
                 val bytes = payload.toByteArray(Charsets.UTF_8)
                 current.doOutput = true
@@ -147,29 +149,91 @@ internal object StreamRequests {
             check(!closed && failure == null) { "Request cancelled" }
         }
 
-        private fun exchange(payload: String): WorkspaceAgent.AgentResponse {
-            val current = connect(payload)
+        private fun runWorkspace(run: WorkspaceRun): Boolean {
+            val agent = WorkspaceAgent(run.storage, run.journal, run.openAI, ::ensureActive, ::exchange, ::streamTurn)
+            val error = agent.run(body, ::emitFrame) ?: return !closed
+            if (response == null) {
+                append(error.body)
+                response = responseInfo(error.status, error.contentType)
+            } else {
+                val details = runCatching { JSONObject(error.body).getJSONObject("error").getString("message") }.getOrNull()
+                throw WorkspaceStreamError(details ?: "Model request failed (HTTP ${error.status}).")
+            }
+            return false
+        }
+
+        private fun emitFrame(data: String) {
+            append("data: $data\n\n")
+            if (response == null) response = responseInfo(200, "text/event-stream")
+        }
+
+        private fun append(text: String) {
+            ensureActive()
+            val bytes = text.toByteArray(Charsets.UTF_8)
+            file.appendBytes(bytes)
+            received += bytes.size
+        }
+
+        private fun streamTurn(payload: String, onFrame: (String) -> Boolean): WorkspaceAgent.AgentResponse? {
+            val current = connect(payload, "text/event-stream")
             try {
                 val status = current.responseCode
                 require(status !in 300..399 && status != 101) { "Redirected API requests are not followed" }
-                val stream = if (status >= 400) current.errorStream else current.inputStream
-                val body = stream?.use { input ->
-                    val raw = ByteArrayOutputStream()
-                    val buffer = ByteArray(8192)
+                if (status !in 200..299) return readResponse(current, status)
+                if (!current.contentType.orEmpty().contains("text/event-stream", ignoreCase = true)) {
+                    throw WorkspaceStreamError("Expected a text/event-stream response.")
+                }
+                current.inputStream.bufferedReader(Charsets.UTF_8).use { reader ->
+                    val data = StringBuilder()
+                    var characters = 0L
                     while (true) {
-                        check(!closed && failure == null) { "Request cancelled" }
-                        val size = input.read(buffer)
-                        if (size < 0) break
-                        check(raw.size() + size <= 8 * 1024 * 1024) { "Model response was too large" }
-                        raw.write(buffer, 0, size)
+                        ensureActive()
+                        val line = reader.readLine() ?: break
+                        characters += line.length + 1L
+                        check(characters <= 8 * 1024 * 1024) { "Model stream was too large" }
+                        if (line.isEmpty() && data.isNotEmpty()) {
+                            if (onFrame(data.toString())) break
+                            data.clear()
+                        } else if (line == "data" || line.startsWith("data:")) {
+                            if (data.isNotEmpty()) data.append('\n')
+                            data.append(line.substringAfter(':', "").removePrefix(" "))
+                        }
                     }
-                    raw.toString(Charsets.UTF_8.name())
-                }.orEmpty()
-                return WorkspaceAgent.AgentResponse(status, current.contentType.orEmpty(), body)
+                }
+                return null
             } finally {
                 current.disconnect()
                 connection = null
             }
+        }
+
+        private fun exchange(payload: String): WorkspaceAgent.AgentResponse {
+            val current = connect(payload, "application/json")
+            try {
+                val status = current.responseCode
+                require(status !in 300..399 && status != 101) { "Redirected API requests are not followed" }
+                return readResponse(current, status)
+            } finally {
+                current.disconnect()
+                connection = null
+            }
+        }
+
+        private fun readResponse(current: HttpURLConnection, status: Int): WorkspaceAgent.AgentResponse {
+            val stream = if (status >= 400) current.errorStream else current.inputStream
+            val body = stream?.use { input ->
+                val raw = ByteArrayOutputStream()
+                val buffer = ByteArray(8192)
+                while (true) {
+                    ensureActive()
+                    val size = input.read(buffer)
+                    if (size < 0) break
+                    check(raw.size() + size <= 8 * 1024 * 1024) { "Model response was too large" }
+                    raw.write(buffer, 0, size)
+                }
+                raw.toString(Charsets.UTF_8.name())
+            }.orEmpty()
+            return WorkspaceAgent.AgentResponse(status, current.contentType.orEmpty(), body)
         }
 
         @Synchronized

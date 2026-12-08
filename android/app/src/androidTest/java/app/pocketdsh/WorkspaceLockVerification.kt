@@ -17,6 +17,8 @@ import org.json.JSONObject
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.InputStream
+import java.io.SequenceInputStream
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLStreamHandler
@@ -29,6 +31,8 @@ import java.util.concurrent.atomic.AtomicReference
 class WorkspaceLockVerification : Instrumentation() {
     private val firstRequest = CountDownLatch(1)
     private val continueWhileLocked = CountDownLatch(1)
+    private val finishMessages = CountDownLatch(1)
+    private val finishCompletion = CountDownLatch(1)
     private val fixtureFailure = AtomicReference<Throwable?>()
 
     override fun onCreate(arguments: Bundle?) {
@@ -41,7 +45,7 @@ class WorkspaceLockVerification : Instrumentation() {
         try {
             verifyAppStorage()
             verifyWorkspaceFolder()
-            report.putString("stream", "PASS: Android folder operations and independent DeepSeek search, page reading and file tools with thinking disabled while locked.\n")
+            report.putString("stream", "PASS: Workspace Messages and Chat Completions streamed before completion, with folder operations and independent DeepSeek search while locked.\n")
             finish(Activity.RESULT_OK, report)
         } catch (failure: Throwable) {
             report.putString("stream", failure.stackTraceToString())
@@ -252,30 +256,63 @@ class WorkspaceLockVerification : Instrumentation() {
             check(awaitState { !power.isInteractive }) { "The emulator screen did not switch off." }
             continueWhileLocked.countDown()
 
-            var offset = 0L
-            val output = ByteArrayOutputStream()
-            check(awaitState {
-                val data = try {
-                    StreamRequests.poll(requestId, offset)
-                } catch (error: Exception) {
-                    throw fixtureFailure.get() ?: error
-                }
-                val bytes = Base64.decode(data.getString("chunk"), Base64.NO_WRAP)
-                output.write(bytes)
-                offset += bytes.size
-                data.getBoolean("done")
-            }) { "The native task did not finish while the screen was off." }
+            verifyStream(requestId, finishMessages, "Workspace agent", " finished", "message_stop")
             check(!power.isInteractive) { "The request unexpectedly turned the screen on." }
-            check(output.toString(Charsets.UTF_8.name()).contains("Workspace agent finished"))
             check(WorkspaceFiles.readText(storage, "nested/result.txt") == "Workspace agent result")
             val steps = File(context.filesDir, "workspace-runs/$requestId.jsonl").readLines().map(::JSONObject)
             check(steps.map { it.getString("tool") } == listOf("web_search", "web_fetch", "list_workspace_files", "read_workspace_file", "search_workspace_files", "write_workspace_file"))
             check(steps.all { it.getBoolean("ok") })
+            verifyCompletion(activity, workspace)
         } finally {
             continueWhileLocked.countDown()
+            finishMessages.countDown()
             StreamRequests.release(requestId)
             shell("input keyevent 224")
             File(context.filesDir, "workspace-runs/$requestId.jsonl").delete()
+        }
+    }
+
+    private fun verifyCompletion(activity: Activity, workspace: String) {
+        val id = UUID.randomUUID().toString()
+        val request = JSONObject().put("id", id).put("url", "https://fixture.pocketdsh.test/chat/completions")
+            .put("method", "POST").put("headers", JSONObject())
+            .put("workspace", JSONObject().put("id", workspace).put("openAI", true))
+            .put("body", """{"messages":[{"role":"user","content":"List files"}]}""")
+        try {
+            StreamRequests.start(activity, request)
+            verifyStream(id, finishCompletion, "Completion first", "Completion last", "[DONE]")
+        } finally {
+            finishCompletion.countDown()
+            StreamRequests.release(id)
+            File(targetContext.filesDir, "workspace-runs/$id.jsonl").delete()
+        }
+    }
+
+    private fun verifyStream(id: String, finish: CountDownLatch, first: String, last: String, terminal: String) {
+        var offset = 0L
+        val output = ByteArrayOutputStream()
+        fun poll(): Boolean {
+            val data = try {
+                StreamRequests.poll(id, offset)
+            } catch (error: Exception) {
+                throw fixtureFailure.get() ?: error
+            }
+            val bytes = Base64.decode(data.getString("chunk"), Base64.NO_WRAP)
+            output.write(bytes)
+            offset += bytes.size
+            return data.getBoolean("done")
+        }
+        check(awaitState {
+            check(!poll()) { "The stream ended before the provider sent the final part." }
+            output.toString(Charsets.UTF_8.name()).contains(first)
+        }) { "The first delta was buffered instead of being published." }
+        val partial = output.toString(Charsets.UTF_8.name())
+        check(!partial.contains(last) && !partial.contains(terminal))
+        finish.countDown()
+        check(awaitState { poll() }) { "The native stream did not finish." }
+        val complete = output.toString(Charsets.UTF_8.name())
+        check(complete.contains(last) && complete.contains(terminal) && !complete.contains("\"error\"")) {
+            fixtureFailure.get()?.stackTraceToString() ?: complete
         }
     }
 
@@ -300,16 +337,16 @@ class WorkspaceLockVerification : Instrumentation() {
         override fun usingProxy(): Boolean = false
         override fun getOutputStream() = body
         override fun getResponseCode(): Int = 200
-        override fun getContentType(): String = "application/json"
+        override fun getContentType(): String = getRequestProperty("Accept")
 
-        override fun getInputStream(): ByteArrayInputStream = try {
-            fixtureResponse()
+        override fun getInputStream(): InputStream = try {
+            if (url.path.endsWith("/completions")) completionResponse() else fixtureResponse()
         } catch (error: Throwable) {
             fixtureFailure.compareAndSet(null, error)
             throw error
         }
 
-        private fun fixtureResponse(): ByteArrayInputStream {
+        private fun fixtureResponse(): InputStream {
             val input = JSONObject(body.toString(Charsets.UTF_8.name()))
             val messages = input.getJSONArray("messages")
             val definitions = input.getJSONArray("tools")
@@ -317,6 +354,7 @@ class WorkspaceLockVerification : Instrumentation() {
             val sourceUrl = "https://example.org/reference"
             val serverTool = definitions.getJSONObject(0).optString("type")
             if (serverTool.isNotEmpty()) {
+                check(contentType == "application/json")
                 check(definitions.length() == 1 && messages.length() == 1 && !input.getBoolean("stream"))
                 val prompt = messages.getJSONObject(0).getString("content")
                 val block = when (serverTool) {
@@ -335,6 +373,7 @@ class WorkspaceLockVerification : Instrumentation() {
                 }
                 return response(JSONArray().put(block).put(JSONObject().put("type", "text").put("text", "Reference summary")), "end_turn")
             }
+            check(input.getBoolean("stream") && contentType == "text/event-stream")
             val tools = (0 until definitions.length()).map(definitions::getJSONObject)
             check(tools.none { it.has("type") })
             check(tools.map { it.getString("name") }.containsAll(listOf("web_search", "web_fetch", "list_workspace_files")))
@@ -377,7 +416,7 @@ class WorkspaceLockVerification : Instrumentation() {
                 }
                 else -> error("Unexpected tool loop")
             }
-            return response(JSONArray().put(block), if (results.size == 6) "end_turn" else "tool_use")
+            return messagesStream(block)
         }
 
         private fun tool(name: String, args: JSONObject) =
@@ -385,5 +424,66 @@ class WorkspaceLockVerification : Instrumentation() {
 
         private fun response(blocks: JSONArray, reason: String) =
             ByteArrayInputStream(JSONObject().put("content", blocks).put("stop_reason", reason).toString().toByteArray())
+
+        private fun messagesStream(block: JSONObject): InputStream {
+            val type = block.getString("type")
+            fun event(name: String) = JSONObject().put("type", name).put("index", 0)
+            fun delta(value: JSONObject) = frame(event("content_block_delta").put("delta", value))
+            fun finish(reason: String) = frame(event("content_block_stop")) +
+                frame(JSONObject().put("type", "message_delta").put("delta", JSONObject().put("stop_reason", reason))) +
+                frame(JSONObject().put("type", "message_stop"))
+            if (type == "text") {
+                val start = frame(event("content_block_start").put("content_block", block.put("text", "")))
+                val first = delta(JSONObject().put("type", "text_delta").put("text", "Workspace agent"))
+                val last = delta(JSONObject().put("type", "text_delta").put("text", " finished"))
+                return delayedStream(start + first, last + finish("end_turn"), finishMessages)
+            }
+            val args = block.getJSONObject("input").toString()
+            val start = frame(event("content_block_start").put("content_block", block.put("input", JSONObject())))
+            val parts = listOf(args.take(args.length / 2), args.drop(args.length / 2)).joinToString("") {
+                delta(JSONObject().put("type", "input_json_delta").put("partial_json", it))
+            }
+            return ByteArrayInputStream((start + parts + finish("tool_use")).toByteArray())
+        }
+
+        private fun completionResponse(): InputStream {
+            val input = JSONObject(body.toString(Charsets.UTF_8.name()))
+            check(input.getBoolean("stream") && contentType == "text/event-stream")
+            val messages = input.getJSONArray("messages")
+            fun choice(value: JSONObject) = frame(JSONObject().put("choices", JSONArray().put(value)))
+            fun delta(value: JSONObject) = choice(JSONObject().put("delta", value))
+            fun finish(reason: String) = choice(JSONObject().put("finish_reason", reason)) + "data: [DONE]\r\n\r\n"
+            if (messages.length() == 1) {
+                fun part(arguments: String, first: Boolean): String {
+                    val function = JSONObject().put("arguments", arguments)
+                    val call = JSONObject().put("index", 0).put("function", function)
+                    if (first) {
+                        call.put("id", "folder").put("type", "function")
+                        function.put("name", "list_workspace_folder")
+                    }
+                    return delta(JSONObject().put("tool_calls", JSONArray().put(call)))
+                }
+                val stream = delta(JSONObject().put("reasoning_content", "Checking files")) +
+                    part("{\"path\":", true) + part("\".\"}", false) + finish("tool_calls")
+                return ByteArrayInputStream(stream.toByteArray())
+            }
+            check(messages.getJSONObject(1).getString("reasoning_content") == "Checking files")
+            check(messages.getJSONObject(2).getString("content").contains("nested/"))
+            return delayedStream(
+                delta(JSONObject().put("content", "Completion first")),
+                delta(JSONObject().put("content", "Completion last")) + finish("stop"),
+                finishCompletion,
+            )
+        }
+
+        private fun frame(payload: JSONObject) = "data: $payload\r\n\r\n"
+
+        private fun delayedStream(first: String, last: String, finish: CountDownLatch): InputStream =
+            SequenceInputStream(ByteArrayInputStream(first.toByteArray()), object : ByteArrayInputStream(last.toByteArray()) {
+                override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
+                    check(finish.await(10, TimeUnit.SECONDS)) { "The client never received the first delta." }
+                    return super.read(buffer, offset, length)
+                }
+            })
     }
 }
