@@ -110,37 +110,21 @@ export const saveSession = async (session: Session, files: StoredFile[] = []): P
   ])
 }
 
-export type ImportedSessionSource = {
-  snapshotId: string
-  defaultWorkspaceId: string
-  workspaceIds: ReadonlySet<string>
-}
-
-/** 同一快照可放进多个工作区。旧版以快照 ID 直接保存，新副本在该 ID 后附加唯一后缀。 */
+/** 以一个事务写入新会话及其附件。 */
 export const addImportedSession = async (
   session: Session,
-  files: StoredFile[],
-  source: ImportedSessionSource
-): Promise<boolean> => {
+  files: StoredFile[]
+): Promise<void> => {
   const summary = storedSummary(session)
   const tx = (await getDB()).transaction(['sessions', 'sessionSummaries', 'files'], 'readwrite')
-  const [added] = await Promise.all([
+  await Promise.all([
     (async () => {
       try {
-        const summaries = tx.objectStore('sessionSummaries')
-        const copies = await summaries.getAll(IDBKeyRange.bound(source.snapshotId, source.snapshotId + '-\uffff'))
-        if (copies.some(({ workspaceId }) =>
-          (workspaceId && source.workspaceIds.has(workspaceId) ? workspaceId : source.defaultWorkspaceId) ===
-          session.workspaceId
-        )) {
-          return false
-        }
         for (const file of files) {
           await tx.objectStore('files').add(file)
         }
         await tx.objectStore('sessions').add(session)
-        await summaries.add(summary)
-        return true
+        await tx.objectStore('sessionSummaries').add(summary)
       } catch (error) {
         abortTransaction(tx)
         throw error
@@ -148,7 +132,6 @@ export const addImportedSession = async (
     })(),
     tx.done,
   ])
-  return added
 }
 
 /** 原子更新未打开会话的详情和列表元数据。 */

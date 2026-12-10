@@ -440,17 +440,13 @@ const waitForIdle = (sessionId?: string) =>
 
 export const addImportedSession = async (
   session: Session,
-  files: db.StoredFile[],
-  source: db.ImportedSessionSource
-): Promise<boolean> => {
+  files: db.StoredFile[]
+): Promise<void> => {
   await initChat()
-  if (!(await db.addImportedSession(session, files, source))) {
-    return false
-  }
+  await db.addImportedSession(session, files)
   useChatStore.setState((state) => ({
     sessions: sortSessions([toSessionSummary(session), ...state.sessions.filter(({ id }) => id !== session.id)]),
   }))
-  return true
 }
 
 /**

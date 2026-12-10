@@ -175,7 +175,6 @@ export const zh = {
   dshImportWorkspace: '导入到工作区',
   dshImportWorkspaceMissing: '所选工作区已移除，请重新选择。',
   dshImportSuccess: '已将「{title}」导入「{workspace}」。',
-  dshImportDuplicate: '「{workspace}」中已有「{title}」，已跳过重复导入。',
   dshImportFailed: '导入失败。{message}',
   dshImportSaveFailed: '无法保存会话，请重试。',
   dshImportInvalid: '无法读取 DSH 会话日志，请选择完整的日志 ZIP。',

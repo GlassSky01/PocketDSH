@@ -179,7 +179,6 @@ export const en = {
   dshImportWorkspace: 'Destination workspace',
   dshImportWorkspaceMissing: 'The selected workspace was removed. Choose another workspace.',
   dshImportSuccess: 'Imported “{title}” into “{workspace}”.',
-  dshImportDuplicate: '“{workspace}” already contains “{title}”. Duplicate skipped.',
   dshImportFailed: 'Import failed. {message}',
   dshImportSaveFailed: 'Could not save the chat. Try again.',
   dshImportInvalid: 'Could not read the DSH session log. Choose a complete log ZIP.',

@@ -666,9 +666,9 @@ const DshImportSetting = ({ disabled }: { disabled: boolean }) => {
     setFailure(null)
     const target = options.find(({ value }) => value === workspace)
     try {
-      const { added, id } = await importDshHistory(preview, workspace)
+      const id = await importDshHistory(preview, workspace)
       const result = {
-        key: added ? 'dshImportSuccess' : 'dshImportDuplicate',
+        key: 'dshImportSuccess',
         params: {
           title: preview.session.title || t('dshImportUntitled'),
           workspace: target?.label ?? folderLabel,
@@ -677,13 +677,11 @@ const DshImportSetting = ({ disabled }: { disabled: boolean }) => {
       setStatus(result)
       setPreview(null)
       showToast(result)
-      if (added) {
-        selectSession(id)
-        try {
-          selectWorkspace(workspace)
-        } catch {
-          // 导入已写入数据库，工作区偏好无法保存时仍可打开会话。
-        }
+      selectSession(id)
+      try {
+        selectWorkspace(workspace)
+      } catch {
+        // 导入已写入数据库，工作区偏好无法保存时仍可打开会话。
       }
     } catch (error) {
       setFailure(error instanceof BackupError ? t(error.key) : t('dshImportSaveFailed'))

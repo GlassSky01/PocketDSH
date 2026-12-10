@@ -61,8 +61,7 @@ export const previewDshHistory = async (file: File): Promise<DshImport> =>
 export const importDshHistory = (data: DshImport, workspaceId: string) =>
   enqueueBackup(async () => {
     const { custom } = useWorkspaceSettings.getState()
-    const workspaceIds = new Set([DEFAULT_WORKSPACE_ID, ...custom.map(({ id }) => id)])
-    if (!workspaceIds.has(workspaceId)) {
+    if (workspaceId !== DEFAULT_WORKSPACE_ID && !custom.some(({ id }) => id === workspaceId)) {
       throw new BackupError('dshImportWorkspaceMissing')
     }
     const snapshotId = data.session.id
@@ -74,12 +73,8 @@ export const importDshHistory = (data: DshImport, workspaceId: string) =>
         : message
     )
     const files = data.files.map((file) => ({ ...file, id: copyFileId(file.id) }))
-    const added = await addImportedSession({ ...data.session, id, workspaceId, messages }, files, {
-      snapshotId,
-      defaultWorkspaceId: DEFAULT_WORKSPACE_ID,
-      workspaceIds,
-    })
-    return { added, id }
+    await addImportedSession({ ...data.session, id, workspaceId, messages }, files)
+    return id
   })
 
 /** 确认删除后调用：以空历史原子替换全部本地会话与附件，保留 API Key 和其他设置。 */
