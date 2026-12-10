@@ -4,7 +4,12 @@ import { createId } from '../../utils/id.js'
 import { ApiError } from '../api/client.js'
 import { streamProviderMessage } from '../api/modelProviders.js'
 import type { CreateMessageRequest } from '../api/types.js'
-import { extractFileIds, getFileErrorCode, isRetryableApiError } from '../api/errors.js'
+import {
+  extractFileIds,
+  getFileErrorCode,
+  isContextOverflow,
+  isRetryableApiError,
+} from '../api/errors.js'
 import {
   cancelUpload,
   checkImageFileIds,
@@ -27,6 +32,7 @@ import {
   type ModelSelection,
 } from '../modelSettings.js'
 import { appendBranch, getVisibleMessages, normalizeSession, selectVersion } from './branches.js'
+import { contextPolicy, planCompaction, summarizeContext } from './contextCompaction.js'
 import * as db from './db.js'
 import {
   clearAllDrafts,
@@ -47,6 +53,7 @@ import {
 import {
   toSessionSummary,
   type AssistantMessage,
+  type ContextSummary,
   type FileAttachment,
   type Message,
   type Session,
@@ -661,6 +668,48 @@ const removeSessionData = async (id: string): Promise<boolean> => {
 
 export const stopReply = (sessionId: string) => getStreamController(sessionId)?.abort()
 
+const clearStreaming = (id: string) =>
+  set((state) => ({
+    streaming: Object.fromEntries(Object.entries(state.streaming).filter(([key]) => key !== id)),
+  }))
+
+export const compactSession = async (id: string | null) => {
+  if (id === null) {
+    return 'empty'
+  }
+  const session = getSession(id)
+  if (!session || get().importingHistory || deletingSessions.has(id) || getStreamController(id)) {
+    return 'busy'
+  }
+  const { provider, model, apiKey } = getSessionModelConnection(id)
+  const plan = planCompaction(
+    model,
+    getSystemPrompt(),
+    getVisibleMessages(session),
+    { role: 'user', id: '', createdAt: 0, content: '', files: [] },
+    undefined,
+    supportsDeepSeekChatExtras(provider, model.id),
+    session.contextSummary,
+    'manual'
+  )
+  if (!plan) {
+    return 'empty'
+  }
+  const controller = new AbortController()
+  set((state) => ({ streaming: { ...state.streaming, [id]: controller } }))
+  try {
+    const contextSummary = await summarizeContext(plan, provider, model, apiKey, controller.signal)
+    throwIfAborted(controller.signal)
+    updateSession(id, (current) => ({ ...current, contextSummary }))
+    persist(id)
+    return 'done'
+  } catch {
+    return controller.signal.aborted ? 'stopped' : 'failed'
+  } finally {
+    clearStreaming(id)
+  }
+}
+
 /**
  * 提交指定会话的最新草稿；null 表示新建会话。
  * 同步接收成功才清空草稿，附件原件由会话接管；保存失败仍通过保存入口重试。
@@ -1117,7 +1166,10 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
   const sharedStorage = isAndroidApp
     ? await getSharedStorageStatus().then(({ granted }) => granted, () => false)
     : false
-  const fileTools = workspaceId || sharedStorage ? { id: workspaceId, sharedStorage } : undefined
+  const fileTools =
+    workspaceId || sharedStorage
+      ? { id: workspaceId, sharedStorage, compaction: contextPolicy(model) }
+      : undefined
   if (!controller.signal.aborted && !getSession(sessionId)?.title) {
     if (provider.protocol === 'deepseek' && !workspaceId) {
       titleRequests.add(controller)
@@ -1145,20 +1197,51 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
   streamFlushes.set(sessionId, flush)
 
   try {
+    let compaction = planCompaction(
+      model,
+      systemPrompt,
+      request.history,
+      request.question,
+      request.prefix,
+      supportsFiles,
+      getSession(sessionId)?.contextSummary
+    )
+    let outgoing = compaction ? { ...request, history: compaction.recent } : request
+    let summary: ContextSummary | undefined
+    let overflowRetried = false
     for (let attempt = 0; ; attempt += 1) {
       /** 附件补齐前出错属于上传失败，请求还没有发出 */
-      let preparing = true
+      let preparing = false
       let receivedContent = false
+      let sentChat = false
       try {
         if (!supportsFiles && request.question.files.length) {
-          preparing = false
           throw new ApiError('protocol', {
             key: supportsDeepSeekSpeech(provider) ? 'flashFeaturesOnly' : 'providerTextOnly',
           })
         }
+        if (compaction && !summary) {
+          try {
+            summary = await summarizeContext(compaction, provider, model, apiKey, controller.signal)
+            throwIfAborted(controller.signal)
+            if (summary !== compaction.cached) {
+              const contextSummary = summary
+              updateSession(sessionId, (session) => ({ ...session, contextSummary }))
+              persist(sessionId)
+            }
+          } catch (error) {
+            if (controller.signal.aborted || overflowRetried) {
+              throw error
+            }
+            // A proactive summary failure should not prevent a regular request from trying to run.
+            compaction = undefined
+            outgoing = request
+          }
+        }
+        preparing = true
         const prepared = supportsFiles
-          ? await prepareFiles(sessionId, request, controller.signal, apiKey)
-          : request
+          ? await prepareFiles(sessionId, outgoing, controller.signal, apiKey)
+          : outgoing
         preparing = false
         // 附件就绪后获取本轮信息；续写沿用原回答快照，重新生成的快照独立保存。
         const latestReminder = prepared.prefix
@@ -1176,7 +1259,8 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
           prepared.question,
           prepared.prefix,
           initial.thinking ?? false,
-          latestReminder
+          latestReminder,
+          summary?.text
         )
         const events = streamProviderMessage(
           provider,
@@ -1201,6 +1285,7 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
           fileTools
         )
         const blockIndexes = new Map<number, number>()
+        sentChat = true
         for await (const event of events) {
           receivedContent ||= event.type === 'content_block_start'
           if (
@@ -1231,6 +1316,31 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
         }
         if (
           !fileTools &&
+          sentChat &&
+          !receivedContent &&
+          !overflowRetried &&
+          isContextOverflow(error)
+        ) {
+          const recovery = planCompaction(
+            model,
+            systemPrompt,
+            request.history,
+            request.question,
+            request.prefix,
+            supportsFiles,
+            getSession(sessionId)?.contextSummary,
+            'overflow'
+          )
+          if (recovery && recovery.covered.length > (compaction?.covered.length ?? 0)) {
+            overflowRetried = true
+            compaction = recovery
+            outgoing = { ...request, history: recovery.recent }
+            summary = undefined
+            continue
+          }
+        }
+        if (
+          !fileTools &&
           !preparing &&
           !receivedContent &&
           networkRetries < (provider.maxRetries ?? 0) &&
@@ -1257,7 +1367,7 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
           !fileTools &&
           attempt < FILE_RETRY_LIMIT &&
           !receivedContent &&
-          reuploadInvalidatedFiles(sessionId, request, error)
+          reuploadInvalidatedFiles(sessionId, outgoing, error)
         ) {
           await waitForRetry(attempt, controller.signal)
           if (controller.signal.aborted) {
@@ -1290,11 +1400,7 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
     streamFlushes.delete(sessionId)
     cancelAnimationFrame(frame)
     updateReply(sessionId, reply)
-    set((state) => ({
-      streaming: Object.fromEntries(
-        Object.entries(state.streaming).filter(([id]) => id !== sessionId)
-      ),
-    }))
+    clearStreaming(sessionId)
     persist(sessionId)
   }
 }

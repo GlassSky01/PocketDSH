@@ -54,6 +54,23 @@ export const isRetryableApiError = (error: unknown): boolean => {
   )
 }
 
+const contextOverflowCodes = new Set([
+  'context_length_exceeded',
+  'context_window_exceeded',
+  'model_context_window_exceeded',
+])
+
+export const isContextOverflow = (error: unknown) =>
+  error instanceof ApiError &&
+  (error.kind === 'stream' ||
+    error.status === 400 ||
+    error.status === 413 ||
+    error.status === 422) &&
+  (contextOverflowCodes.has(typeof error.code === 'string' ? error.code.toLowerCase() : '') ||
+    /maximum context length|context (?:length|window) (?:is |was )?exceeded|prompt is too long|input exceeds (?:the )?context/i.test(
+      error.message
+    ))
+
 /** 服务端判定附件失效的情况：本地有原件时重新上传即可自愈 */
 export type FileErrorCode = 'fileIdMissing' | 'fileDataMissing' | 'invalidFileId'
 

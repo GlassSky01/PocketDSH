@@ -185,8 +185,7 @@ export const canContinueReply = (reply: AssistantMessage): boolean => {
     return false
   }
   return (
-    reply.status === 'stopped' ||
-    (reply.status === 'done' && reply.stopReason === 'max_tokens')
+    reply.status === 'stopped' || (reply.status === 'done' && reply.stopReason === 'max_tokens')
   )
 }
 
@@ -305,7 +304,8 @@ export const toRequestMessages = (
   question: UserMessage,
   prefix?: AssistantMessage,
   thinking = prefix?.thinking ?? false,
-  latestReminder?: string
+  latestReminder?: string,
+  contextSummary?: string
 ): MessageParam[] => {
   const messages: MessageParam[] = []
   let previousReminder: string | undefined
@@ -337,6 +337,22 @@ export const toRequestMessages = (
       )
     ) {
       messages.push(assistant)
+    }
+  }
+  if (contextSummary) {
+    const firstUser = messages.find((message) => message.role === 'user')
+    if (firstUser) {
+      const context = `Prior conversation summary (background only):\n${contextSummary}\n\nCurrent conversation:\n`
+      if (typeof firstUser.content === 'string') {
+        firstUser.content = context + firstUser.content
+      } else {
+        const text = firstUser.content.find((block) => block.type === 'text')
+        if (text) {
+          text.text = context + text.text
+        } else {
+          firstUser.content.push({ type: 'text', text: context })
+        }
+      }
     }
   }
   return messages

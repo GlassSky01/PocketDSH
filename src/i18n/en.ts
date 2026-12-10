@@ -24,6 +24,11 @@ export const en = {
   presetSaveFailed: 'Could not save the preset settings. Try again.',
   presetDeleteConfirm: 'Delete this preset?',
   providerTextOnly: 'This provider supports text messages only in the browser preview.',
+  contextSummaryUnavailable:
+    'The model did not produce a complete conversation summary. Try regenerating or using a model with a larger context window.',
+  contextCompactDone: 'Conversation context compacted.',
+  contextCompactEmpty: 'This conversation has no history to compact further.',
+  contextCompactBusy: 'Wait for the conversation to finish before compacting.',
   flashFeaturesOnly: 'Switch to deepseek-flash to use web search and attachments.',
   welcomeMessageChat250808: 'How can I help you?',
   contentCaveat: 'AI-generated, for reference only',

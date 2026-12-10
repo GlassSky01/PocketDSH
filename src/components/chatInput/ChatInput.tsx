@@ -15,6 +15,7 @@ import {
 } from '../../services/modelSettings.js'
 import { useIsMobile } from '../../app/viewport.js'
 import {
+  compactSession,
   getSessionModelConnection,
   sendMessage,
   stopReply,
@@ -167,11 +168,26 @@ const Input = ({ sessionId, draftId }: { sessionId: string | null; draftId: stri
   const canSend = !importingHistory && !streaming && voice.status === 'idle' && draftReady
 
   const send = () => {
-    if (
-      useChatStore.getState().importingHistory ||
-      voice.status !== 'idle' ||
-      !prepareDraftMessage(getDraft(draftId), useUploads.getState().tasks)
-    ) {
+    const prepared = prepareDraftMessage(getDraft(draftId), useUploads.getState().tasks)
+    if (useChatStore.getState().importingHistory || voice.status !== 'idle' || !prepared) {
+      return
+    }
+    if (prepared.text === '/compact' && prepared.files.length === 0) {
+      if (!ensureApiKey(sessionId)) {
+        return
+      }
+      setText('')
+      void compactSession(sessionId).then((result) => {
+        if (result === 'done') {
+          showToast({ key: 'contextCompactDone' })
+        } else if (result === 'empty') {
+          showToast({ key: 'contextCompactEmpty' })
+        } else if (result === 'busy') {
+          showToast({ key: 'contextCompactBusy' })
+        } else if (result === 'failed') {
+          showToast({ key: 'contextSummaryUnavailable', type: 'error' })
+        }
+      })
       return
     }
     // 文本与上传完成态由提交动作读取最新快照，不使用上一次渲染的草稿。

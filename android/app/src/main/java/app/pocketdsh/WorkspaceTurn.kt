@@ -3,7 +3,12 @@ package app.pocketdsh
 import org.json.JSONArray
 import org.json.JSONObject
 
-internal class WorkspaceStreamError(message: String) : Exception(message)
+internal class WorkspaceStreamError(message: String, val code: String = "") : Exception(message)
+
+internal fun isContextOverflow(code: String, message: String): Boolean =
+    code.lowercase() in setOf("context_length_exceeded", "context_window_exceeded", "model_context_window_exceeded") ||
+        Regex("maximum context length|context (?:length|window) (?:is |was )?exceeded|prompt is too long|input exceeds (?:the )?context", RegexOption.IGNORE_CASE)
+            .containsMatchIn(message)
 
 /** Publishes visible deltas while collecting the assistant message needed for the next tool turn. */
 internal class WorkspaceTurn(
@@ -20,6 +25,8 @@ internal class WorkspaceTurn(
     private var usage: JSONObject? = null
     private var finishReason: String? = null
     private var done = false
+    var emittedContent = false
+        private set
 
     val blockCount: Int get() = if (blocks.isEmpty()) 0 else blocks.lastKey() + 1
     val requestsTools: Boolean get() =
@@ -32,7 +39,7 @@ internal class WorkspaceTurn(
         }
         val event = JSONObject(data)
         event.optJSONObject("error")?.let {
-            throw WorkspaceStreamError(it.optString("message", "The model stream failed."))
+            throw WorkspaceStreamError(it.optString("message", "The model stream failed."), it.optString("code"))
         }
         if (openAI) acceptCompletion(event) else acceptMessage(event)
         return stopEvent != null
@@ -53,6 +60,15 @@ internal class WorkspaceTurn(
         return JSONObject().put("content", JSONArray(blocks.values.map { it.toJson() }))
     }
 
+    fun summary(): String? {
+        val complete = if (openAI) finishReason == "stop"
+            else stopEvent != null && messageDelta.optString("stop_reason") == "end_turn"
+        if (!complete) return null
+        val summary = if (openAI) text.toString() else blocks.values.map { it.toJson() }
+            .filter { it.optString("type") == "text" }.joinToString("\n") { it.optString("text") }
+        return summary.trim().takeIf(String::isNotEmpty)
+    }
+
     fun finish() {
         if (openAI) {
             emitChoice(JSONObject().put("finish_reason", finishReason ?: "stop"))
@@ -69,6 +85,7 @@ internal class WorkspaceTurn(
         when (event.getString("type")) {
             "message_start" -> if (blockOffset == 0) emit(event.toString())
             "content_block_start", "content_block_delta", "content_block_stop" -> {
+                emittedContent = true
                 val index = event.getInt("index")
                 require(index in 0..10_000) { "Invalid content block index" }
                 when (event.getString("type")) {
@@ -104,7 +121,10 @@ internal class WorkspaceTurn(
                 visible.put(key, it)
             }
         }
-        if (visible.length() > 0) emitChoice(JSONObject().put("delta", visible))
+        if (visible.length() > 0) {
+            emittedContent = true
+            emitChoice(JSONObject().put("delta", visible))
+        }
         delta.optJSONArray("tool_calls")?.let { calls ->
             for (position in 0 until calls.length()) {
                 val part = calls.getJSONObject(position)

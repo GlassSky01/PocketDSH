@@ -13,8 +13,15 @@ internal class WorkspaceAgent(
     private val ensureActive: () -> Unit,
     private val exchange: (String) -> AgentResponse,
     private val stream: (String, (String) -> Boolean) -> AgentResponse?,
+    private val compactionPolicy: JSONObject?,
 ) {
-    data class AgentResponse(val status: Int, val contentType: String, val body: String)
+    data class AgentResponse(val status: Int, val contentType: String, val body: String) {
+        fun isContextOverflow(): Boolean {
+            if (status !in setOf(400, 413, 422)) return false
+            val error = runCatching { JSONObject(body).optJSONObject("error") }.getOrNull()
+            return isContextOverflow(error?.optString("code").orEmpty(), error?.optString("message") ?: body)
+        }
+    }
     private data class ToolCall(val id: String, val name: String, val args: JSONObject?)
 
     fun run(input: String, emit: (String) -> Unit): AgentResponse? {
@@ -45,12 +52,26 @@ internal class WorkspaceAgent(
                 else definition.put("input_schema", schema))
         }
         request.put("tools", existing)
-        val messages = request.getJSONArray("messages")
+        val context = WorkspaceCompaction(request, openAI, compactionPolicy, ensureActive, stream)
 
         var blockOffset = 0
         repeat(12) { step ->
-            val turn = WorkspaceTurn(openAI, blockOffset, emit)
-            stream(request.toString(), turn::accept)?.let { return it }
+            context.prepare()
+            var turn = WorkspaceTurn(openAI, blockOffset, emit)
+            val error = try {
+                stream(request.toString(), turn::accept)
+            } catch (error: WorkspaceStreamError) {
+                if (turn.emittedContent || !isContextOverflow(error.code, error.message.orEmpty()) ||
+                    !context.prepare(force = true)) throw error
+                turn = WorkspaceTurn(openAI, blockOffset, emit)
+                stream(request.toString(), turn::accept)?.let { return it }
+                null
+            }
+            if (error != null) {
+                if (turn.emittedContent || !error.isContextOverflow() || !context.prepare(force = true)) return error
+                turn = WorkspaceTurn(openAI, blockOffset, emit)
+                stream(request.toString(), turn::accept)?.let { return it }
+            }
             val message = turn.assistant()
             val calls = if (turn.requestsTools) calls(message) else emptyList()
             if (calls.isEmpty()) {
@@ -59,13 +80,14 @@ internal class WorkspaceAgent(
             }
             blockOffset += turn.blockCount
 
+            val stepMessages = mutableListOf<JSONObject>()
             if (openAI) {
                 val assistant = JSONObject().put("role", "assistant").put("content", message.opt("content") ?: JSONObject.NULL)
                     .put("tool_calls", message.getJSONArray("tool_calls"))
                 if (message.has("reasoning_content")) assistant.put("reasoning_content", message.opt("reasoning_content"))
-                messages.put(assistant)
+                stepMessages.add(assistant)
             } else {
-                messages.put(JSONObject().put("role", "assistant").put("content", message.getJSONArray("content")))
+                stepMessages.add(JSONObject().put("role", "assistant").put("content", message.getJSONArray("content")))
             }
             val results = JSONArray()
             for (call in calls) {
@@ -93,13 +115,14 @@ internal class WorkspaceAgent(
                 if (call.name != "search_shared_files" && call.name != "read_shared_file") trace.put("result", content)
                 journal.appendText(trace.toString() + "\n")
                 if (openAI) {
-                    messages.put(JSONObject().put("role", "tool").put("tool_call_id", call.id).put("content", content))
+                    stepMessages.add(JSONObject().put("role", "tool").put("tool_call_id", call.id).put("content", content))
                 } else {
                     results.put(JSONObject().put("type", "tool_result").put("tool_use_id", call.id)
                         .put("content", content).put("is_error", result.isFailure))
                 }
             }
-            if (!openAI) messages.put(JSONObject().put("role", "user").put("content", results))
+            if (!openAI) stepMessages.add(JSONObject().put("role", "user").put("content", results))
+            context.addExchange(stepMessages)
         }
         return AgentResponse(422, "application/json", JSONObject().put("error", JSONObject().put("message", "The workspace task reached its model-step limit.")).toString())
     }

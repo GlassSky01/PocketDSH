@@ -109,6 +109,12 @@ export type AssistantMessage = MessageBranch & {
 
 export type Message = UserMessage | AssistantMessage
 
+export type ContextSummary = {
+  text: string
+  /** 对应可发送历史的开头；回复续写会新增块，旧摘要随之失效。 */
+  covered: { replyId: string; blocks: number }[]
+}
+
 export type Session = {
   id: string
   title: string
@@ -116,6 +122,7 @@ export type Session = {
   updatedAt: number
   /** 包含所有分支的消息，按创建顺序存储。 */
   messages: Message[]
+  contextSummary?: ContextSummary
   modelSelection?: ModelSelection
   /** 缺省的旧会话和导入会话属于默认工作区。 */
   workspaceId?: string

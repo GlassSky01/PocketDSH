@@ -48,7 +48,7 @@ type CompletionChunk = {
     delta?: { content?: string; reasoning_content?: string }
     finish_reason?: string | null
   }[]
-  error?: { message?: string }
+  error?: { message?: string; code?: string }
 }
 
 export async function* streamProviderMessage(
@@ -119,7 +119,7 @@ export async function* streamProviderMessage(
       continue
     }
     if (chunk.error?.message) {
-      throw new ApiError('stream', chunk.error.message)
+      throw new ApiError('stream', chunk.error.message, undefined, chunk.error.code)
     }
     const choice = chunk.choices?.[0]
     if (choice?.finish_reason) {

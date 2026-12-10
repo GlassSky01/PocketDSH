@@ -36,7 +36,8 @@ export class ApiError extends Error {
   constructor(
     readonly kind: ApiErrorKind,
     message: string | TranslationMessage,
-    readonly status?: number
+    readonly status?: number,
+    readonly code?: string | null
   ) {
     super(typeof message === 'string' ? message : translate(message.key, message.params))
     this.name = 'ApiError'
@@ -56,16 +57,15 @@ const readErrorResponse = async (
   fallback = response.statusText
 ): Promise<ApiError> => {
   const text = await response.text().catch(() => '')
-  let message = text || fallback
   try {
     const body: unknown = JSON.parse(text)
     if (isErrorBody(body)) {
-      message = body.error.message
+      return new ApiError(kind, body.error.message, response.status, body.error.code)
     }
   } catch {
     // 非 JSON 响应体直接展示原文
   }
-  return new ApiError(kind, message, response.status)
+  return new ApiError(kind, text || fallback, response.status)
 }
 
 export const request = async (url: string, init: AndroidRequestInit): Promise<Response> => {
@@ -190,7 +190,7 @@ export async function* streamMessage(
       }
     }
     if (isErrorBody(payload)) {
-      throw new ApiError('stream', payload.error.message)
+      throw new ApiError('stream', payload.error.message, undefined, payload.error.code)
     }
     if (eventName === 'error') {
       throw new ApiError('stream', data)

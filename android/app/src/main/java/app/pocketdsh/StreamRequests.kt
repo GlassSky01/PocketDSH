@@ -31,7 +31,7 @@ internal object StreamRequests {
             val sharedStorage = it.optBoolean("sharedStorage") && SharedStorageFiles.isGranted()
             if (storage == null && !sharedStorage) null else {
                 val logs = File(context.filesDir, "workspace-runs").apply { mkdirs() }
-                WorkspaceRun(storage, sharedStorage, File(logs, "$id.jsonl"), it.getBoolean("openAI"))
+                WorkspaceRun(storage, sharedStorage, File(logs, "$id.jsonl"), it.getBoolean("openAI"), it.optJSONObject("compaction"))
             }
         }
         val directory = File(context.cacheDir, "model-streams").apply { mkdirs() }
@@ -73,6 +73,7 @@ internal object StreamRequests {
         val sharedStorage: Boolean,
         val journal: File,
         val openAI: Boolean,
+        val compaction: JSONObject?,
     )
 
     private class Job(
@@ -161,7 +162,7 @@ internal object StreamRequests {
 
         private fun runWorkspace(run: WorkspaceRun): Boolean {
             val shared = if (run.sharedStorage) SharedStorageFiles(::ensureActive) else null
-            val agent = WorkspaceAgent(run.storage, shared, run.journal, run.openAI, ::ensureActive, ::exchange, ::streamTurn)
+            val agent = WorkspaceAgent(run.storage, shared, run.journal, run.openAI, ::ensureActive, ::exchange, ::streamTurn, run.compaction)
             val error = agent.run(body, ::emitFrame) ?: return !closed
             if (response == null) {
                 append(error.body)

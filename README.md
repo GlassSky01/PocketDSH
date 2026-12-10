@@ -16,6 +16,12 @@ npm run build
 
 在桌面版 DSH 的会话菜单选择「下载会话日志」，然后在 PocketDSH 打开「设置 → 通用设置 → 从 DSH 导入」，选择 ZIP、查看预览并选定目标工作区。该入口追加主会话，重复导入同一会话快照时会跳过。它支持 DSH `0.2.2-rc.5` 使用的 `session.v4.jsonl` 归档，保留问答、思考、可映射的联网记录和可用图片。普通附件保留文件名，跳过的工具和子会话会在预览中说明。
 
+## 长会话上下文
+
+应用会按当前模型的「上下文窗口」和输出预算估算用量。窗口未填写时按 32,768 token 估算。接近预算时，应用调用当前模型摘要较早的问答，保留原始历史并在后续请求复用同一分支的摘要。会话空闲时也可以在输入框发送 `/compact` 手动压缩。摘要请求会产生额外 API 用量。
+
+Android 启用工作区或共享存储工具时，会在每次模型调用前检查上下文。超预算时先裁剪过长工具结果的中间部分，需要时再摘要较早的完整工具往返。最新一组工具调用与结果一起保留。在供应商明确报告上下文溢出、当前请求尚未输出回复，而且确实缩减了上下文时，应用会重试一次该模型请求。Android 工具步骤的摘要供本次任务继续执行使用。
+
 「设置 → 模型」参考 [DeepSeek Harness 的模型设置源码](https://github.com/deepseek-ai/deepseek-harness/tree/da0d9842537f4ce472691d53ad9467eaa5a0b0a8/packages/client/ui-settings-models)。该项目采用 MIT 许可证。PocketDSH 浏览器版支持 DeepSeek API、OpenAI Chat Completions 和 Anthropic Messages，第三方连接目前只发送文本，模型选项保存在浏览器。
 
 ## Android

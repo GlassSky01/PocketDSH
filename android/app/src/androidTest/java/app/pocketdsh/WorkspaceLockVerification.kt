@@ -50,7 +50,7 @@ class WorkspaceLockVerification : Instrumentation() {
             if (mode == null) {
                 verifyAppStorage()
                 verifyWorkspaceFolder()
-                report.putString("stream", "PASS: Workspace Messages and Chat Completions streamed before completion, with folder operations and independent DeepSeek search while locked.\n")
+                report.putString("stream", "PASS: Workspace streaming, folder operations, web search, tool-result pruning and context-overflow recovery while locked.\n")
             } else {
                 check(mode in setOf("granted", "denied"))
                 verifySharedStorage(mode == "granted")
@@ -349,13 +349,16 @@ class WorkspaceLockVerification : Instrumentation() {
         }
         val context = targetContext
         val requestId = UUID.randomUUID().toString()
-        WorkspaceFiles.writeText(storage, "nested/source.txt", "original fixture content")
+        WorkspaceFiles.writeText(storage, "nested/source.txt", "original fixture content\n" +
+            "discard this middle ".repeat(1000) + "\nend of fixture")
         val power = context.getSystemService(PowerManager::class.java)
         try {
             check(power.isInteractive) { "Start verification with the emulator screen on." }
             val request = JSONObject().put("id", requestId).put("url", "https://fixture.pocketdsh.test/anthropic/v1/messages")
                 .put("method", "POST").put("headers", JSONObject()).put("foreground", true)
-                .put("workspace", JSONObject().put("id", workspace).put("openAI", false))
+                .put("workspace", JSONObject().put("id", workspace).put("openAI", false)
+                    .put("compaction", JSONObject().put("window", 20_000).put("threshold", 6500)
+                        .put("retain", 1200).put("summaryLimit", 1024)))
                 .put("body", JSONObject()
                     .put("model", "deepseek-flash")
                     .put("thinking", JSONObject().put("type", "disabled"))
@@ -387,8 +390,14 @@ class WorkspaceLockVerification : Instrumentation() {
         val id = UUID.randomUUID().toString()
         val request = JSONObject().put("id", id).put("url", "https://fixture.pocketdsh.test/chat/completions")
             .put("method", "POST").put("headers", JSONObject())
-            .put("workspace", JSONObject().put("id", workspace).put("openAI", true))
-            .put("body", """{"messages":[{"role":"user","content":"List files"}]}""")
+            .put("workspace", JSONObject().put("id", workspace).put("openAI", true)
+                .put("compaction", JSONObject().put("window", 20_000).put("threshold", 6500)
+                    .put("retain", 1200).put("summaryLimit", 1024)))
+            .put("body", JSONObject().put("messages", JSONArray()
+                .put(JSONObject().put("role", "system").put("content", "Fixture system"))
+                .put(JSONObject().put("role", "user").put("content", "Old request " + "history ".repeat(250)))
+                .put(JSONObject().put("role", "assistant").put("content", "Old response"))
+                .put(JSONObject().put("role", "user").put("content", "List files"))).toString())
         try {
             StreamRequests.start(activity, request)
             verifyStream(id, finishCompletion, "Completion first", "Completion last", "[DONE]")
@@ -422,7 +431,8 @@ class WorkspaceLockVerification : Instrumentation() {
         finish.countDown()
         check(awaitState { poll() }) { "The native stream did not finish." }
         val complete = output.toString(Charsets.UTF_8.name())
-        check(complete.contains(last) && complete.contains(terminal) && !complete.contains("\"error\"")) {
+        check(complete.contains(last) && complete.contains(terminal) &&
+            !complete.contains("\"error\"") && !complete.contains("private test checkpoint")) {
             fixtureFailure.get()?.stackTraceToString() ?: complete
         }
     }
@@ -494,6 +504,24 @@ class WorkspaceLockVerification : Instrumentation() {
                 check(!result.getBoolean("is_error")) { result.getString("content") }
                 result.getString("content")
             }
+            val question = messages.getJSONObject(0).getString("content")
+            if (messages.optJSONObject(messages.length() - 1)?.optString("content")
+                    ?.startsWith("Condense the preceding conversation") == true) {
+                check(question == "Read the local source and check the public reference")
+                check(results.size == 5 && results[3].contains("tool result middle pruned"))
+                check(!targetContext.getSystemService(PowerManager::class.java).isInteractive)
+                return ByteArrayInputStream((
+                    frame(JSONObject("""{"type":"content_block_start","index":0,"content_block":{"type":"text","text":"private test checkpoint"}}""")) +
+                    frame(JSONObject("""{"type":"message_delta","delta":{"stop_reason":"end_turn"}}""")) +
+                    frame(JSONObject("""{"type":"message_stop"}"""))
+                ).toByteArray())
+            }
+            if ("private test checkpoint" in question) {
+                check(question.contains("Read the local source") && results.single().contains("Saved nested/result.txt"))
+                check(messages.getJSONObject(1).getJSONArray("content").getJSONObject(0).getString("id") ==
+                    messages.getJSONObject(2).getJSONArray("content").getJSONObject(0).getString("tool_use_id"))
+                return messagesStream(JSONObject().put("type", "text").put("text", "Workspace agent finished"))
+            }
             val block = when (results.size) {
                 0 -> {
                     firstRequest.countDown()
@@ -514,7 +542,8 @@ class WorkspaceLockVerification : Instrumentation() {
                     tool("read_workspace_file", JSONObject().put("name", "nested/source.txt"))
                 }
                 4 -> {
-                    check(results[3] == "original fixture content")
+                    check(results[3].startsWith("original fixture content") && results[3].endsWith("end of fixture"))
+                    check(results[3].contains("tool result middle pruned") && results[3].length < 5300)
                     tool("search_workspace_files", JSONObject().put("query", "fixture"))
                 }
                 5 -> {
@@ -523,7 +552,9 @@ class WorkspaceLockVerification : Instrumentation() {
                 }
                 6 -> {
                     check(results[5].contains("Saved nested/result.txt"))
-                    JSONObject().put("type", "text").put("text", "Workspace agent finished")
+                    return ByteArrayInputStream(frame(JSONObject(
+                        """{"error":{"code":"context_length_exceeded","message":"Context window exceeded"}}"""
+                    )).toByteArray())
                 }
                 else -> error("Unexpected tool loop")
             }
@@ -564,7 +595,13 @@ class WorkspaceLockVerification : Instrumentation() {
             fun choice(value: JSONObject) = frame(JSONObject().put("choices", JSONArray().put(value)))
             fun delta(value: JSONObject) = choice(JSONObject().put("delta", value))
             fun finish(reason: String) = choice(JSONObject().put("finish_reason", reason)) + "data: [DONE]\r\n\r\n"
-            if (messages.length() == 1) {
+            val last = messages.getJSONObject(messages.length() - 1)
+            check(messages.getJSONObject(0).getString("content") == "Fixture system")
+            if (last.optString("content").startsWith("Condense the preceding conversation")) {
+                check(messages.length() == 4 && messages.getJSONObject(1).getString("content").startsWith("Old request"))
+                return ByteArrayInputStream((delta(JSONObject().put("content", "private test checkpoint")) + finish("stop")).toByteArray())
+            }
+            if (last.optString("content") == "List files") {
                 fun part(arguments: String, first: Boolean): String {
                     val function = JSONObject().put("arguments", arguments)
                     val call = JSONObject().put("index", 0).put("function", function)
@@ -578,8 +615,16 @@ class WorkspaceLockVerification : Instrumentation() {
                     part("{\"path\":", true) + part("\".\"}", false) + finish("tool_calls")
                 return ByteArrayInputStream(stream.toByteArray())
             }
-            check(messages.getJSONObject(1).getString("reasoning_content") == "Checking files")
-            check(messages.getJSONObject(2).getString("content").contains("nested/"))
+            check(last.getString("content").contains("nested/"))
+            val assistant = messages.getJSONObject(messages.length() - 2)
+            check(assistant.getString("reasoning_content") == "Checking files")
+            check(assistant.getJSONArray("tool_calls").getJSONObject(0).getString("id") == last.getString("tool_call_id"))
+            if (messages.getJSONObject(1).getString("content").startsWith("Old request")) {
+                return ByteArrayInputStream(frame(JSONObject(
+                    """{"error":{"code":"context_window_exceeded","message":"Context window exceeded"}}"""
+                )).toByteArray())
+            }
+            check(messages.length() == 4 && messages.getJSONObject(1).getString("content").contains("private test checkpoint"))
             return delayedStream(
                 delta(JSONObject().put("content", "Completion first")),
                 delta(JSONObject().put("content", "Completion last")) + finish("stop"),

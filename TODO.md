@@ -17,7 +17,8 @@ PocketDSH 是在 Android 手机上独立执行任务的 Agent。界面用 Web �
 - [x] 在 Web 设置页配置提供商、API 地址、模型名和 Key，接通 DeepSeek API、OpenAI Chat Completions 和 Anthropic Messages。
 - [x] Android API 密钥使用 Keystore 加密，模型元数据与会话保存在应用私有存储。
 - [x] 接通流式回复、停止生成、本地历史及现有 Chat Demo ZIP 导入导出。
-- [ ] 实现上下文压缩。
+- [x] 在发送长会话前自动压缩较早问答，复用对应分支的摘要。
+- [x] 支持 `/compact` 手动压缩，并在 Android 多步工具执行中裁剪长结果、压缩旧步骤和恢复上下文溢出。
 - [x] 在 Android 工作区会话中支持多步文件工具调用，以及受支持的 DeepSeek 模型联网搜索和读取网页。
 - [ ] 实现任务清单和向用户提问。
 - [x] 从 Android 文件管理器选择和打开工作区，Agent 可列出、读取、搜索和写入工作区文本文件。
