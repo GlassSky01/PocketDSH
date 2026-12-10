@@ -31,7 +31,7 @@ import {
   supportsDeepSeekSpeech,
   type ModelSelection,
 } from '../modelSettings.js'
-import { appendBranch, getVisibleMessages, normalizeSession, selectVersion } from './branches.js'
+import { appendBranch, getVisibleMessages, normalizeSession, selectVersion, sessionThroughReply } from './branches.js'
 import { contextPolicy, planCompaction, summarizeContext } from './contextCompaction.js'
 import * as db from './db.js'
 import {
@@ -564,7 +564,7 @@ export const setSessionArchived = (id: string, archived: boolean) => {
 }
 
 /** 快照化源会话并复用本地附件引用；源会话可以继续生成。 */
-export const forkSession = async (id: string, title: (source: string) => string) => {
+export const forkSession = async (id: string, title: (source: string) => string, throughReplyId?: string) => {
   if (get().importingHistory || deletingSessions.has(id)) {
     return null
   }
@@ -581,9 +581,13 @@ export const forkSession = async (id: string, title: (source: string) => string)
   ) {
     return null
   }
+  const snapshot = throughReplyId === undefined ? normalizeSession(source) : sessionThroughReply(source, throughReplyId)
+  if (!snapshot) {
+    return null
+  }
   const now = Date.now()
   const fork: Session = {
-    ...settleInterrupted(normalizeSession(source)),
+    ...settleInterrupted(snapshot),
     id: createId(),
     title: title(summary.title),
     createdAt: now,
@@ -591,8 +595,14 @@ export const forkSession = async (id: string, title: (source: string) => string)
     pinned: false,
     archived: false,
   }
-  const files = pendingFiles.get(id)
-  if (files) {
+  let files = pendingFiles.get(id)
+  if (files && throughReplyId !== undefined) {
+    const fileIds = new Set(fork.messages.flatMap((message) =>
+      message.role === 'user' ? message.files.map((file) => file.id) : []
+    ))
+    files = files.filter((file) => fileIds.has(file.id))
+  }
+  if (files?.length) {
     pendingFiles.set(fork.id, files)
   }
   touchSession(fork.id)

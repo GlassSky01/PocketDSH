@@ -1,11 +1,6 @@
 .message {
   position: relative;
 
-  &:hover .actions,
-  &:focus-within .actions {
-    opacity: 1;
-  }
-
   :global(.ds-assistant-message-main-content) {
     padding-bottom: 6px;
   }
@@ -46,52 +41,12 @@
   }
 }
 
-.bottom {
-  position: relative;
-  left: -6px;
+.footer {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
   gap: 10px;
-  padding-top: 12px;
-  padding-bottom: 10px;
-}
-
-.usage {
-  color: var(--dsw-alias-label-secondary);
-  font: var(--dsw-font-xs-13);
-
-  summary {
-    cursor: pointer;
-  }
-
-  dl {
-    display: grid;
-    grid-template-columns: 1fr auto;
-    column-gap: 12px;
-    margin: 6px 0 0;
-    padding: 8px 12px;
-    border-radius: 8px;
-    background: var(--dsw-alias-interactive-bg-hover);
-  }
-
-  dd {
-    margin: 0;
-    text-align: right;
-    font-variant-numeric: tabular-nums;
-  }
-}
-
-.actions {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  opacity: 0;
-  transition: opacity var(--ds-transition-duration) var(--ds-ease-in-out);
-}
-
-.alwaysShow {
-  opacity: 1;
+  margin: 16px 0 0 -6px;
 }
 
 .continueButton {

@@ -166,6 +166,7 @@ export const settleReply = (
   ...reply,
   status,
   error,
+  completedAt: status === 'done' ? now : undefined,
   blocks: reply.blocks.flatMap((block): ReplyBlock[] => {
     if (reply.stopReason === 'refusal' && (block.type === 'thinking' || block.type === 'text')) {
       return []

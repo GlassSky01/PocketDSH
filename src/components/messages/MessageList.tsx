@@ -48,6 +48,17 @@ export const MessageList = ({
   const stickyRef = useRef(true)
   const scrollTopRef = useRef(0)
   const restoreScrollRef = useRef<{ messageId: string; top: number } | null>(null)
+  const [today, setToday] = useState(() => new Date().setHours(0, 0, 0, 0))
+  useEffect(() => {
+    const tomorrow = new Date(today).setHours(24, 0, 0, 0)
+    const refresh = () => setToday(new Date().setHours(0, 0, 0, 0))
+    const timer = window.setTimeout(refresh, Math.max(0, tomorrow - Date.now()))
+    document.addEventListener('visibilitychange', refresh)
+    return () => {
+      window.clearTimeout(timer)
+      document.removeEventListener('visibilitychange', refresh)
+    }
+  }, [today])
   const messages = getVisibleMessages(session)
   const [previousVersions, setPreviousVersions] = useState(() =>
     buildMessageVersions(session, new Map())
@@ -164,6 +175,7 @@ export const MessageList = ({
                   key={message.id}
                   sessionId={session.id}
                   message={message}
+                  now={today}
                   isLast={index === lastIndex}
                   streaming={streaming && index === lastIndex}
                   busy={streaming}

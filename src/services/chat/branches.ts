@@ -34,6 +34,29 @@ export const getVisibleMessages = (session: Session): Message[] => {
   return path
 }
 
+/** 从当前路径截取到指定的已完成回复，供新会话继续接话。 */
+export const sessionThroughReply = (session: Session, replyId: string): Session | null => {
+  const visible = getVisibleMessages(session)
+  const index = visible.findIndex((message) => message.id === replyId)
+  const reply = visible[index]
+  if (reply?.role !== 'assistant' || reply.status !== 'done' || reply.stopReason === 'tool_use') {
+    return null
+  }
+  const prefix = visible.slice(0, index + 1)
+  const prefixById = new Map(prefix.map((message) => [message.id, message]))
+  const keepSummary = session.contextSummary?.covered.every(({ replyId, blocks }) =>
+    {
+      const message = prefixById.get(replyId)
+      return message?.role === 'assistant' && message.blocks.length === blocks
+    })
+  return normalizeSession({
+    ...session,
+    rootMessageId: undefined,
+    messages: prefix,
+    contextSummary: keepSummary ? session.contextSummary : undefined,
+  })
+}
+
 export type MessageVersions = { ids: string[]; index: number }
 
 /** 一次遍历收集兄弟版本；版本列表未变化时复用旧对象与索引，避免流式正文更新重绘历史消息。 */

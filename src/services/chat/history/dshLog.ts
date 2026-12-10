@@ -153,6 +153,7 @@ export const readDshLog = (jsonl: string) => {
       messages.push(user)
       if (reply) {
         reply.status = reason === 'completed' ? 'done' : reason === 'error' ? 'error' : 'stopped'
+        reply.completedAt = endedAt
         reply.assistantStepStarts = stepStarts
         if (stepHasToolCall) {
           reply.stopReason = 'tool_use'

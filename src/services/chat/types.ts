@@ -103,6 +103,8 @@ export type AssistantMessage = MessageBranch & {
   startedAt?: number
   /** 本次生成用时，历史或外部导入回复可能没有记录。 */
   durationMs?: number
+  /** 本轮结束时间，旧记录使用可用的生成时间或消息时间。 */
+  completedAt?: number
   error?: {
     /** upload：发送前补传附件失败，请求没有发出 */
     kind: ApiErrorKind | 'upload'
