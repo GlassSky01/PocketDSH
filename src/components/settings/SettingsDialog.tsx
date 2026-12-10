@@ -31,8 +31,10 @@ import {
 import { regionCodes, getRegionName, provinces } from '../../services/location.js'
 import {
   isChineseBrowser,
+  setFoldedReplies,
   setLocale,
   setLocation,
+  setProcessCollapseTiming,
   setThemePreference,
   setTtsVoice,
   useSettings,
@@ -113,6 +115,8 @@ const SettingsContent = ({
             <>
               <ThemeSetting />
               <LocaleSetting />
+              <ProcessCollapseSetting />
+              <FoldedRepliesSetting />
               <TtsVoiceSetting />
               <LocationSetting />
               {isAndroidApp ? <SharedStorageSetting /> : null}
@@ -301,6 +305,50 @@ const LocaleSetting = () => {
             { value: 'en-US', label: t('settingsLocaleEnUS'), lang: 'en' },
           ]}
           onChange={setLocale}
+        />
+      }
+    />
+  )
+}
+
+const ProcessCollapseSetting = () => {
+  const t = useTranslate()
+  const timing = useSettings((state) => state.processCollapseTiming)
+  return (
+    <SettingCell
+      label={t('processCollapseTiming')}
+      status={null}
+      action={
+        <Select
+          ariaLabel={t('processCollapseTiming')}
+          value={timing}
+          options={[
+            { value: 'completion', label: t('processCollapseOnCompletion') },
+            { value: 'next-input', label: t('processCollapseOnNextInput') },
+          ]}
+          onChange={setProcessCollapseTiming}
+        />
+      }
+    />
+  )
+}
+
+const FoldedRepliesSetting = () => {
+  const t = useTranslate()
+  const foldedReplies = useSettings((state) => state.foldedReplies)
+  return (
+    <SettingCell
+      label={t('foldedReplies')}
+      status={null}
+      action={
+        <Select
+          ariaLabel={t('foldedReplies')}
+          value={foldedReplies}
+          options={[
+            { value: 'all', label: t('foldedRepliesAll') },
+            { value: 'final', label: t('foldedRepliesFinal') },
+          ]}
+          onChange={setFoldedReplies}
         />
       }
     />

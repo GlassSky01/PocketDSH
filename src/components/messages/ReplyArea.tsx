@@ -1,22 +1,19 @@
-import { useTranslate } from '../../i18n/index.js'
+import { useTranslate, type TranslationKey } from '../../i18n/index.js'
 import clsx from 'clsx'
 import { memo, useEffect, useState, type ReactNode } from 'react'
 import {
   IconBrowseOutline16,
   IconBrowseWarningOutline16,
   IconChevronDownOutline14,
-  IconChevronRightOutline14,
   IconCheckedOutline14,
   IconCloseFill14,
   IconLinkOutline16,
   IconRightUpOutline14,
   IconSearchOutline16,
   IconSearchWarningOutline16,
-  IconThinkOutline16,
 } from '../base/icons.js'
 import type { AssistantMessage } from '../../services/chat/types.js'
 import {
-  getAreaTitle,
   isDeepSearchKind,
   isImageSearchKind,
   type FindStep,
@@ -28,14 +25,31 @@ import {
   type Source,
   type Step,
 } from '../../services/chat/view.js'
+import { useSettings } from '../../services/settings.js'
 import { Tooltip } from '../base/Tooltip.js'
 import { Markdown } from '../markdown/Markdown.js'
 import { SiteThumbnails } from '../search/SiteLogo.js'
 import { toggleSearchPanel, useSearchPanel } from '../search/searchPanelState.js'
+import { ReasoningRow } from './ReasoningRow.js'
 import styles from './ReplyArea.module.css'
-import './thinking.markdown.css'
 
-/** 进行中时每秒刷新，用于思考用时与搜索词轮播 */
+const toolLabels: Readonly<Record<string, TranslationKey>> = {
+  web_search: 'processWebSearch',
+  web_fetch: 'processWebFetch',
+  get_workspace_location: 'processWorkspaceLocation',
+  list_workspace_folder: 'processListFolder',
+  create_workspace_folder: 'processCreateFolder',
+  rename_workspace_folder: 'processRenameFolder',
+  move_workspace_folder: 'processMoveFolder',
+  list_workspace_files: 'processListFiles',
+  read_workspace_file: 'processReadFile',
+  read_shared_file: 'processReadSharedFile',
+  search_workspace_files: 'processSearchFiles',
+  search_shared_files: 'processSearchSharedFiles',
+  write_workspace_file: 'processWriteFile',
+}
+
+/** 仅在有多个搜索词时刷新轮播。 */
 const useTicker = (active: boolean, interval: number) => {
   const [tick, setTick] = useState(0)
   useEffect(() => {
@@ -48,58 +62,99 @@ const useTicker = (active: boolean, interval: number) => {
   return tick
 }
 
-/**
- * 思考与工具步骤的时间线：
- * 开启深度思考时带可折叠的标题（正在思考 / 正在搜索 / 正在浏览网页 / 已思考（用时 N 秒））；
- * 未开启时只有工具步骤（如普通搜索的「已阅读 N 个网页」）。
- */
+const formatDuration = (ms: number, t: ReturnType<typeof useTranslate>) => {
+  const seconds = Math.max(1, Math.floor(ms / 1000))
+  return [
+    seconds >= 3600 ? t('processHours', { count: Math.floor(seconds / 3600) }) : '',
+    seconds >= 60 ? t('processMinutes', { count: Math.floor(seconds / 60) % 60 }) : '',
+    t('processSeconds', { count: seconds % 60 }),
+  ].filter(Boolean).join(' ')
+}
+
+const RunningStatus = ({ startedAt, hasOutput }: { startedAt?: number; hasOutput: boolean }) => {
+  const t = useTranslate()
+  const [now, setNow] = useState(Date.now)
+  useEffect(() => {
+    if (startedAt === undefined) {
+      return
+    }
+    const timer = setInterval(() => setNow(Date.now()), 1000)
+    return () => clearInterval(timer)
+  }, [startedAt])
+  return (
+    <div className={styles.running} data-has-output={hasOutput || undefined}>
+      <span className={styles.runningAnnouncement} role="status">{t('processRunning')}</span>
+      <span aria-hidden="true" className={styles.shimmer}>
+        {startedAt === undefined ? t('processRunning')
+          : t('processRunningFor', { duration: formatDuration(now - startedAt, t) })}
+      </span>
+    </div>
+  )
+}
+
+/** 按回复顺序展示正文、独立的思考行和工具步骤。 */
 export const ReplyArea = memo(function ReplyArea({
   message,
   view,
   streaming,
-  hasResponse,
+  isCurrent,
 }: {
   message: AssistantMessage
   view: ReplyView
   streaming: boolean
-  hasResponse: boolean
+  isCurrent: boolean
 }) {
-  useTranslate()
-  const [open, setOpen] = useState(true)
-  const titleActive = streaming && !hasResponse
-  useTicker(titleActive, 1000)
-  if (view.steps.length === 0 && !(message.thinking && streaming)) {
+  const t = useTranslate()
+  const timing = useSettings((state) => state.processCollapseTiming)
+  const foldedReplies = useSettings((state) => state.foldedReplies)
+  const [expanded, setExpanded] = useState<boolean>()
+  const settled = !streaming &&
+    (message.status === 'done' || message.status === 'stopped' || message.status === 'error')
+  const showHeader = settled && message.error?.kind !== 'upload'
+  if (!streaming && !showHeader && view.steps.length === 0) {
     return null
   }
-  // 未记录请求开关时，按是否有思考内容显示标题。
-  const thinking = message.thinking ?? view.steps.some((step) => step.type === 'thinking')
-  const title = thinking ? getAreaTitle(view, streaming, Date.now(), hasResponse) : null
-  const stopped = !streaming && !hasResponse
+  const isProcess = (step: Step) => step.type !== 'text' || (foldedReplies === 'final' && !step.final)
+  const foldable = settled && message.status === 'done' && view.steps.some(isProcess)
+  const open = !foldable || (expanded ?? (timing === 'next-input' && isCurrent))
+  const label = message.status === 'stopped' ? t('processStopped')
+    : message.status === 'error' ? t('processFailed')
+    : message.durationMs === undefined ? t('processTitle')
+    : t('processWorkedFor', { duration: formatDuration(message.durationMs, t) })
+  const reasoningActive = view.steps.some((step) => step.type === 'thinking' && step.running)
   return (
     <div className={styles.area}>
-      {title ? (
-        <div className={styles.title} onClick={() => setOpen((value) => !value)}>
-          <span className={clsx(styles.titleIcon, stopped && styles.stoppedIcon)}>
-            <IconThinkOutline16 />
-          </span>
-          <span className={clsx(styles.titleText, titleActive && styles.shimmer)}>{title}</span>
-          {open ? <IconChevronDownOutline14 /> : <IconChevronRightOutline14 />}
-        </div>
+      {showHeader ? (
+        <button
+          key="process"
+          type="button"
+          className={styles.processToggle}
+          disabled={!foldable}
+          aria-expanded={foldable ? open : undefined}
+          onClick={() => setExpanded(!open)}
+        >
+          <span>{label}</span>
+          {foldable ? <IconChevronDownOutline14 /> : null}
+        </button>
       ) : null}
-      {open || !title ? (
-        <div className={styles.steps}>
-          {view.steps.map((step, index) => (
-            <StepItem
-              key={stepKey(step, index)}
-              step={step}
-              message={message}
-              sources={view.sources}
-              streaming={streaming}
-              isLast={index === view.steps.length - 1}
-            />
-          ))}
+      {view.steps.map((step, index) => (
+        <div
+          key={stepKey(step, index)}
+          className={clsx(styles.step, step.type === 'text' && styles.prose)}
+          hidden={!open && isProcess(step)}
+          data-final-answer={step.type === 'text' && step.final || undefined}
+        >
+          <StepItem
+            step={step}
+            message={message}
+            sources={view.sources}
+            streaming={streaming}
+            textLoading={streaming && !reasoningActive && index === view.steps.length - 1}
+            nextStep={view.steps[index + 1]}
+          />
         </div>
-      ) : null}
+      ))}
+      {streaming ? <RunningStatus key="running" startedAt={message.startedAt} hasOutput={view.steps.length > 0} /> : null}
     </div>
   )
 })
@@ -107,79 +162,70 @@ export const ReplyArea = memo(function ReplyArea({
 const stepKey = (step: Step, index: number) =>
   step.type === 'thinking' || step.type === 'text' || step.type === 'search'
     ? step.key
-    : `${step.type}-${index}`
+    : step.type === 'pocketdsh_tool' ? `tool-${step.id}` : `${step.type}-${index}`
 
 const StepItem = ({
   step,
   message,
   sources,
   streaming,
-  isLast,
+  textLoading,
+  nextStep,
 }: {
   step: Step
   message: AssistantMessage
   sources: Source[]
   streaming: boolean
-  isLast: boolean
+  textLoading: boolean
+  nextStep?: Step
 }) => {
+  const t = useTranslate()
+  const endOfTools = !nextStep || nextStep.type === 'text' || nextStep.type === 'thinking'
   switch (step.type) {
-    case 'thinking': {
-      const lastBlock = step.blocks.at(-1)
-      const thinking =
-        streaming && lastBlock?.startedAt !== undefined && lastBlock.endedAt === undefined
-      return (
-        <ContentItem isLast={isLast} active={thinking}>
-          <Markdown
-            content={step.blocks.map((block) => block.thinking).join('')}
-            loading={thinking}
-            cacheKey={`${message.id}-${step.key}`}
-            disableLink
-          />
-        </ContentItem>
-      )
-    }
+    case 'thinking':
+      return <ReasoningRow key={message.id} step={step} cacheKey={`${message.id}-${step.key}`} />
     case 'text':
       return (
-        <ContentItem isLast={isLast} active={false}>
-          <Markdown
-            content={step.markdown}
-            loading={streaming && isLast}
-            cacheKey={`${message.id}-${step.key}`}
-            disableLink={false}
-            sources={sources}
-          />
-        </ContentItem>
+        <Markdown
+          className="ds-assistant-message-main-content"
+          content={step.markdown}
+          loading={textLoading}
+          cacheKey={`${message.id}-${step.key}`}
+          disableLink={false}
+          sources={sources}
+        />
       )
     case 'search':
-      return <SearchRow step={step} message={message} streaming={streaming} isLast={isLast} />
+      return <SearchRow step={step} message={message} streaming={streaming} isLast={endOfTools} />
     case 'open':
-      return <OpenRow step={step} sources={sources} isLast={isLast} />
+      return <OpenRow step={step} sources={sources} isLast={endOfTools} />
     case 'find':
-      return <FindRow step={step} isLast={isLast} />
+      return <FindRow step={step} isLast={endOfTools} />
     case 'read_link':
-      return <ReadLinkRow step={step} isLast={isLast} />
+      return <ReadLinkRow step={step} isLast={endOfTools} />
+    case 'pocketdsh_tool': {
+      const running = step.status === 'wip' && streaming
+      const status = step.status === 'done' ? 'processToolDone'
+        : step.status === 'failed' ? 'processToolFailed'
+        : running ? 'processToolRunning' : 'processToolStopped'
+      const label = Object.hasOwn(toolLabels, step.name)
+        ? t(toolLabels[step.name])
+        : step.name.replaceAll('_', ' ')
+      return (
+        <ToolRow
+          icon={step.status === 'done' ? <IconCheckedOutline14 />
+            : step.status === 'failed' ? <IconCloseFill14 /> : <IconBrowseOutline16 />}
+          isLast={endOfTools}
+        >
+          <span className={clsx(styles.intro, running && styles.shimmer)}>{t(status)}</span>
+          <span>{label}</span>
+        </ToolRow>
+      )
+    }
     default:
       return null
   }
 }
-
-/** 思考或过程性文字：左侧圆点 + 竖线，小号 markdown */
-const ContentItem = ({
-  children,
-  active,
-  isLast,
-}: {
-  children: ReactNode
-  active: boolean
-  isLast: boolean
-}) => (
-  <div className={clsx(styles.content, 'ds-think-content', isLast && styles.lastItem)}>
-    <span className={styles.dot}>
-      <span className={clsx(styles.dotInner, !active && styles.inactive)} />
-    </span>
-    {children}
-  </div>
-)
 
 /** 搜索：普通搜索为「已阅读 N 个网页」，边想边搜为「搜索到 N 个网页」，点击打开搜索结果 */
 const SearchRow = ({
@@ -380,12 +426,15 @@ const FindRow = ({ step, isLast }: { step: FindStep; isLast: boolean }) => {
   )
 }
 
-/** 阅读用户消息中的链接：视图只保留仍在读取的链接。 */
 const ReadLinkRow = ({ step, isLast }: { step: ReadLinkStep; isLast: boolean }) => {
   const t = useTranslate()
+  const running = step.links.some((link) => link.status === 'wip')
+  const failed = step.links.every((link) => link.status === 'failed')
   return (
     <ToolRow icon={<IconLinkOutline16 />} isLast={isLast}>
-      <span className={clsx(styles.intro, styles.shimmer)}>{t('readingLink')}</span>
+      <span className={clsx(styles.intro, running && styles.shimmer)}>
+        {t(running ? 'readingLink' : failed ? 'toolOpenFail' : 'processReadLinkDone')}
+      </span>
       {step.links.map((link) => (
         <PageLink key={link.id} page={link} />
       ))}

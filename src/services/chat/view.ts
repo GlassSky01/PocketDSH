@@ -1,13 +1,13 @@
-import { translate } from '../../i18n/index.js'
 import { isWebUrl } from '../../utils/url.js'
 import type {
   ServerToolKind,
+  LocalToolEvent,
   TextCitation,
   WebFetchToolResultBlock,
   WebSearchResult,
   WebSearchToolResultBlock,
 } from '../api/types.js'
-import type { AssistantMessage, ThinkingPart } from './types.js'
+import type { AssistantMessage } from './types.js'
 
 /**
  * 由回复的内容块推导界面需要的结构：思考与工具步骤的时间线、带引用角标的正文、可引用的来源列表。
@@ -62,17 +62,16 @@ export type FindStep = {
 
 export type ReadLinkStep = { type: 'read_link'; links: PageItem[] }
 
-export type ThinkingStep = { type: 'thinking'; key: string; blocks: ThinkingPart[] }
+export type ThinkingStep = { type: 'thinking'; key: string; text: string; running: boolean }
 
-/** 工具调用前输出的说明文字 */
-export type PreambleStep = { type: 'text'; key: string; markdown: string }
+export type TextStep = { type: 'text'; key: string; markdown: string; final: boolean }
 
-export type Step = SearchStep | OpenStep | FindStep | ReadLinkStep | ThinkingStep | PreambleStep
+export type Step = SearchStep | OpenStep | FindStep | ReadLinkStep | ThinkingStep | TextStep | LocalToolEvent
 
 export type ReplyView = {
   steps: Step[]
-  /** 最后一个思考或工具块之后的正文；markdown 里在引用处插入了 [citation:N] */
-  answer: { markdown: string; text: string } | null
+  /** 最后一个助手步骤的所有正文，供复制和朗读使用。 */
+  answerText: string
   /** 正文引用可指向的全部来源，按编号排列 */
   sources: Source[]
   /** 搜索到的网页（去重），用于底部汇总与搜索结果列表 */
@@ -180,6 +179,20 @@ const joinTextBlocks = (
   return { markdown, text }
 }
 
+/** Hide the leading signature envelope while retaining the original reply block. */
+const reasoningDisplayText = (text: string) => {
+  const opening = '<signature>'
+  if (opening.startsWith(text)) {
+    return ''
+  }
+  if (!text.startsWith(opening)) {
+    return text
+  }
+  const closing = '</signature>'
+  const end = text.indexOf(closing, opening.length)
+  return end < 0 ? '' : text.slice(end + closing.length).replace(/^(?:\r?\n)+/, '')
+}
+
 export const buildReplyView = (reply: AssistantMessage, streaming: boolean): ReplyView => {
   const results = new Map<string, WebSearchToolResultBlock | WebFetchToolResultBlock>()
   for (const block of reply.blocks) {
@@ -191,8 +204,13 @@ export const buildReplyView = (reply: AssistantMessage, streaming: boolean): Rep
   const registry = new SourceRegistry()
   const searchResults: Source[] = []
   const steps: Step[] = []
-  const mergedSearch = new Map<ServerToolKind, SearchStep>()
-  let mergedThinking: ThinkingStep | null = null
+  const archivedStarts = reply.assistantStepStarts
+  const lastStepStart = archivedStarts?.at(-1) ??
+    reply.blocks.findLastIndex((block) => block.type === 'pocketdsh_tool') + 1
+  // DSH identifies the final reply by the assistant step, regardless of the number of text blocks.
+  const hasFinalStep = !streaming && reply.status === 'done' && reply.stopReason !== 'tool_use'
+  const currentText: string[] = []
+  let firstResponseIndex: number | undefined
   let pendingText: { index: number; text: string; citations?: TextCitation[] }[] = []
 
   // 来源编号按搜索结果、打开的网页在回复中出现的顺序，与正文引用无关
@@ -219,38 +237,62 @@ export const buildReplyView = (reply: AssistantMessage, streaming: boolean): Rep
     }
   }
 
-  const flushPreamble = () => {
+  const flushText = () => {
     if (pendingText.length === 0) {
       return
     }
-    const { markdown } = joinTextBlocks(pendingText, registry)
-    if (markdown.trim()) {
-      steps.push({ type: 'text', key: `text-${pendingText[0].index}`, markdown })
+    const content = joinTextBlocks(pendingText, registry)
+    if (content.markdown.trim()) {
+      const { index } = pendingText[0]
+      const inLastStep = index >= lastStepStart
+      firstResponseIndex ??= steps.length
+      steps.push({ type: 'text', key: `text-${index}`, markdown: content.markdown, final: hasFinalStep && inLastStep })
+      if (inLastStep) {
+        currentText.push(content.text)
+      }
     }
     pendingText = []
   }
 
+  const archivedBoundaries = new Set(archivedStarts)
   reply.blocks.forEach((block, index) => {
+    if (archivedBoundaries.has(index)) {
+      flushText()
+      firstResponseIndex = undefined
+    }
     // 模板统一由 describeReply 展示，不能混入模型正文或工具步骤前的说明文字。
     if (block.type === 'text' && block.isTemplate) {
       return
     }
-    if (block.type !== 'thinking') {
-      mergedThinking = null
-    }
     if (block.type === 'text') {
       pendingText.push({ index, text: block.text, citations: block.citations })
+      if (archivedStarts) {
+        flushText()
+      }
       return
     }
     if (block.type === 'thinking') {
-      // 相邻思考块沿用同一个圆点和 Markdown；原始块与签名不变。
-      if (mergedThinking) {
-        mergedThinking.blocks.push(block)
-      } else if (block.thinking) {
-        flushPreamble()
-        mergedThinking = { type: 'thinking', key: `thinking-${index}`, blocks: [block] }
-        steps.push(mergedThinking)
+      const text = reasoningDisplayText(block.thinking)
+      if (text.trim()) {
+        flushText()
+        const step: ThinkingStep = {
+          type: 'thinking',
+          key: `thinking-${index}`,
+          text,
+          running: streaming && index === reply.blocks.length - 1,
+        }
+        if (firstResponseIndex === undefined) {
+          steps.push(step)
+        } else {
+          steps.splice(firstResponseIndex++, 0, step)
+        }
       }
+      return
+    }
+    if (block.type === 'pocketdsh_tool') {
+      flushText()
+      firstResponseIndex = undefined
+      steps.push(block)
       return
     }
     if (block.type !== 'server_tool_use') {
@@ -269,7 +311,8 @@ export const buildReplyView = (reply: AssistantMessage, streaming: boolean): Rep
     ) {
       return
     }
-    flushPreamble()
+    flushText()
+    firstResponseIndex = undefined
     const { kind, input } = block
     const status = getStatus(result, streaming)
     const last = steps.at(-1)
@@ -284,12 +327,8 @@ export const buildReplyView = (reply: AssistantMessage, streaming: boolean): Rep
                 : []
             )
           : []
-      // 普通搜索按种类聚合到首次出现的位置；边想边搜只合并相邻、同种类的调用。
-      const target = isDeepSearchKind(kind)
-        ? last?.type === 'search' && last.kind === kind
-          ? last
-          : null
-        : mergedSearch.get(kind)
+      // 只合并相邻的同类搜索，避免把后续调用提前到较早的步骤。
+      const target = last?.type === 'search' && last.kind === kind ? last : null
       if (target) {
         target.queries.push(...queries)
         target.results.push(...found.filter((source) => !target.results.includes(source)))
@@ -304,9 +343,6 @@ export const buildReplyView = (reply: AssistantMessage, streaming: boolean): Rep
           status,
         }
         steps.push(step)
-        if (!isDeepSearchKind(kind)) {
-          mergedSearch.set(kind, step)
-        }
       }
       return
     }
@@ -320,10 +356,6 @@ export const buildReplyView = (reply: AssistantMessage, streaming: boolean): Rep
       status,
     }
     if (input.action === 'read_link') {
-      // 阅读链接仅展示进行态；成功、失败或中止后隐藏，原始结果仍保留用于后续请求。
-      if (status !== 'wip') {
-        return
-      }
       if (last?.type === 'read_link') {
         last.links.push(page)
       } else {
@@ -345,64 +377,11 @@ export const buildReplyView = (reply: AssistantMessage, streaming: boolean): Rep
     }
   })
 
-  const answer = pendingText.length > 0 ? joinTextBlocks(pendingText, registry) : null
+  flushText()
   return {
     steps,
-    answer: answer && answer.text ? answer : null,
+    answerText: reply.stopReason === 'tool_use' ? '' : currentText.join('\n\n'),
     sources: registry.list,
     searchResults,
   }
-}
-
-/** 思考总用时（秒）：各思考块用时之和，至少 1 秒；有块缺少用时时返回 null。 */
-export const getTotalThinkingSeconds = (steps: Step[], now: number) => {
-  let total = 0
-  for (const step of steps) {
-    if (step.type === 'thinking') {
-      for (const block of step.blocks) {
-        if (block.elapsedSeconds !== undefined) {
-          total += block.elapsedSeconds * 1000
-          continue
-        }
-        if (block.startedAt === undefined) {
-          return null
-        }
-        total += (block.endedAt ?? now) - block.startedAt
-      }
-    }
-  }
-  return Math.max(1, Math.round(total / 1000))
-}
-
-/** 折叠区标题 */
-export const getAreaTitle = (
-  view: ReplyView,
-  streaming: boolean,
-  now: number,
-  hasResponse = view.answer !== null
-) => {
-  if (hasResponse) {
-    const count = getTotalThinkingSeconds(view.steps, now)
-    if (count === null) {
-      return translate('thinkingSwitch')
-    }
-    return translate(count === 1 ? 'messageThinkDuration' : 'messageThinkDurationPlural', { count })
-  }
-  if (!streaming) {
-    return translate('messageThinkStopped')
-  }
-  const last = view.steps.at(-1)
-  if (last?.type === 'search' && last.status === 'wip') {
-    return translate(isImageSearchKind(last.kind) ? 'imageSearching' : 'deepSearchSearching')
-  }
-  if (
-    (last?.type === 'open' && last.pages.some((page) => page.status === 'wip')) ||
-    (last?.type === 'find' && last.patterns.some((item) => item.status === 'wip'))
-  ) {
-    return translate('groupTitleToolOpen')
-  }
-  if (last?.type === 'read_link' && last.links.some((link) => link.status === 'wip')) {
-    return translate('readingLink')
-  }
-  return translate('messageThinking')
 }

@@ -3,6 +3,7 @@ import type {
   FileBlockParam,
   MessageParam,
   MessageStreamEvent,
+  MessageUsage,
   OutputBlockStart,
   TextBlockParam,
 } from '../api/types.js'
@@ -65,6 +66,16 @@ const updateBlock = (
   return { ...reply, blocks }
 }
 
+const mergeUsage = (previous: MessageUsage | undefined, report: Partial<MessageUsage> | undefined) =>
+  report ? {
+    input_tokens: 0,
+    cache_creation_input_tokens: 0,
+    cache_read_input_tokens: 0,
+    output_tokens: 0,
+    ...previous,
+    ...report,
+  } : previous
+
 /**
  * 把一个流式事件合并进回复：只追加可识别的内容块，用本次请求的临时索引映射处理增量。
  * 跳过的块不占位；续写直接追加到已有内容之后，message_delta 更新结束原因与累计用量。
@@ -79,7 +90,13 @@ export const applyEvent = (
     reply.status === 'streaming' ? reply : { ...reply, status: 'streaming' }
   switch (event.type) {
     case 'message_start':
-      return { ...next, usage: event.message.usage ?? next.usage }
+      return { ...next, usage: mergeUsage(undefined, event.message.usage) }
+    case 'pocketdsh_tool': {
+      const index = next.blocks.findIndex((block) => block.type === event.type && block.id === event.id)
+      return index < 0
+        ? { ...next, prefix: false, blocks: [...next.blocks, event] }
+        : updateBlock(next, index, () => event)
+    }
     case 'content_block_start': {
       blockIndexes.delete(event.index)
       const block = toReplyBlock(event.content_block, now)
@@ -129,7 +146,7 @@ export const applyEvent = (
         ...next,
         stopReason: event.delta.stop_reason,
         stopDetails: event.delta.stop_details,
-        usage: event.usage ?? next.usage,
+        usage: mergeUsage(next.usage, event.usage),
       }
     default:
       return next
@@ -177,6 +194,7 @@ export const canContinueReply = (reply: AssistantMessage): boolean => {
     reply.blocks.some(
       (block) =>
         block.type === 'server_tool_use' ||
+        block.type === 'pocketdsh_tool' ||
         block.type === 'web_search_tool_result' ||
         block.type === 'web_fetch_tool_result' ||
         (block.type === 'text' && block.isTemplate)

@@ -8,6 +8,8 @@ export type Locale = 'zh-CN' | 'en-US'
 
 /** 主题偏好；默认跟随系统 */
 export type ThemePreference = 'light' | 'dark' | 'system'
+export type ProcessCollapseTiming = 'completion' | 'next-input'
+export type FoldedReplies = 'all' | 'final'
 
 /** 本机设置，存 localStorage：API Key、语言、主题、位置、朗读音色、深度思考与智能搜索开关、侧边栏收起状态 */
 type Settings = {
@@ -18,6 +20,8 @@ type Settings = {
   ttsVoice: TtsVoice
   thinking: boolean
   siderCollapsed: boolean
+  processCollapseTiming: ProcessCollapseTiming
+  foldedReplies: FoldedReplies
 }
 
 const KEYS = {
@@ -28,6 +32,8 @@ const KEYS = {
   ttsVoice: 'chat-demo:tts-voice',
   thinking: 'chat-demo:thinking',
   siderCollapsed: 'chat-demo:sider-collapsed',
+  processCollapseTiming: 'chat-demo:process-collapse-timing',
+  foldedReplies: 'chat-demo:folded-replies',
 } as const
 
 const read = (key: string) => {
@@ -95,7 +101,19 @@ export const useSettings = create<Settings>(() => ({
   ttsVoice: initialTtsVoice(),
   thinking: read(KEYS.thinking) === 'true',
   siderCollapsed: read(KEYS.siderCollapsed) === 'true',
+  processCollapseTiming: read(KEYS.processCollapseTiming) === 'next-input' ? 'next-input' : 'completion',
+  foldedReplies: read(KEYS.foldedReplies) === 'final' ? 'final' : 'all',
 }))
+
+export const setProcessCollapseTiming = (value: ProcessCollapseTiming) => {
+  write(KEYS.processCollapseTiming, value)
+  useSettings.setState({ processCollapseTiming: value })
+}
+
+export const setFoldedReplies = (value: FoldedReplies) => {
+  write(KEYS.foldedReplies, value)
+  useSettings.setState({ foldedReplies: value })
+}
 
 export const setLocale = (locale: Locale) => {
   write(KEYS.locale, locale)

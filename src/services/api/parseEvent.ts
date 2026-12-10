@@ -1,6 +1,8 @@
 import type {
   ContentBlockDelta,
+  LocalToolEvent,
   MessageStreamEvent,
+  MessageUsage,
   OutputBlockStart,
   TextCitation,
 } from './types.js'
@@ -165,11 +167,39 @@ const readDelta = (value: unknown): ContentBlockDelta | null => {
   }
 }
 
-const isUsage = (value: unknown) =>
-  isRecord(value) &&
-  ['input_tokens', 'cache_creation_input_tokens', 'cache_read_input_tokens', 'output_tokens'].every(
-    (key) => typeof value[key] === 'number' && Number.isFinite(value[key])
-  )
+const readUsage = (value: unknown): Partial<MessageUsage> | undefined => {
+  if (!isRecord(value)) {
+    return undefined
+  }
+  const usage: Partial<MessageUsage> = {}
+  for (const key of [
+    'input_tokens', 'cache_creation_input_tokens', 'cache_read_input_tokens', 'output_tokens',
+  ] as const) {
+    const count = value[key]
+    if (isIndex(count)) {
+      usage[key] = count as number
+    }
+  }
+  const tools = value.server_tool_use
+  if (isRecord(tools) && isIndex(tools.web_search_requests) && isIndex(tools.tool_search)) {
+    usage.server_tool_use = {
+      web_search_requests: tools.web_search_requests as number,
+      tool_search: tools.tool_search as number,
+    }
+  }
+  return Object.keys(usage).length > 0 ? usage : undefined
+}
+
+export const readLocalToolEvent = (value: unknown): LocalToolEvent | null => {
+  if (
+    !isRecord(value) || value.type !== 'pocketdsh_tool' ||
+    !isString(value.id) || !isString(value.name) ||
+    !['wip', 'done', 'failed'].includes(value.status as string)
+  ) {
+    return null
+  }
+  return { type: 'pocketdsh_tool', id: value.id, name: value.name, status: value.status as LocalToolEvent['status'] }
+}
 
 /** 未识别或无法安全消费的事件静默丢弃，不影响后续有效内容与正常结束。 */
 export const readMessageEvent = (value: unknown): MessageStreamEvent | null => {
@@ -177,6 +207,8 @@ export const readMessageEvent = (value: unknown): MessageStreamEvent | null => {
     return null
   }
   switch (value.type) {
+    case 'pocketdsh_tool':
+      return readLocalToolEvent(value)
     case 'message_start':
       if (!isRecord(value.message)) {
         return null
@@ -185,7 +217,7 @@ export const readMessageEvent = (value: unknown): MessageStreamEvent | null => {
         ...value,
         message: {
           ...value.message,
-          usage: isUsage(value.message.usage) ? value.message.usage : undefined,
+          usage: readUsage(value.message.usage),
         },
       } as MessageStreamEvent
     case 'content_block_start': {
@@ -220,7 +252,7 @@ export const readMessageEvent = (value: unknown): MessageStreamEvent | null => {
           ...value.delta,
           title: isOptionalString(value.delta.title) ? value.delta.title : undefined,
         },
-        usage: isUsage(value.usage) ? value.usage : undefined,
+        usage: readUsage(value.usage),
       } as MessageStreamEvent
     case 'message_stop':
       break

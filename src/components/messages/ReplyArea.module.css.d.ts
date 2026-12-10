@@ -1,17 +1,12 @@
 declare const styles: {
   readonly "area": string;
-  readonly "title": string;
-  readonly "titleIcon": string;
-  readonly "stoppedIcon": string;
-  readonly "titleText": string;
+  readonly "step": string;
+  readonly "prose": string;
+  readonly "processToggle": string;
+  readonly "running": string;
+  readonly "runningAnnouncement": string;
   readonly "shimmer": string;
   readonly "withLine": string;
-  readonly "content": string;
-  readonly "lastItem": string;
-  readonly "dot": string;
-  readonly "dotInner": string;
-  readonly "pulse": string;
-  readonly "inactive": string;
   readonly "rowIcon": string;
   readonly "row": string;
   readonly "clickable": string;

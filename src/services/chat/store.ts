@@ -1154,6 +1154,7 @@ const waitForRetry = (attempt: number, signal: AbortSignal) =>
  * 服务端判定 file_id 失效时重新补传后重发，退避重试且次数有上限，超过则按原始报错收尾。
  */
 const streamReply = async (sessionId: string, initial: AssistantMessage, request: Request) => {
+  const startedAt = performance.now()
   const controller = new AbortController()
   const { provider, model, apiKey } = getSessionModelConnection(sessionId)
   const systemPrompt = getSystemPrompt()
@@ -1185,6 +1186,9 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
     model: model.id,
     search: supportsFiles,
     prefix: initial.prefix && provider.protocol === 'deepseek',
+    usage: undefined,
+    startedAt: Date.now(),
+    durationMs: undefined,
   }
   updateReply(sessionId, reply)
   let frame = 0
@@ -1287,7 +1291,7 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
         const blockIndexes = new Map<number, number>()
         sentChat = true
         for await (const event of events) {
-          receivedContent ||= event.type === 'content_block_start'
+          receivedContent ||= event.type === 'content_block_start' || event.type === 'pocketdsh_tool'
           if (
             event.type === 'message_delta' &&
             (event.delta.stop_reason === 'end_turn' || event.delta.stop_reason === 'max_tokens') &&
@@ -1307,7 +1311,7 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
             frame ||= requestAnimationFrame(flush)
           }
         }
-        reply = settleReply(reply, 'done', Date.now())
+        reply = settleReply({ ...reply, durationMs: Math.round(performance.now() - startedAt) }, 'done', Date.now())
         break
       } catch (error) {
         if (controller.signal.aborted) {
@@ -1378,7 +1382,7 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
         }
         if (error instanceof ApiError && error.kind === 'interrupted' && reply.stopReason) {
           // 已收到 message_delta 的结束原因，只是缺了结尾的 message_stop
-          reply = settleReply(reply, 'done', Date.now())
+          reply = settleReply({ ...reply, durationMs: Math.round(performance.now() - startedAt) }, 'done', Date.now())
         } else if (error instanceof ApiError) {
           reply = settleReply(reply, 'error', Date.now(), {
             kind: error.kind,

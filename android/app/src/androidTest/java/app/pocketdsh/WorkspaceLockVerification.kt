@@ -370,12 +370,13 @@ class WorkspaceLockVerification : Instrumentation() {
             check(awaitState { !power.isInteractive }) { "The emulator screen did not switch off." }
             continueWhileLocked.countDown()
 
-            verifyStream(requestId, finishMessages, "Workspace agent", " finished", "message_stop")
+            val events = verifyStream(requestId, finishMessages, "Workspace agent", " finished", "message_stop")
             check(!power.isInteractive) { "The request unexpectedly turned the screen on." }
             check(WorkspaceFiles.readText(storage, "nested/result.txt") == "Workspace agent result")
             val steps = File(context.filesDir, "workspace-runs/$requestId.jsonl").readLines().map(::JSONObject)
             check(steps.map { it.getString("tool") } == listOf("web_search", "web_fetch", "list_workspace_files", "read_workspace_file", "search_workspace_files", "write_workspace_file"))
             check(steps.all { it.getBoolean("ok") })
+            verifyToolEvents(events, steps.map { it.getString("tool") })
             verifyCompletion(activity, workspace)
         } finally {
             continueWhileLocked.countDown()
@@ -400,7 +401,8 @@ class WorkspaceLockVerification : Instrumentation() {
                 .put(JSONObject().put("role", "user").put("content", "List files"))).toString())
         try {
             StreamRequests.start(activity, request)
-            verifyStream(id, finishCompletion, "Completion first", "Completion last", "[DONE]")
+            val events = verifyStream(id, finishCompletion, "Completion first", "Completion last", "[DONE]")
+            verifyToolEvents(events, listOf("list_workspace_folder"))
         } finally {
             finishCompletion.countDown()
             StreamRequests.release(id)
@@ -408,7 +410,18 @@ class WorkspaceLockVerification : Instrumentation() {
         }
     }
 
-    private fun verifyStream(id: String, finish: CountDownLatch, first: String, last: String, terminal: String) {
+    private fun verifyToolEvents(stream: String, names: List<String>) {
+        val events = stream.lineSequence().filter { it.startsWith("data:") && it.contains("\"pocketdsh_tool\"") }
+            .map { JSONObject(it.substringAfter("data:").trim()) }.toList()
+        check(events.size == names.size * 2)
+        events.chunked(2).zip(names).forEach { (pair, name) ->
+            check(pair.map { it.getString("status") } == listOf("wip", "done"))
+            check(pair.all { it.getString("name") == name && it.length() == 4 })
+            check(pair.first().getString("id") == pair.last().getString("id"))
+        }
+    }
+
+    private fun verifyStream(id: String, finish: CountDownLatch, first: String, last: String, terminal: String): String {
         var offset = 0L
         val output = ByteArrayOutputStream()
         fun poll(): Boolean {
@@ -435,6 +448,7 @@ class WorkspaceLockVerification : Instrumentation() {
             !complete.contains("\"error\"") && !complete.contains("private test checkpoint")) {
             fixtureFailure.get()?.stackTraceToString() ?: complete
         }
+        return complete
     }
 
     private fun awaitState(timeout: Long = 10_000, check: () -> Boolean): Boolean {

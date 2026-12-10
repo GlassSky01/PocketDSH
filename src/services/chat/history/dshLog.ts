@@ -131,16 +131,35 @@ export const readDshLog = (jsonl: string) => {
   let skippedTools = 0
   let user: UserMessage | undefined
   let reply: AssistantMessage | undefined
+  let turnStartedAt: number | undefined
+  let assistantStep: number | undefined
+  let stepStarts: number[] = []
+  let stepHasToolCall = false
   let seq = -1
   const messages: Message[] = []
   const attachmentPaths = new Map<string, ReturnType<typeof readDshAttachment> & object>()
   const attachmentIds = new Map<string, string>()
   const calls = new Map<string, ToolCall>()
-  const finish = (reason?: string) => {
+  const beginAssistantStep = (step?: number) => {
+    if (step !== undefined && step === assistantStep) {
+      return
+    }
+    assistantStep = step
+    stepStarts.push(reply?.blocks.length ?? 0)
+    stepHasToolCall = false
+  }
+  const finish = (reason?: string, endedAt?: number) => {
     if (user) {
       messages.push(user)
       if (reply) {
         reply.status = reason === 'completed' ? 'done' : reason === 'error' ? 'error' : 'stopped'
+        reply.assistantStepStarts = stepStarts
+        if (stepHasToolCall) {
+          reply.stopReason = 'tool_use'
+        }
+        if (turnStartedAt !== undefined && endedAt !== undefined) {
+          reply.durationMs = Math.max(0, endedAt - turnStartedAt)
+        }
         messages.push(reply)
       } else {
         // A DSH turn may end before it produces any assistant block.
@@ -158,6 +177,10 @@ export const readDshLog = (jsonl: string) => {
     skippedTools += calls.size
     user = undefined
     reply = undefined
+    turnStartedAt = undefined
+    assistantStep = undefined
+    stepStarts = []
+    stepHasToolCall = false
     calls.clear()
   }
   for (const line of lines.slice(1)) {
@@ -172,10 +195,14 @@ export const readDshLog = (jsonl: string) => {
     }
     seq = event.seq as number
     const data = object(event.data)
+    const step = typeof data.step === 'number' && Number.isSafeInteger(data.step) ? data.step : undefined
     if (event.type === 'turn/start') {
       finish()
+      turnStartedAt = event.time
     } else if (event.type === 'turn/end') {
-      finish(text(object(data.reason).kind))
+      finish(text(object(data.reason).kind), event.time)
+    } else if (event.type === 'step/start') {
+      beginAssistantStep(step)
     } else if (event.type === 'session/title') {
       title = text(data.title).trim()
     } else if (
@@ -221,6 +248,7 @@ export const readDshLog = (jsonl: string) => {
         })
       }
     } else if (user && event.type === 'assistant/message' && event.surfaceOp === 'append') {
+      beginAssistantStep(step)
       const blocks = list(object(data.message).content).map(object)
       reply ??= {
         id: 'dsh-assistant-' + seq,
@@ -237,9 +265,15 @@ export const readDshLog = (jsonl: string) => {
           reply.blocks.push({ type: 'text', text: value })
         } else if (block.type === 'reasoning' && value) {
           reply.blocks.push({ type: 'thinking', thinking: value })
+        } else if (block.type === 'tool-call') {
+          stepHasToolCall = true
         }
       }
     } else if (user && event.type === 'tool/call') {
+      if (step !== undefined) {
+        beginAssistantStep(step)
+      }
+      stepHasToolCall = true
       if (reply && (data.name === 'web_search' || data.name === 'web_fetch') && text(data.callId)) {
         calls.set(text(data.callId), {
           name: data.name,

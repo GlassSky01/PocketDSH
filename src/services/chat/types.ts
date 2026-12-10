@@ -3,6 +3,7 @@ import type { ApiErrorKind } from '../api/client.js'
 import type { ModelSelection, ReasoningEffort } from '../modelSettings.js'
 import type {
   ChatModel,
+  LocalToolEvent,
   MessageUsage,
   ServerToolBlock,
   StopDetails,
@@ -66,7 +67,7 @@ export type TextPart = {
 }
 
 /** 服务端工具调用与结果块按协议原样保存；历史请求只回传 read_link 调用与结果 */
-export type ReplyBlock = ThinkingPart | TextPart | ServerToolBlock
+export type ReplyBlock = ThinkingPart | TextPart | ServerToolBlock | LocalToolEvent
 
 /**
  * pending：已发出请求，还没收到事件；streaming：正在接收；
@@ -92,10 +93,16 @@ export type AssistantMessage = MessageBranch & {
   status: ReplyStatus
   /** 可识别的内容块按接收顺序排列；续写产生的块追加在已有块之后 */
   blocks: ReplyBlock[]
+  /** DSH 归档中每个 Agent 步骤在 blocks 的起点，含没有可展示内容的步骤。 */
+  assistantStepStarts?: number[]
   stopReason?: StopReason
   stopDetails?: StopDetails
   /** 最近一次请求的用量，续写后更新 */
   usage?: MessageUsage
+  /** 当前流式请求开始时间，续写会重新计时。 */
+  startedAt?: number
+  /** 本次生成用时，历史或外部导入回复可能没有记录。 */
+  durationMs?: number
   error?: {
     /** upload：发送前补传附件失败，请求没有发出 */
     kind: ApiErrorKind | 'upload'

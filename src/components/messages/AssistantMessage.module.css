@@ -11,41 +11,6 @@
   }
 }
 
-.waiting {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  height: 34px;
-}
-
-.waitingDot {
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background-color: var(--dsw-alias-label-dimmed);
-  animation: fading 0.9s linear infinite;
-
-  &:nth-child(2) {
-    animation-delay: 0.1s;
-  }
-
-  &:nth-child(3) {
-    animation-delay: 0.2s;
-  }
-}
-
-@keyframes fading {
-  0%,
-  100% {
-    opacity: 0.3;
-  }
-
-  33%,
-  66% {
-    opacity: 1;
-  }
-}
-
 .notice {
   display: flex;
   align-items: flex-start;
@@ -90,6 +55,31 @@
   gap: 10px;
   padding-top: 12px;
   padding-bottom: 10px;
+}
+
+.usage {
+  color: var(--dsw-alias-label-secondary);
+  font: var(--dsw-font-xs-13);
+
+  summary {
+    cursor: pointer;
+  }
+
+  dl {
+    display: grid;
+    grid-template-columns: 1fr auto;
+    column-gap: 12px;
+    margin: 6px 0 0;
+    padding: 8px 12px;
+    border-radius: 8px;
+    background: var(--dsw-alias-interactive-bg-hover);
+  }
+
+  dd {
+    margin: 0;
+    text-align: right;
+    font-variant-numeric: tabular-nums;
+  }
 }
 
 .actions {

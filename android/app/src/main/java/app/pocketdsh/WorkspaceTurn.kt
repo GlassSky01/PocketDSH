@@ -22,7 +22,7 @@ internal class WorkspaceTurn(
     private val reasoning = StringBuilder()
     private val messageDelta = JSONObject()
     private var stopEvent: JSONObject? = null
-    private var usage: JSONObject? = null
+    val usage = JSONObject()
     private var finishReason: String? = null
     private var done = false
     var emittedContent = false
@@ -69,21 +69,24 @@ internal class WorkspaceTurn(
         return summary.trim().takeIf(String::isNotEmpty)
     }
 
-    fun finish() {
+    fun finish(totalUsage: JSONObject) {
         if (openAI) {
             emitChoice(JSONObject().put("finish_reason", finishReason ?: "stop"))
             emit("[DONE]")
         } else {
             if (!messageDelta.has("stop_reason")) messageDelta.put("stop_reason", "end_turn")
             if (!messageDelta.has("stop_sequence")) messageDelta.put("stop_sequence", JSONObject.NULL)
-            emit(JSONObject().put("type", "message_delta").put("delta", messageDelta).put("usage", usage).toString())
+            emit(JSONObject().put("type", "message_delta").put("delta", messageDelta).put("usage", totalUsage).toString())
             emit(checkNotNull(stopEvent).toString())
         }
     }
 
     private fun acceptMessage(event: JSONObject) {
         when (event.getString("type")) {
-            "message_start" -> if (blockOffset == 0) emit(event.toString())
+            "message_start" -> {
+                mergeUsage(event.optJSONObject("message")?.optJSONObject("usage"))
+                if (blockOffset == 0) emit(event.toString())
+            }
             "content_block_start", "content_block_delta", "content_block_stop" -> {
                 emittedContent = true
                 val index = event.getInt("index")
@@ -104,13 +107,14 @@ internal class WorkspaceTurn(
             "message_delta" -> {
                 val delta = event.getJSONObject("delta")
                 for (key in delta.keys()) messageDelta.put(key, delta.get(key))
-                event.optJSONObject("usage")?.let { usage = it }
+                mergeUsage(event.optJSONObject("usage"))
             }
             "message_stop" -> stopEvent = event
         }
     }
 
     private fun acceptCompletion(event: JSONObject) {
+        event.optJSONObject("usage")?.let { emit(JSONObject().put("usage", it).toString()) }
         val choice = event.optJSONArray("choices")?.optJSONObject(0) ?: return
         (choice.opt("finish_reason") as? String)?.let { finishReason = it }
         val delta = choice.optJSONObject("delta") ?: return
@@ -130,6 +134,13 @@ internal class WorkspaceTurn(
                 val part = calls.getJSONObject(position)
                 completionTools.getOrPut(part.getInt("index")) { CompletionTool() }.append(part)
             }
+        }
+    }
+
+    private fun mergeUsage(report: JSONObject?) {
+        for (key in listOf("input_tokens", "output_tokens", "cache_creation_input_tokens", "cache_read_input_tokens")) {
+            val count = report?.opt(key) as? Number ?: continue
+            if (count.toLong() >= 0L) usage.put(key, count.toLong())
         }
     }
 

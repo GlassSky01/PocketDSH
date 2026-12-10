@@ -7,6 +7,8 @@ import { canContinueReply } from '../../services/chat/reply.js'
 import { continueReply, regenerateReply } from '../../services/chat/store.js'
 import { stopReadAloud } from '../../services/speech/readAloud.js'
 import type { AssistantMessage as AssistantMessageType } from '../../services/chat/types.js'
+import type { MessageUsage } from '../../services/api/types.js'
+import { useSettings } from '../../services/settings.js'
 import { openSettings } from '../settings/settingsDialogState.js'
 import { IconButton } from '../base/IconButton.js'
 import { Button } from '../base/Button.js'
@@ -25,6 +27,27 @@ import {
 import styles from './AssistantMessage.module.css'
 
 const TOP_UP_URL = 'https://platform.deepseek.com/top_up'
+
+const UsageDetails = ({ usage }: { usage: MessageUsage }) => {
+  const t = useTranslate()
+  const locale = useSettings((state) => state.locale)
+  const number = new Intl.NumberFormat(locale)
+  return (
+    <details className={styles.usage}>
+      <summary>{t('processUsage')}</summary>
+      <dl>
+        <dt>{t('processUsageInput')}</dt>
+        <dd>{number.format(usage.input_tokens + usage.cache_creation_input_tokens + usage.cache_read_input_tokens)}</dd>
+        <dt>{t('processUsageOutput')}</dt>
+        <dd>{number.format(usage.output_tokens)}</dd>
+        <dt>{t('processUsageCacheRead')}</dt>
+        <dd>{number.format(usage.cache_read_input_tokens)}</dd>
+        <dt>{t('processUsageCacheWrite')}</dt>
+        <dd>{number.format(usage.cache_creation_input_tokens)}</dd>
+      </dl>
+    </details>
+  )
+}
 
 export const AssistantMessage = memo(function AssistantMessage({
   sessionId,
@@ -49,12 +72,10 @@ export const AssistantMessage = memo(function AssistantMessage({
   const notice = streaming ? null : describeReply(message)
   // 安全拒绝：已下发的思考与正文按协议丢弃，只显示模板答复。
   const refused = message.stopReason === 'refusal'
-  const answer = refused ? null : view.answer
-  const responseText = [answer?.text, notice?.presentation === 'response' ? notice.text : null]
+  const responseText = [refused ? null : view.answerText, notice?.presentation === 'response' ? notice.text : null]
     .filter(Boolean)
     .join('\n\n')
   const copyText = responseText || notice?.text
-  const waiting = streaming && view.steps.length === 0 && !view.answer && !message.thinking
   const summaryEntry = `${message.id}-summary`
   return (
     <div className={styles.message}>
@@ -63,26 +84,9 @@ export const AssistantMessage = memo(function AssistantMessage({
           message={message}
           view={view}
           streaming={streaming}
-          hasResponse={!!responseText}
+          isCurrent={isLast}
         />
       )}
-      {answer ? (
-        <Markdown
-          className="ds-assistant-message-main-content"
-          content={answer.markdown}
-          loading={streaming}
-          cacheKey={message.id}
-          disableLink={false}
-          sources={view.sources}
-        />
-      ) : null}
-      {waiting ? (
-        <div className={styles.waiting}>
-          {[0, 1, 2].map((index) => (
-            <span key={index} className={styles.waitingDot} />
-          ))}
-        </div>
-      ) : null}
       {notice?.presentation === 'response' ? (
         <Markdown
           className="ds-assistant-message-main-content"
@@ -157,6 +161,7 @@ export const AssistantMessage = memo(function AssistantMessage({
               }}
             />
           </div>
+          {message.status === 'done' && message.usage ? <UsageDetails usage={message.usage} /> : null}
           {isLast && canContinueReply(message) ? (
             <Button
               variant="outlined"

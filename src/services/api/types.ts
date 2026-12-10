@@ -200,6 +200,14 @@ export type MessageUsage = {
   server_tool_use?: { web_search_requests: number; tool_search: number }
 }
 
+/** Android 本地工具的展示事件，只传工具名称和状态。 */
+export type LocalToolEvent = {
+  type: 'pocketdsh_tool'
+  id: string
+  name: string
+  status: 'wip' | 'done' | 'failed'
+}
+
 /** content_block_start 携带的初始内容块；工具块已是完整内容 */
 export type OutputBlockStart = TextBlock | ThinkingBlock | ServerToolBlock | ToolUseBlock
 
@@ -215,7 +223,7 @@ export type MessageStreamEvent =
   | {
       type: 'message_start'
       /** id 为不带 msg_ 前缀的 UUID，等于响应头 x-ds-request-id */
-      message: { id: string; model: string; usage?: MessageUsage }
+      message: { id: string; model: string; usage?: Partial<MessageUsage> }
     }
   | { type: 'content_block_start'; index: number; content_block: OutputBlockStart }
   | { type: 'content_block_delta'; index: number; delta: ContentBlockDelta }
@@ -229,10 +237,11 @@ export type MessageStreamEvent =
         stop_details?: StopDetails
         title?: string
       }
-      usage?: MessageUsage
+      usage?: Partial<MessageUsage>
     }
   | { type: 'message_stop' }
   | { type: 'ping' }
+  | LocalToolEvent
 
 /**
  * POST /anthropic/v1/files 的 purpose：PDF 与 Word、PPT 需要服务端做版面解析；

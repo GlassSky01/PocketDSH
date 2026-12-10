@@ -7,8 +7,9 @@ import {
 } from '../modelSettings.js'
 import { ApiError, hasFile, request, streamMessage, textRequestMessages } from './client.js'
 import type { AndroidFileTools } from '../android/network.js'
+import { readLocalToolEvent } from './parseEvent.js'
 import { readServerSentEvents } from './sse.js'
-import type { CreateMessageRequest, MessageStreamEvent, StopReason } from './types.js'
+import type { CreateMessageRequest, MessageStreamEvent, MessageUsage, StopReason } from './types.js'
 
 const bearer = (apiKey: string) => (apiKey ? { Authorization: `Bearer ${apiKey}` } : undefined)
 
@@ -48,6 +49,12 @@ type CompletionChunk = {
     delta?: { content?: string; reasoning_content?: string }
     finish_reason?: string | null
   }[]
+  usage?: {
+    prompt_tokens?: number
+    completion_tokens?: number
+    prompt_tokens_details?: { cached_tokens?: number }
+    prompt_cache_hit_tokens?: number
+  } | null
   error?: { message?: string; code?: string }
 }
 
@@ -82,7 +89,8 @@ export async function* streamProviderMessage(
     return
   }
 
-  const response = await request(openAIEndpoint(base, 'chat/completions'), {
+  const endpoint = openAIEndpoint(base, 'chat/completions')
+  const response = await request(endpoint, {
     method: 'POST',
     redirect: 'error',
     headers: { ...bearer(apiKey), 'Content-Type': 'application/json', Accept: 'text/event-stream' },
@@ -97,6 +105,7 @@ export async function* streamProviderMessage(
           }
         : {}),
       stream: true,
+      ...(new URL(endpoint).hostname === 'api.openai.com' ? { stream_options: { include_usage: true } } : {}),
     }),
     signal,
     workspace: fileTools ? { ...fileTools, openAI: true } : undefined,
@@ -105,8 +114,10 @@ export async function* streamProviderMessage(
     throw new ApiError('protocol', 'Expected a text/event-stream response.')
   }
 
-  const opened = new Set<number>()
+  let index = -1
+  let active: 'thinking' | 'text' | undefined
   let finish: StopReason | undefined
+  let usage: MessageUsage | undefined
   for await (const { data } of readServerSentEvents(response.body, signal)) {
     if (data === '[DONE]') {
       finish ??= 'end_turn'
@@ -121,37 +132,69 @@ export async function* streamProviderMessage(
     if (chunk.error?.message) {
       throw new ApiError('stream', chunk.error.message, undefined, chunk.error.code)
     }
+    const tool = readLocalToolEvent(chunk)
+    if (tool) {
+      if (active) {
+        yield { type: 'content_block_stop', index }
+        active = undefined
+      }
+      yield tool
+      continue
+    }
+    const prompt = chunk.usage?.prompt_tokens
+    const output = chunk.usage?.completion_tokens
+    if (typeof prompt === 'number' && Number.isSafeInteger(prompt) && prompt >= 0 &&
+        typeof output === 'number' && Number.isSafeInteger(output) && output >= 0) {
+      const reportedCache = chunk.usage?.prompt_tokens_details?.cached_tokens ?? chunk.usage?.prompt_cache_hit_tokens
+      const cache = typeof reportedCache === 'number' && Number.isSafeInteger(reportedCache) && reportedCache >= 0
+        ? Math.min(prompt, reportedCache)
+        : 0
+      usage = {
+        input_tokens: (usage?.input_tokens ?? 0) + prompt - cache,
+        cache_creation_input_tokens: 0,
+        cache_read_input_tokens: (usage?.cache_read_input_tokens ?? 0) + cache,
+        output_tokens: (usage?.output_tokens ?? 0) + output,
+      }
+    }
     const choice = chunk.choices?.[0]
     if (choice?.finish_reason) {
-      finish = choice.finish_reason === 'length' ? 'max_tokens' : 'end_turn'
+      finish = choice.finish_reason === 'length' ? 'max_tokens'
+        : choice.finish_reason === 'tool_calls' ? 'tool_use' : 'end_turn'
     }
-    const thinking = choice?.delta?.reasoning_content
-    const text = choice?.delta?.content
-    if (thinking) {
-      if (!opened.has(0)) {
-        opened.add(0)
+    for (const [kind, value] of [
+      ['thinking', choice?.delta?.reasoning_content],
+      ['text', choice?.delta?.content],
+    ] as const) {
+      if (typeof value !== 'string' || value.length === 0) {
+        continue
+      }
+      if (kind !== active) {
+        if (active) {
+          yield { type: 'content_block_stop', index }
+        }
+        active = kind
+        index++
         yield {
           type: 'content_block_start',
-          index: 0,
-          content_block: { type: 'thinking', thinking: '', signature: '' },
+          index,
+          content_block: kind === 'thinking'
+            ? { type: 'thinking', thinking: '', signature: '' }
+            : { type: 'text', text: '' },
         }
       }
-      yield { type: 'content_block_delta', index: 0, delta: { type: 'thinking_delta', thinking } }
-    }
-    if (text) {
-      if (!opened.has(1)) {
-        opened.add(1)
-        yield { type: 'content_block_start', index: 1, content_block: { type: 'text', text: '' } }
+      yield {
+        type: 'content_block_delta',
+        index,
+        delta: kind === 'thinking' ? { type: 'thinking_delta', thinking: value } : { type: 'text_delta', text: value },
       }
-      yield { type: 'content_block_delta', index: 1, delta: { type: 'text_delta', text } }
     }
   }
   if (!finish) {
     throw new ApiError('interrupted', '')
   }
-  for (const index of opened) {
+  if (active) {
     yield { type: 'content_block_stop', index }
   }
-  yield { type: 'message_delta', delta: { stop_reason: finish, stop_sequence: null } }
+  yield { type: 'message_delta', delta: { stop_reason: finish, stop_sequence: null }, usage }
   yield { type: 'message_stop' }
 }

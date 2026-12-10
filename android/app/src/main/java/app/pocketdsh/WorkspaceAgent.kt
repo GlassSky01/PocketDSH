@@ -55,6 +55,7 @@ internal class WorkspaceAgent(
         val context = WorkspaceCompaction(request, openAI, compactionPolicy, ensureActive, stream)
 
         var blockOffset = 0
+        val usage = JSONObject()
         repeat(12) { step ->
             context.prepare()
             var turn = WorkspaceTurn(openAI, blockOffset, emit)
@@ -73,9 +74,12 @@ internal class WorkspaceAgent(
                 stream(request.toString(), turn::accept)?.let { return it }
             }
             val message = turn.assistant()
+            for (key in turn.usage.keys()) {
+                usage.put(key, usage.optLong(key) + turn.usage.getLong(key))
+            }
             val calls = if (turn.requestsTools) calls(message) else emptyList()
             if (calls.isEmpty()) {
-                turn.finish()
+                turn.finish(usage)
                 return null
             }
             blockOffset += turn.blockCount
@@ -92,6 +96,9 @@ internal class WorkspaceAgent(
             val results = JSONArray()
             for (call in calls) {
                 ensureActive()
+                val activity = JSONObject().put("type", "pocketdsh_tool")
+                    .put("id", "$step:${call.id}").put("name", call.name)
+                emit(activity.put("status", "wip").toString())
                 val result = runCatching {
                     when (call.name) {
                         WorkspaceWeb.SEARCH -> {
@@ -110,6 +117,7 @@ internal class WorkspaceAgent(
                     }
                 }
                 ensureActive()
+                emit(activity.put("status", if (result.isSuccess) "done" else "failed").toString())
                 val content = result.getOrElse { "Error: ${it.message ?: "The tool operation failed."}" }
                 val trace = JSONObject().put("step", step + 1).put("tool", call.name).put("ok", result.isSuccess)
                 if (call.name != "search_shared_files" && call.name != "read_shared_file") trace.put("result", content)
