@@ -110,6 +110,33 @@ export const saveSession = async (session: Session, files: StoredFile[] = []): P
   ])
 }
 
+/** 外部会话只追加。重复检查和会话、摘要、原件的写入使用同一事务。 */
+export const addImportedSession = async (session: Session, files: StoredFile[]): Promise<boolean> => {
+  const summary = storedSummary(session)
+  const tx = (await getDB()).transaction(['sessions', 'sessionSummaries', 'files'], 'readwrite')
+  const [added] = await Promise.all([
+    (async () => {
+      try {
+        const sessions = tx.objectStore('sessions')
+        if (await sessions.getKey(session.id)) {
+          return false
+        }
+        for (const file of files) {
+          await tx.objectStore('files').add(file)
+        }
+        await sessions.add(session)
+        await tx.objectStore('sessionSummaries').add(summary)
+        return true
+      } catch (error) {
+        abortTransaction(tx)
+        throw error
+      }
+    })(),
+    tx.done,
+  ])
+  return added
+}
+
 /** 原子更新未打开会话的详情和列表元数据。 */
 export const updateSessionListFields = async (id: string, patch: SessionListPatch): Promise<void> => {
   const tx = (await getDB()).transaction(['sessions', 'sessionSummaries'], 'readwrite')

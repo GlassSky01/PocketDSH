@@ -431,6 +431,17 @@ const waitForIdle = (sessionId?: string) =>
     })
   })
 
+export const addImportedSession = async (session: Session, files: db.StoredFile[]): Promise<boolean> => {
+  await initChat()
+  if (!(await db.addImportedSession(session, files))) {
+    return false
+  }
+  useChatStore.setState((state) => ({
+    sessions: sortSessions([toSessionSummary(session), ...state.sessions.filter(({ id }) => id !== session.id)]),
+  }))
+  return true
+}
+
 /**
  * 替换历史对话：先写入暂存，成功后原子替换旧记录；写入为空即删除全部会话与附件。
  * 期间停止生成并禁止修改会话；失败时清除暂存，保留原有记录。

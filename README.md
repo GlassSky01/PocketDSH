@@ -12,6 +12,10 @@ npm run build
 
 旧原型的本地会话会在同一浏览器、同一站点首次打开时导入，旧附件保留原先记录的文件名。现有历史备份采用 Chat Demo 的 ZIP 格式，导入会在确认并完成校验后替换本地历史。格式说明见[历史导入导出](src/services/chat/history/README.md)。
 
+## 导入 DSH 会话
+
+在桌面版 DSH 的会话菜单选择「下载会话日志」，然后在 PocketDSH 打开「设置 → 通用设置 → 从 DSH 导入」，选择 ZIP、查看预览并选定目标工作区。该入口追加主会话，重复导入同一会话快照时会跳过。它支持 DSH `0.2.2-rc.5` 使用的 `session.v4.jsonl` 归档，保留问答、思考、可映射的联网记录和可用图片。普通附件保留文件名，跳过的工具和子会话会在预览中说明。
+
 「设置 → 模型」参考 [DeepSeek Harness 的模型设置源码](https://github.com/deepseek-ai/deepseek-harness/tree/da0d9842537f4ce472691d53ad9467eaa5a0b0a8/packages/client/ui-settings-models)。该项目采用 MIT 许可证。PocketDSH 浏览器版支持 DeepSeek API、OpenAI Chat Completions 和 Anthropic Messages，第三方连接目前只发送文本，模型选项保存在浏览器。
 
 ## Android

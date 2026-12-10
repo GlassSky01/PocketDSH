@@ -1,7 +1,10 @@
 import { formatDate } from '../../utils/format.js'
+import { DEFAULT_WORKSPACE_ID, useWorkspaceSettings } from '../workspaceSettings.js'
 import * as db from './db.js'
 import type { ImportProgressCallback } from './history/importArchive.js'
-import { replaceHistory, useChatStore } from './store.js'
+import type { DshImport } from './history/dshArchive.js'
+import { BackupError } from './history/errors.js'
+import { addImportedSession, replaceHistory, useChatStore } from './store.js'
 import type { Session } from './types.js'
 
 export { BackupError } from './history/errors.js'
@@ -49,6 +52,18 @@ export const importHistory = (file: File, onProgress?: ImportProgressCallback): 
     const { checkArchiveFormat, importArchive } = await import('./history/importArchive.js')
     await checkArchiveFormat(file)
     return replaceHistory(() => importArchive(file, onProgress))
+  })
+
+export const previewDshHistory = async (file: File): Promise<DshImport> =>
+  (await import('./history/dshArchive.js')).readDshArchive(file)
+
+export const importDshHistory = (data: DshImport, workspaceId: string): Promise<boolean> =>
+  enqueueBackup(() => {
+    const { custom } = useWorkspaceSettings.getState()
+    if (workspaceId !== DEFAULT_WORKSPACE_ID && !custom.some(({ id }) => id === workspaceId)) {
+      throw new BackupError('dshImportWorkspaceMissing')
+    }
+    return addImportedSession({ ...data.session, workspaceId }, data.files)
   })
 
 /** 确认删除后调用：以空历史原子替换全部本地会话与附件，保留 API Key 和其他设置。 */

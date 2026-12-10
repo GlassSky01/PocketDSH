@@ -15,9 +15,13 @@ import {
   BackupError,
   clearHistory,
   exportHistory,
+  importDshHistory,
   importHistory,
+  previewDshHistory,
 } from '../../services/chat/backup.js'
+import type { DshImport } from '../../services/chat/history/dshArchive.js'
 import { useChatStore } from '../../services/chat/store.js'
+import { DEFAULT_WORKSPACE_ID, useWorkspaceSettings } from '../../services/workspaceSettings.js'
 import { isAndroidApp } from '../../services/android/bridge.js'
 import {
   getSharedStorageStatus,
@@ -113,6 +117,7 @@ const SettingsContent = ({
               <LocationSetting />
               {isAndroidApp ? <SharedStorageSetting /> : null}
               <ImportHistory historyImport={historyImport} disabled={historyBusy} />
+              <DshImportSetting disabled={historyBusy} />
               <ExportHistory disabled={historyBusy} />
               <SettingCell
                 label={t('deleteAllSessions')}
@@ -619,6 +624,135 @@ const ImportHistory = ({
         </>
       }
     />
+  )
+}
+
+const DshImportSetting = ({ disabled }: { disabled: boolean }) => {
+  const t = useTranslate()
+  const picker = useRef<HTMLInputElement>(null)
+  const workspaces = useWorkspaceSettings((state) => state.custom)
+  const [workspace, setWorkspace] = useState(DEFAULT_WORKSPACE_ID)
+  const [preview, setPreview] = useState<DshImport | null>(null)
+  const [busy, setBusy] = useState(false)
+  const [status, setStatus] = useState<Status>(null)
+  const [failure, setFailure] = useState<string | null>(null)
+  const folderLabel = t(isAndroidApp ? 'workspaceUnassigned' : 'workspaceDefault')
+  const options = [
+    { value: DEFAULT_WORKSPACE_ID, label: folderLabel },
+    ...workspaces.map(({ id, name }) => ({ value: id, label: name || t('workspaceDefault') })),
+  ]
+
+  const read = async (file: File) => {
+    setStatus({ key: 'dshImportReading' })
+    setBusy(true)
+    try {
+      const result = await previewDshHistory(file)
+      setWorkspace(useWorkspaceSettings.getState().activeId)
+      setPreview(result)
+      setStatus(null)
+      setFailure(null)
+    } catch (error) {
+      setStatus(errorStatus('dshImportFailed', error))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const confirm = async () => {
+    if (!preview || busy || disabled) {
+      return
+    }
+    setBusy(true)
+    setFailure(null)
+    try {
+      const added = await importDshHistory(preview, workspace)
+      setStatus({ key: added ? 'dshImportSuccess' : 'dshImportDuplicate' })
+      setPreview(null)
+    } catch (error) {
+      setFailure(error instanceof BackupError ? t(error.key) : t('dshImportSaveFailed'))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <>
+      <SettingCell
+        label={t('dshImportLabel')}
+        description={t('dshImportDescription')}
+        status={status}
+        action={
+          <>
+            <Button
+              variant="outlined"
+              size="m"
+              className={styles.cellButton}
+              disabled={busy || disabled}
+              aria-busy={busy}
+              onClick={() => picker.current?.click()}
+            >
+              {t('upload')}
+            </Button>
+            <input
+              type="file"
+              accept=".zip,application/zip,application/x-zip-compressed"
+              ref={picker}
+              hidden
+              onChange={(event) => {
+                const file = event.currentTarget.files?.[0]
+                event.currentTarget.value = ''
+                if (file) {
+                  void read(file)
+                }
+              }}
+            />
+          </>
+        }
+      />
+      {preview ? (
+        <Modal
+          title={t('dshImportLabel')}
+          className={styles.importConfirm}
+          onClose={() => { if (!busy) { setPreview(null) } }}
+          footer={
+            <>
+              <Button variant="outlined" size="m" disabled={busy} onClick={() => setPreview(null)}>
+                {t('cancel')}
+              </Button>
+              <Button
+                size="m"
+                disabled={busy || disabled || !options.some(({ value }) => value === workspace)}
+                onClick={() => void confirm()}
+              >
+                {t(busy ? 'dshImportSaving' : 'dshImportAction')}
+              </Button>
+            </>
+          }
+        >
+          <div className={styles.importConfirmText}>
+            <p><strong>{preview.session.title || t('dshImportUntitled')}</strong></p>
+            <p>{t('dshImportPreview', { messages: preview.session.messages.length, images: preview.files.length })}</p>
+            {preview.missingAttachments || preview.metadataOnly || preview.skippedTools || preview.subSessions ? (
+              <p>{t('dshImportOmissions', {
+                missing: preview.missingAttachments,
+                metadata: preview.metadataOnly,
+                tools: preview.skippedTools,
+                children: preview.subSessions,
+              })}</p>
+            ) : null}
+            <Select
+              ariaLabel={t('dshImportWorkspace')}
+              options={options}
+              value={workspace}
+              onChange={setWorkspace}
+              disabled={busy}
+              placeholder={t('dshImportWorkspace')}
+            />
+            {failure ? <p role="alert">{failure}</p> : null}
+          </div>
+        </Modal>
+      ) : null}
+    </>
   )
 }
 
