@@ -110,22 +110,36 @@ export const saveSession = async (session: Session, files: StoredFile[] = []): P
   ])
 }
 
-/** 外部会话只追加。重复检查和会话、摘要、原件的写入使用同一事务。 */
-export const addImportedSession = async (session: Session, files: StoredFile[]): Promise<boolean> => {
+export type ImportedSessionSource = {
+  snapshotId: string
+  defaultWorkspaceId: string
+  workspaceIds: ReadonlySet<string>
+}
+
+/** 同一快照可放进多个工作区。旧版以快照 ID 直接保存，新副本在该 ID 后附加唯一后缀。 */
+export const addImportedSession = async (
+  session: Session,
+  files: StoredFile[],
+  source: ImportedSessionSource
+): Promise<boolean> => {
   const summary = storedSummary(session)
   const tx = (await getDB()).transaction(['sessions', 'sessionSummaries', 'files'], 'readwrite')
   const [added] = await Promise.all([
     (async () => {
       try {
-        const sessions = tx.objectStore('sessions')
-        if (await sessions.getKey(session.id)) {
+        const summaries = tx.objectStore('sessionSummaries')
+        const copies = await summaries.getAll(IDBKeyRange.bound(source.snapshotId, source.snapshotId + '-\uffff'))
+        if (copies.some(({ workspaceId }) =>
+          (workspaceId && source.workspaceIds.has(workspaceId) ? workspaceId : source.defaultWorkspaceId) ===
+          session.workspaceId
+        )) {
           return false
         }
         for (const file of files) {
           await tx.objectStore('files').add(file)
         }
-        await sessions.add(session)
-        await tx.objectStore('sessionSummaries').add(summary)
+        await tx.objectStore('sessions').add(session)
+        await summaries.add(summary)
         return true
       } catch (error) {
         abortTransaction(tx)

@@ -20,8 +20,8 @@ import {
   previewDshHistory,
 } from '../../services/chat/backup.js'
 import type { DshImport } from '../../services/chat/history/dshArchive.js'
-import { useChatStore } from '../../services/chat/store.js'
-import { DEFAULT_WORKSPACE_ID, useWorkspaceSettings } from '../../services/workspaceSettings.js'
+import { selectSession, useChatStore } from '../../services/chat/store.js'
+import { DEFAULT_WORKSPACE_ID, selectWorkspace, useWorkspaceSettings } from '../../services/workspaceSettings.js'
 import { isAndroidApp } from '../../services/android/bridge.js'
 import {
   getSharedStorageStatus,
@@ -664,10 +664,27 @@ const DshImportSetting = ({ disabled }: { disabled: boolean }) => {
     }
     setBusy(true)
     setFailure(null)
+    const target = options.find(({ value }) => value === workspace)
     try {
-      const added = await importDshHistory(preview, workspace)
-      setStatus({ key: added ? 'dshImportSuccess' : 'dshImportDuplicate' })
+      const { added, id } = await importDshHistory(preview, workspace)
+      const result = {
+        key: added ? 'dshImportSuccess' : 'dshImportDuplicate',
+        params: {
+          title: preview.session.title || t('dshImportUntitled'),
+          workspace: target?.label ?? folderLabel,
+        },
+      } as const
+      setStatus(result)
       setPreview(null)
+      showToast(result)
+      if (added) {
+        selectSession(id)
+        try {
+          selectWorkspace(workspace)
+        } catch {
+          // 导入已写入数据库，工作区偏好无法保存时仍可打开会话。
+        }
+      }
     } catch (error) {
       setFailure(error instanceof BackupError ? t(error.key) : t('dshImportSaveFailed'))
     } finally {

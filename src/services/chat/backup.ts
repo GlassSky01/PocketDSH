@@ -1,4 +1,5 @@
 import { formatDate } from '../../utils/format.js'
+import { createId } from '../../utils/id.js'
 import { DEFAULT_WORKSPACE_ID, useWorkspaceSettings } from '../workspaceSettings.js'
 import * as db from './db.js'
 import type { ImportProgressCallback } from './history/importArchive.js'
@@ -57,13 +58,28 @@ export const importHistory = (file: File, onProgress?: ImportProgressCallback): 
 export const previewDshHistory = async (file: File): Promise<DshImport> =>
   (await import('./history/dshArchive.js')).readDshArchive(file)
 
-export const importDshHistory = (data: DshImport, workspaceId: string): Promise<boolean> =>
-  enqueueBackup(() => {
+export const importDshHistory = (data: DshImport, workspaceId: string) =>
+  enqueueBackup(async () => {
     const { custom } = useWorkspaceSettings.getState()
-    if (workspaceId !== DEFAULT_WORKSPACE_ID && !custom.some(({ id }) => id === workspaceId)) {
+    const workspaceIds = new Set([DEFAULT_WORKSPACE_ID, ...custom.map(({ id }) => id)])
+    if (!workspaceIds.has(workspaceId)) {
       throw new BackupError('dshImportWorkspaceMissing')
     }
-    return addImportedSession({ ...data.session, workspaceId }, data.files)
+    const snapshotId = data.session.id
+    const id = snapshotId + '-' + createId()
+    const copyFileId = (fileId: string) => id + fileId.slice(snapshotId.length)
+    const messages = data.session.messages.map((message) =>
+      message.role === 'user'
+        ? { ...message, files: message.files.map((file) => ({ ...file, id: copyFileId(file.id) })) }
+        : message
+    )
+    const files = data.files.map((file) => ({ ...file, id: copyFileId(file.id) }))
+    const added = await addImportedSession({ ...data.session, id, workspaceId, messages }, files, {
+      snapshotId,
+      defaultWorkspaceId: DEFAULT_WORKSPACE_ID,
+      workspaceIds,
+    })
+    return { added, id }
   })
 
 /** 确认删除后调用：以空历史原子替换全部本地会话与附件，保留 API Key 和其他设置。 */

@@ -44,6 +44,15 @@ export const Sider = ({ mobile = false }: { mobile?: boolean }) => {
   const importingHistory = useChatStore((state) => state.importingHistory)
   const { custom: workspaces, activeId: workspaceId } = useWorkspaceSettings()
   const [expanded, setExpanded] = useState(() => new Set([workspaceId]))
+  const activeSessionWorkspace = sessions.find(({ id }) => id === activeId)?.workspaceId
+  useEffect(() => {
+    if (activeSessionWorkspace) {
+      setExpanded((previous) => previous.has(activeSessionWorkspace)
+        ? previous
+        : new Set([...previous, activeSessionWorkspace])
+      )
+    }
+  }, [activeId, activeSessionWorkspace])
   const [groupByWorkspace, setGroupByWorkspace] = useState(true)
   const [archivedView, setArchivedView] = useState(false)
   const [creatingWorkspace, setCreatingWorkspace] = useState(false)
