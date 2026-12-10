@@ -31,7 +31,7 @@ import { Menu, type MenuOption } from '../base/Menu.js'
 import { Modal } from '../base/Modal.js'
 import { showToast } from '../base/toastState.js'
 import { openSettings } from '../settings/settingsDialogState.js'
-import { closeMobileSider, useMobileSider } from './mobileSiderState.js'
+import { closeMobileSider } from './mobileSiderState.js'
 import { SessionItem } from './SessionItem.js'
 import { revealWorkspaceFolder } from './revealWorkspaceFolder.js'
 import styles from './Sider.module.css'
@@ -598,21 +598,5 @@ const WorkspaceNameDialog = ({
         />
       </form>
     </Modal>
-  )
-}
-
-/** 移动端抽屉：浮在页面上方，点空白区域关闭。 */
-export const MobileSider = () => {
-  const open = useMobileSider((state) => state.open)
-  if (!open) {
-    return null
-  }
-  return (
-    <>
-      <div className={styles.drawerMask} onClick={closeMobileSider} />
-      <div className={styles.drawer}>
-        <Sider mobile />
-      </div>
-    </>
   )
 }

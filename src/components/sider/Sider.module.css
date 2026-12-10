@@ -296,19 +296,58 @@
   box-shadow: 0 4px 12px rgba(0, 0, 0, 0.04);
 }
 
+.drawerLayer {
+  --drawer-duration: 160ms;
+  --drawer-progress: 0;
+  position: absolute;
+  inset: 0;
+  z-index: 800;
+  pointer-events: none;
+  visibility: hidden;
+  transition: visibility 0s var(--drawer-duration);
+}
+
+.drawerLayer[data-open='true'],
+.drawerLayer[data-dragging] {
+  visibility: visible;
+  transition-delay: 0s;
+}
+
+.drawerLayer[data-open='true'] {
+  --drawer-progress: 1;
+}
+
+.drawerLayer[data-open='true'] > .drawer,
+.drawerLayer[data-open='true'] > .drawerMask {
+  pointer-events: auto;
+}
+
 .drawer {
   position: absolute;
   top: 0;
   bottom: 0;
   left: 0;
-  z-index: 800;
+  transform: translateX(calc(-100% + var(--drawer-progress) * 100%));
+  transition: transform var(--drawer-duration) ease-out;
 }
 
 .drawerMask {
   position: absolute;
   inset: 0;
-  z-index: 799;
   background: rgba(0, 0, 0, 0.4);
+  opacity: var(--drawer-progress);
+  transition: opacity var(--drawer-duration) ease-out;
+}
+
+.drawerLayer[data-dragging] > .drawer,
+.drawerLayer[data-dragging] > .drawerMask {
+  transition: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .drawerLayer {
+    --drawer-duration: 0s;
+  }
 }
 
 .mobile {

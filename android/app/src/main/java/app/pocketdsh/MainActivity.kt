@@ -20,6 +20,7 @@ import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import android.window.OnBackInvokedDispatcher
 import androidx.webkit.WebViewAssetLoader
 
 class MainActivity : Activity() {
@@ -106,6 +107,12 @@ class MainActivity : Activity() {
             addView(webView, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
         }
         setContentView(content)
+        if (Build.VERSION.SDK_INT >= 33) {
+            onBackInvokedDispatcher.registerOnBackInvokedCallback(
+                OnBackInvokedDispatcher.PRIORITY_DEFAULT,
+                ::handleBack,
+            )
+        }
         content.setOnApplyWindowInsetsListener { view, insets ->
             if (Build.VERSION.SDK_INT >= 30) {
                 val bars = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
@@ -119,6 +126,18 @@ class MainActivity : Activity() {
         content.requestApplyInsets()
         if (savedInstanceState == null || webView.restoreState(savedInstanceState) == null) {
             webView.loadUrl("$ORIGIN/assets/web/index.html")
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    @Deprecated("Legacy Android back callback")
+    override fun onBackPressed() = handleBack()
+
+    private fun handleBack() {
+        webView.evaluateJavascript(
+            "document.dispatchEvent(new Event('pocketdshback', {cancelable:true}))",
+        ) { unhandled ->
+            if (unhandled == "true" && !isDestroyed) moveTaskToBack(true)
         }
     }
 

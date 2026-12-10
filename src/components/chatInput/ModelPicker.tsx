@@ -48,7 +48,6 @@ export const ModelPicker = ({ sessionId }: { sessionId: string | null }) => {
     minSpace: 145,
     measureKey: pane,
   })
-  useDismiss(open, [anchorRef, floatingRef], () => setPane(null))
   const placed = position !== null
 
   useLayoutEffect(() => {
@@ -61,6 +60,15 @@ export const ModelPicker = ({ sessionId }: { sessionId: string | null }) => {
     setPane(null)
     anchorRef.current?.focus()
   }
+
+  const goBack = () => {
+    if (pane === 'root') {
+      close()
+    } else {
+      setPane('root')
+    }
+  }
+  useDismiss(open, [anchorRef, floatingRef], () => setPane(null), { onBack: goBack })
 
   const pick = (selection: ModelSelection) => {
     try {
@@ -105,11 +113,7 @@ export const ModelPicker = ({ sessionId }: { sessionId: string | null }) => {
               onKeyDown={(event) => {
                 if (event.key === 'Escape') {
                   event.stopPropagation()
-                  if (pane === 'root') {
-                    close()
-                  } else {
-                    setPane('root')
-                  }
+                  goBack()
                 }
               }}
             >

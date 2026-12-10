@@ -4,6 +4,7 @@ import { createPortal } from 'react-dom'
 import { useTranslate } from '../../i18n/index.js'
 import { IconCloseOutline16 } from './icons.js'
 import { IconButton } from './IconButton.js'
+import { useBackLayer } from './backLayer.js'
 import styles from './Modal.module.css'
 
 /** 当前打开的弹窗，后打开的在末尾；叠放时 Esc 只关闭最上层 */
@@ -31,6 +32,7 @@ export const Modal = ({
 }) => {
   const t = useTranslate()
   const titleId = useId()
+  useBackLayer(true, onClose)
   const onCloseRef = useRef(onClose)
   onCloseRef.current = onClose
   useEffect(() => {

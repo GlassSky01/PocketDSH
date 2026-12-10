@@ -7,6 +7,7 @@ import {
   type MutableRefObject,
   type RefObject,
 } from 'react'
+import { useBackLayer } from './backLayer.js'
 
 /** 浮层与视口边缘的最小间距 */
 export const VIEWPORT_PADDING = 8
@@ -206,8 +207,12 @@ export const useDismiss = (
   open: boolean,
   refs: RefObject<HTMLElement | null>[],
   onDismiss: () => void,
-  { captureEscape = false }: { captureEscape?: boolean } = {}
+  { captureEscape = false, onBack = onDismiss }: {
+    captureEscape?: boolean
+    onBack?: () => void
+  } = {}
 ) => {
+  useBackLayer(open, onBack)
   const onDismissRef = useRef(onDismiss)
   onDismissRef.current = onDismiss
   const refsRef = useRef(refs)
