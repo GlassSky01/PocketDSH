@@ -46,12 +46,14 @@ import {
 } from './drafts.js'
 import { createLatestReminder } from './latestReminder.js'
 import { requestClock, sampleClock } from './timeContext.js'
+import { clearedRuntimeSnapshot, isRuntimeSnapshot } from './agentContext.js'
 import {
   applyEvent,
   canContinueReply,
   getContextRounds,
   globalInstructionText,
   instructionReplay,
+  runtimeReplay,
   getReplyText,
   settleReply,
   toRequestMessages,
@@ -1190,6 +1192,8 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
   const previousReplies = [...request.history, ...(request.prefix ? [request.prefix] : [])]
     .filter((message): message is AssistantMessage => message.role === 'assistant')
   const instructions = previousReplies.findLast((reply) => reply.workspaceInstructions)?.workspaceInstructions
+  const previousRuntime = previousReplies.findLast((reply) => reply.contextInjections?.some(isRuntimeSnapshot))
+    ?.contextInjections?.findLast(isRuntimeSnapshot)
   const outputRefs = previousReplies.flatMap((reply) => reply.toolResults?.flatMap(
     (result) => result.outputRef ? [result.outputRef] : []
   ) ?? []).slice(-128)
@@ -1248,6 +1252,7 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
     let summary: ContextSummary | undefined
     let overflowRetried = false
     let directSample: ReturnType<typeof sampleClock>
+    let directRuntime: ReturnType<typeof clearedRuntimeSnapshot> | undefined
     for (let attempt = 0; ; attempt += 1) {
       /** 附件补齐前出错属于上传失败，请求还没有发出 */
       let preparing = false
@@ -1303,10 +1308,18 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
         updateReply(sessionId, reply)
         persist(sessionId)
         throwIfAborted(controller.signal)
+        const runtime = runtimeReplay(prepared.history, prepared.prefix, previousRuntime)
         if (browserGuidance && !reply.contextInjections?.some(({ id }) => id === `${initial.id}:global`)) {
           reply = applyEvent(reply, { type: 'pocketdsh_context', context: {
             id: `${initial.id}:global`, at: Date.now(), text: browserGuidance, source: { kind: 'agent-instructions' },
           } }, Date.now(), new Map())
+          flush()
+          persist(sessionId)
+        }
+        if (!fileTools && !directRuntime && runtime &&
+          (!runtime.retained || !Array.isArray(runtime.sections) || runtime.sections.length > 0)) {
+          directRuntime = clearedRuntimeSnapshot(`${initial.id}:runtime:${reply.contextInjections?.length ?? 0}`, Date.now())
+          reply = applyEvent(reply, { type: 'pocketdsh_context', context: directRuntime }, directRuntime.at, new Map())
           flush()
           persist(sessionId)
         }
@@ -1331,6 +1344,7 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
           summary?.text,
           isAndroidApp ? undefined : globalInstructions,
           directSample?.text,
+          directRuntime?.text,
         )
         const events = streamProviderMessage(
           provider,
@@ -1355,6 +1369,7 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
           fileTools ? {
             ...fileTools,
             ...instructionReplay(prepared.history, prepared.prefix, instructions),
+            runtimeContext: runtime,
           } : undefined
         )
         const blockIndexes = new Map<number, number>()

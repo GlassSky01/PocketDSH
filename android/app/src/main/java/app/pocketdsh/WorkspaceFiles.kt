@@ -12,6 +12,8 @@ internal interface WorkspaceStorage {
     fun open(path: String): InputStream
     fun write(path: String, writer: (OutputStream) -> Unit)
     fun location(): String
+    fun runtimeDirectory(): String? = location()
+    fun canWriteWorkspace(): Boolean = true
     fun listFolder(path: String): List<String>
     fun createFolder(path: String): String
     fun renameFolder(path: String, name: String): String

@@ -85,6 +85,8 @@ internal class WorkspaceAgent(
             request.remove("tools")
         }
         val context = WorkspaceCompaction(request, openAI, options.optJSONObject("compaction"), ensureActive, stream)
+        val runtime = WorkspaceRuntimeContext(storage, { sharedStorage != null && SharedStorageFiles.isGranted() },
+            options.optJSONObject("runtimeContext"))
         val clock = options.optJSONObject("clock")?.let(::WorkspaceTimeContext)
         val priorNotes = options.optJSONArray("instructionNotes")
         val requiredNotes = mutableListOf<String>()
@@ -118,8 +120,9 @@ internal class WorkspaceAgent(
             restoreCompactedInstructions()
             ensureActive()
             publishInstructions(always = step == 0)
+            runtime.refresh(context, emit)
             clock?.sample(clock.firstStep + step)?.let { reading ->
-                context.appendClock(reading.text)
+                context.appendStepContext(reading.text)
                 emit(reading.event().toString())
             }
             var turn = WorkspaceTurn(openAI, blockOffset, emit)
@@ -132,6 +135,7 @@ internal class WorkspaceAgent(
                 }
                 restoreCompactedInstructions()
                 publishInstructions()
+                runtime.refresh(context, emit)
                 turn = WorkspaceTurn(openAI, blockOffset, emit)
                 stream(request.toString(), turn::accept)?.let { return it }
                 null
@@ -142,6 +146,7 @@ internal class WorkspaceAgent(
                 }
                 restoreCompactedInstructions()
                 publishInstructions()
+                runtime.refresh(context, emit)
                 turn = WorkspaceTurn(openAI, blockOffset, emit)
                 stream(request.toString(), turn::accept)?.let { return it }
             }

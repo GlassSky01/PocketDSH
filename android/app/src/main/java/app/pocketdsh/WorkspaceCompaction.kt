@@ -44,7 +44,7 @@ internal class WorkspaceCompaction(
         appendContext(question.first { it.optString("role") == "user" }, text)
     }
 
-    fun appendClock(text: String) {
+    fun appendStepContext(text: String) {
         val exchange = exchanges.lastOrNull()
         if (exchange == null) {
             appendInstruction(text)
@@ -72,6 +72,15 @@ internal class WorkspaceCompaction(
         }
         return notes.all { note -> text.any { note in it } }
     }
+
+    /** Check original retained messages. References in a generated summary do not retain a snapshot. */
+    fun containsRetainedContext(text: String): Boolean =
+        text.isNotEmpty() && (history.asSequence().flatten() + question.asSequence() + exchanges.asSequence().flatten())
+            .filter { it.optString("role") == "user" }.any { message ->
+                val parts = message.optJSONArray("content")
+                if (parts == null) text in message.optString("content")
+                else parts.objects().any { it.optString("type") == "text" && text in it.optString("text") }
+            }
 
     /** One bounded pressure pass. In recovery, report only durable reductions to the request. */
     fun prepare(force: Boolean = false): Boolean {

@@ -1,4 +1,16 @@
+import type { ContextInjection } from '../api/types.js'
 import type { AssistantMessage } from './types.js'
+
+export const isRuntimeSnapshot = (context: ContextInjection) =>
+  context.source.kind === 'runtime-context' && context.source.platform === 'pocketdsh'
+
+export const replaysContext = (context: ContextInjection) => !!context.clockStep || isRuntimeSnapshot(context)
+
+export const clearedRuntimeSnapshot = (id: string, at: number): Omit<ContextInjection, 'beforeBlock'> => ({
+  id, at,
+  text: '<system-reminder>\nCurrent runtime context: none. Earlier runtime-context snapshots no longer apply.\n</system-reminder>',
+  source: { kind: 'runtime-context', form: 'snapshot', platform: 'pocketdsh', sections: [] },
+})
 
 /** Historical data uses the same representation across providers, including text-only routes. */
 export const renderAgentHistory = ({ agentContext, toolResults }: AssistantMessage) => {

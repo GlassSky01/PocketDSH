@@ -347,6 +347,9 @@ export const readDshLog = (jsonl: string) => {
     } else if (event.type === 'user/message' && event.surfaceOp === 'append') {
       const source = object(data.source)
       const kind = text(source.kind)
+      if (kind === 'runtime-context') {
+        delete source.platform
+      }
       const parts = list(data.content).map(object)
       const content = parts.map((block) => text(block.text)).filter(Boolean).join('\n')
       if (kind && (parts.length || source.form)) {

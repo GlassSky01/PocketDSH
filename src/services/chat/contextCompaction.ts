@@ -5,7 +5,7 @@ import type { AndroidCompactionPolicy } from '../android/network.js'
 import type { ModelEntry, ModelProvider } from '../modelSettings.js'
 import { getContextRounds, getReplyText } from './reply.js'
 import type { AssistantMessage, ContextSummary, Message, UserMessage } from './types.js'
-import { renderAgentHistory } from './agentContext.js'
+import { renderAgentHistory, replaysContext } from './agentContext.js'
 
 const DEFAULT_CONTEXT_WINDOW = 32_768
 const SUMMARY_PROMPT = `Summarize the prior conversation for the model that will continue it.
@@ -63,7 +63,7 @@ const roundTokens = ([user, reply]: Round, supportsFiles: boolean) =>
   textTokens(getReplyText(reply)) +
   textTokens(renderAgentHistory(reply)) +
   (reply.instructionNotes?.reduce((sum, note) => sum + textTokens(note.text), 0) ?? 0) +
-  (reply.contextInjections?.reduce((sum, note) => sum + (note.clockStep ? textTokens(note.text) : 0), 0) ?? 0) +
+  (reply.contextInjections?.reduce((sum, note) => sum + (replaysContext(note) ? textTokens(note.text) : 0), 0) ?? 0) +
   textTokens(reply.latestReminder ?? '') +
   reply.blocks.filter(
     (block) => block.type === 'web_fetch_tool_result' && block.kind === 'read_link'

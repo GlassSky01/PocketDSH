@@ -40,21 +40,32 @@ internal class DocumentWorkspaceStorage(
         ?: error("The selected folder could not be opened.")
 
     override fun location(): String {
+        return "Workspace folder: ${directoryLabel()}\nUse . for the workspace root and relative paths for its contents."
+    }
+
+    override fun runtimeDirectory(): String? =
+        if (resolver.persistedUriPermissions.any { it.uri == tree && it.isReadPermission }) {
+            runCatching(::directoryLabel).getOrNull()
+        } else null
+
+    override fun canWriteWorkspace(): Boolean =
+        resolver.persistedUriPermissions.any { it.uri == tree && it.isWritePermission }
+
+    private fun directoryLabel(): String {
         val name = rootName()
-        val location = if (tree.authority == "com.android.externalstorage.documents" && ':' in rootId) {
+        return if (tree.authority == "com.android.externalstorage.documents" && ':' in rootId) {
             val (volume, path) = rootId.split(':', limit = 2)
             (if (volume == "primary") "Internal storage" else volume) + "/" + path
         } else {
             "$name (storage provider: ${tree.authority})"
         }
-        return "Workspace folder: $location\nUse . for the workspace root and relative paths for its contents."
     }
 
     private fun folder(parts: List<String>): Entry =
         resolve(parts)?.takeIf { it.isDirectory } ?: error("The folder does not exist.")
 
     private fun requireWritable() {
-        check(resolver.persistedUriPermissions.any { it.uri == tree && it.isWritePermission }) {
+        check(canWriteWorkspace()) {
             "The selected folder is read-only."
         }
     }

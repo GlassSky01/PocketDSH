@@ -27,6 +27,7 @@ export type AndroidFileTools = {
   outputRefs?: string[]
   mcpServers?: { name: string; url: string; token?: string }[]
   clock?: RequestClock
+  runtimeContext?: { text: string; sections: unknown; retained: boolean }
 }
 export type AndroidRequestInit = RequestInit & {
   workspace?: AndroidFileTools & { openAI: boolean }

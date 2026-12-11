@@ -25,11 +25,13 @@ internal object StreamRequests {
         val method = request.getString("method").uppercase(Locale.ROOT)
         require(method in setOf("GET", "POST", "DELETE")) { "Unsupported request method" }
         val workspace = request.optJSONObject("workspace")?.let {
+            val bindings = WorkspaceFolderBindings(context)
             val storage = it.optString("id").takeIf(String::isNotEmpty)?.let { workspaceId ->
-                WorkspaceFiles.storage(context, workspaceId)
+                bindings.get(workspaceId)?.takeIf { uri ->
+                    context.contentResolver.persistedUriPermissions.any { it.uri == uri && it.isReadPermission }
+                }?.let { uri -> DocumentWorkspaceStorage(context.contentResolver, uri) }
             }
             val sharedStorage = it.optBoolean("sharedStorage") && SharedStorageFiles.isGranted()
-            val bindings = WorkspaceFolderBindings(context)
             val homes = listOf(WorkspaceInstructions.DSH_HOME to "~/.dsh", WorkspaceInstructions.AGENTS_HOME to "~/.agents")
                 .map { (id, label) ->
                     val uri = bindings.get(id)
@@ -39,7 +41,8 @@ internal object StreamRequests {
             if (storage == null && !sharedStorage && it.optString("globalInstructions").isBlank() &&
                 (it.optJSONArray("mcpServers")?.length() ?: 0) == 0 &&
                 (it.optJSONArray("outputRefs")?.length() ?: 0) == 0 &&
-                homes.none { home -> home.identity.isNotEmpty() } && !it.has("instructions") && !it.has("clock")) null else {
+                homes.none { home -> home.identity.isNotEmpty() } && !it.has("instructions") &&
+                !it.has("clock") && !it.has("runtimeContext")) null else {
                 val logs = File(context.filesDir, "workspace-runs").apply { mkdirs() }
                 WorkspaceRun(storage, sharedStorage, File(logs, "$id.jsonl"), it, homes)
             }

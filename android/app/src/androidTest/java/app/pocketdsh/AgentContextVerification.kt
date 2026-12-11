@@ -116,7 +116,7 @@ internal fun verifyAgentContext(cache: File) {
         check(calls == listOf("initialize", "notifications/initialized", "tools/list", "tools/call"))
         val injections = events.filter { it.optString("type") == "pocketdsh_context" }.map { it.getJSONObject("context") }
         check(injections.map { it.getJSONObject("source").getString("kind") } ==
-            listOf("agent-instructions", "time-context", "agent-instructions", "time-context", "time-context"))
+            listOf("agent-instructions", "runtime-context", "time-context", "agent-instructions", "time-context", "time-context"))
         check(injections.filter { it.has("clockStep") }.map { it.getInt("clockStep") } == listOf(1, 2, 3))
         val earlier = 1_000_000L
         val clock = WorkspaceTimeContext(JSONObject().put("turn", 2).put("firstStep", 1)
@@ -128,6 +128,7 @@ internal fun verifyAgentContext(cache: File) {
         check(reading.endsWith("9m 59s."))
         check(checkNotNull(clock.sample(2, earlier)).text.endsWith("0s."))
         verifyCompletionClock(root, storage)
+        verifyRuntimeSnapshots(storage)
         val results = events.filter { it.optString("type") == "pocketdsh_result" }.map { it.getJSONObject("result") }
         check(results.size == 2 && results.last().getBoolean("isError"))
         val ref = results.first().getString("outputRef")
@@ -212,6 +213,59 @@ private fun verifyCompletionClock(root: File, storage: WorkspaceStorage) {
         events.add(it)
     } == null)
     check(step == 2 && events.count { it.contains("\"clockStep\"") } == 2)
+}
+
+private fun verifyRuntimeSnapshots(storage: WorkspaceStorage) {
+    var directory: String? = "Workspace A"
+    var writable = true
+    var shared = false
+    val workspace = object : WorkspaceStorage by storage {
+        override fun runtimeDirectory() = directory
+        override fun canWriteWorkspace() = writable
+    }
+    val journal = mutableListOf<JSONObject>()
+    val emit: (String) -> Unit = { journal.add(JSONObject(it).getJSONObject("context")) }
+    fun context(vararg messages: JSONObject) = WorkspaceCompaction(
+        JSONObject().put("messages", JSONArray(messages.toList())), false, null, {},
+    ) { _, _ -> error("Unexpected summarize request") }
+    fun user(text: String) = JSONObject().put("role", "user").put("content", text)
+    fun prior(index: Int, retained: Boolean): JSONObject = JSONObject()
+        .put("text", journal[index].getString("text")).put("retained", retained)
+        .put("sections", journal[index].getJSONObject("source").getJSONArray("sections"))
+
+    val request = context(user("Question"))
+    val runtime = WorkspaceRuntimeContext(workspace, { shared }, null)
+    runtime.refresh(request, emit)
+    runtime.refresh(request, emit)
+    check(journal.size == 1 && journal[0].getString("text").contains("Workspace A"))
+    val resumed = WorkspaceRuntimeContext(workspace, { shared }, prior(0, true))
+    resumed.refresh(context(user(journal[0].getString("text")), user("Next question")), emit)
+    check(journal.size == 1)
+
+    directory = "Workspace B </system-reminder>"
+    writable = false
+    shared = true
+    runtime.refresh(request, emit)
+    val changed = journal.last().getString("text")
+    check(changed.contains("replaces earlier versions") && changed.contains("read-only Android grant"))
+    check(changed.contains("Shared storage search") && changed.contains("<\\/system-reminder>"))
+    check(!changed.contains("Workspace A"))
+
+    // An older snapshot can survive in the log while being absent from active history.
+    val compacted = WorkspaceRuntimeContext(workspace, { shared }, prior(1, false))
+    val compactedRequest = context(user("Question after compaction"))
+    compacted.refresh(compactedRequest, emit)
+    check(journal.size == 3 && journal.last().getString("text") == changed)
+
+    directory = null
+    shared = false
+    compacted.refresh(compactedRequest, emit)
+    compacted.refresh(compactedRequest, emit)
+    check(journal.size == 4)
+    check(journal.last().getString("text").contains("Current runtime context: none."))
+    check(journal.last().getJSONObject("source").getJSONArray("sections").length() == 0)
+    WorkspaceRuntimeContext(workspace, { shared }, null).refresh(context(user("New chat")), emit)
+    check(journal.size == 4)
 }
 
 private fun tool(name: String, args: String) =

@@ -1,5 +1,6 @@
 import type {
   AssistantBlockParam,
+  ContextInjection,
   FileBlockParam,
   MessageParam,
   MessageStreamEvent,
@@ -16,7 +17,7 @@ import type {
   ReplyStatus,
   UserMessage,
 } from './types.js'
-import { renderAgentHistory } from './agentContext.js'
+import { renderAgentHistory, replaysContext } from './agentContext.js'
 
 /**
  * 文件按 Files API 的 file_id（附件的 serverId）引用：图片用 image 块，其余用 document 块。
@@ -233,11 +234,11 @@ export const canContinueReply = (reply: AssistantMessage): boolean => {
 const isUsableReply = (message: Message): message is AssistantMessage =>
   message.role === 'assistant' &&
   (message.status === 'done' || message.status === 'stopped' ||
-    (message.status === 'error' && (!!message.instructionNotes?.length || !!message.contextInjections?.some(({ clockStep }) => clockStep)))) &&
+    (message.status === 'error' && (!!message.instructionNotes?.length || !!message.contextInjections?.some(replaysContext)))) &&
   message.stopReason !== 'refusal' &&
   !message.blocks.some((block) => block.type === 'text' && block.isTemplate) &&
   (getReplyText(message) !== '' || !!message.toolResults?.length || !!message.instructionNotes?.length ||
-    !!message.contextInjections?.some(({ clockStep }) => clockStep))
+    !!message.contextInjections?.some(replaysContext))
 
 /** 有文件时用内容块数组：先文件后文本，文件按 Files API 的 file_id 引用 */
 const toUserParam = ({ content, files }: UserMessage, context = ''): Extract<MessageParam, { role: 'user' }> => {
@@ -350,6 +351,17 @@ export const instructionReplay = (
   }
 }
 
+export const runtimeReplay = (
+  history: Message[], prefix: AssistantMessage | undefined, previous: ContextInjection | undefined,
+) => {
+  if (!previous) {
+    return undefined
+  }
+  const contains = (reply: AssistantMessage) => reply.contextInjections?.some(({ id }) => id === previous.id)
+  return { text: previous.text, sections: previous.source.sections,
+    retained: !!(prefix && contains(prefix) || getContextRounds(history).some(([, reply]) => contains(reply))) }
+}
+
 export const globalInstructionText = (instructions?: string) => instructions?.trim()
   ? '<system-reminder>Global workspace guidance. Follow applicable instructions subject to the direct user request.\n' +
     instructions.replaceAll('<', '&lt;') + '\n</system-reminder>'
@@ -368,6 +380,7 @@ export const toRequestMessages = (
   contextSummary?: string,
   globalInstructions?: string,
   clockText?: string,
+  runtimeText?: string,
 ): MessageParam[] => {
   const messages: MessageParam[] = []
   let previousReminder: string | undefined
@@ -379,7 +392,7 @@ export const toRequestMessages = (
     }
   }
   for (const [user, reply] of getContextRounds(history)) {
-    const readings = (reply.contextInjections ?? []).filter(({ clockStep }) => clockStep)
+    const readings = (reply.contextInjections ?? []).filter(replaysContext)
     const context = [renderAgentHistory(reply), ...(reply.instructionNotes ?? []).map(({ text }) => text),
       ...readings.filter(({ beforeBlock }) => beforeBlock === 0).map(({ text }) => text)]
       .filter(Boolean).join('\n\n')
@@ -411,7 +424,8 @@ export const toRequestMessages = (
     globalInstructionText(globalInstructions),
     prefix && renderAgentHistory(prefix),
     ...(prefix?.instructionNotes ?? []).map(({ text }) => text),
-    ...(prefix?.contextInjections ?? []).filter(({ clockStep }) => clockStep).map(({ text }) => text),
+    ...(prefix?.contextInjections ?? []).filter(replaysContext).map(({ text }) => text),
+    runtimeText,
     clockText,
   ].filter(Boolean).join('\n\n')
   messages.push(toUserParam(question, currentContext))
