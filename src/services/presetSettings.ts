@@ -65,7 +65,6 @@ export const removePreset = (id: string) => {
   })
 }
 
-export const getSystemPrompt = () => {
-  const { custom, activeId } = usePresetSettings.getState()
+export const getSystemPrompt = ({ custom, activeId } = usePresetSettings.getState()) => {
   return custom.find(({ id }) => id === activeId)?.prompt ?? officialPreset.prompt
 }

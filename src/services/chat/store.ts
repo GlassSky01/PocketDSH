@@ -32,7 +32,8 @@ import {
   type ModelSelection,
 } from '../modelSettings.js'
 import { appendBranch, getVisibleMessages, normalizeSession, selectVersion, sessionThroughReply } from './branches.js'
-import { contextPolicy, planCompaction, summarizeContext } from './contextCompaction.js'
+import { contextPolicy, estimateContextMessages, planCompaction, summarizeContext, textTokens } from './contextCompaction.js'
+import { addUsage, promptTokens } from './tokenUsage.js'
 import * as db from './db.js'
 import {
   clearAllDrafts,
@@ -47,6 +48,7 @@ import {
   applyEvent,
   canContinueReply,
   getContextRounds,
+  getReplyText,
   settleReply,
   toRequestMessages,
 } from './reply.js'
@@ -1197,6 +1199,11 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
     search: supportsFiles,
     prefix: initial.prefix && provider.protocol === 'deepseek',
     usage: undefined,
+    earlierUsage: addUsage(initial.earlierUsage, request.prefix?.usage),
+    stepMetrics: request.prefix
+      ? (initial.stepMetrics ?? (initial.usage || initial.blocks.length
+        ? [{ llmMs: initial.durationMs }] : []))
+      : undefined,
     startedAt: Date.now(),
     durationMs: undefined,
   }
@@ -1261,7 +1268,20 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
         const latestReminder = prepared.prefix
           ? prepared.prefix.latestReminder
           : createLatestReminder(useSettings.getState())
-        reply = { ...reply, latestReminder }
+        const tools = supportsFiles ? serverTools(reply.search ?? false) : []
+        reply = {
+          ...reply,
+          latestReminder,
+          contextSample: {
+            window: contextPolicy(model).window,
+            systemTokens: textTokens(systemPrompt),
+            toolTokens: tools?.length ? textTokens(JSON.stringify(tools)) : 0,
+            messageTokens: estimateContextMessages(
+              prepared.history, supportsFiles, undefined, prepared.question
+            ) + (summary ? textTokens(summary.text) + 64 : 0)
+              + (prepared.prefix ? textTokens(getReplyText(prepared.prefix)) : 0),
+          },
+        }
         updateReply(sessionId, reply)
         persist(sessionId)
         const messages = toRequestMessages(
@@ -1292,15 +1312,33 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
               ? { output_config: { effort: initial.reasoningEffort } }
               : {}),
             safety_check: SAFETY_CHECK,
-            tools: supportsFiles ? serverTools(reply.search ?? false) : [],
+            tools,
             ...(titleRequests.has(controller) ? { title: { enabled: true } } : {}),
           },
           controller.signal,
           fileTools
         )
         const blockIndexes = new Map<number, number>()
+        const previousStepCount = reply.stepMetrics?.length ?? 0
+        const requestStartedAt = performance.now()
+        let firstTokenAt: number | undefined
         sentChat = true
         for await (const event of events) {
+          if (event.type === 'pocketdsh_step' && !fileTools) {
+            continue
+          }
+          if (
+            firstTokenAt === undefined &&
+            ((event.type === 'content_block_start' &&
+              ((event.content_block.type === 'text' && event.content_block.text) ||
+                (event.content_block.type === 'thinking' && event.content_block.thinking))) ||
+              (event.type === 'content_block_delta' &&
+                ((event.delta.type === 'text_delta' && event.delta.text) ||
+                  (event.delta.type === 'thinking_delta' && event.delta.thinking) ||
+                  (event.delta.type === 'input_json_delta' && event.delta.partial_json))))
+          ) {
+            firstTokenAt = performance.now()
+          }
           receivedContent ||= event.type === 'content_block_start' || event.type === 'pocketdsh_tool'
           if (
             event.type === 'message_delta' &&
@@ -1320,6 +1358,16 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
           } else {
             frame ||= requestAnimationFrame(flush)
           }
+        }
+        if ((reply.stepMetrics?.length ?? 0) === previousStepCount) {
+          const ended = performance.now()
+          reply = { ...reply, stepMetrics: [...(reply.stepMetrics ?? []), {
+            llmMs: ended - requestStartedAt,
+            ttftMs: firstTokenAt === undefined ? undefined : firstTokenAt - requestStartedAt,
+            decodeMs: firstTokenAt === undefined ? undefined : ended - firstTokenAt,
+            outputTokens: reply.usage?.output_tokens,
+            promptTokens: reply.usage ? promptTokens(reply.usage) : undefined,
+          }] }
         }
         reply = settleReply({ ...reply, durationMs: Math.round(performance.now() - startedAt) }, 'done', Date.now())
         break

@@ -1,7 +1,8 @@
 import clsx from 'clsx'
 import { Fragment, useLayoutEffect, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
-import { useAnchoredPosition, useDismiss } from './anchored.js'
+import { useAnchoredPosition, useDismiss, type Side } from './anchored.js'
+import { IconCheckOutline16 } from './icons.js'
 import styles from './Menu.module.css'
 
 export type MenuOption = {
@@ -11,6 +12,7 @@ export type MenuOption = {
   danger?: boolean
   separatorBefore?: boolean
   disabledReason?: string
+  selected?: boolean
   onSelect?: () => void
 }
 
@@ -19,17 +21,19 @@ export const Menu = ({
   options,
   children,
   variant,
+  side,
 }: {
   options: MenuOption[]
   children: (props: { open: boolean; toggle: () => void }) => ReactNode
   variant?: 'workspace'
+  side?: Side
 }) => {
   const [open, setOpen] = useState(false)
   const close = () => setOpen(false)
   // 左侧对齐并再左移 5px，让菜单文字与触发元素图标对齐
   const { anchorRef, floatingRef, position } = useAnchoredPosition<HTMLSpanElement, HTMLDivElement>(
     open,
-    { align: 'start', alignOffset: -5, offset: 4, maxHeight: 400 }
+    { side, align: 'start', alignOffset: -5, offset: 4, maxHeight: 400 }
   )
   useDismiss(open, [anchorRef, floatingRef], close)
   useLayoutEffect(() => {
@@ -76,7 +80,8 @@ export const Menu = ({
                   ) : null}
                   <button
                     type="button"
-                    role="menuitem"
+                    role={option.selected === undefined ? 'menuitem' : 'menuitemradio'}
+                    aria-checked={option.selected}
                     aria-disabled={Boolean(option.disabledReason) || undefined}
                     aria-description={option.disabledReason}
                     tabIndex={option.disabledReason ? -1 : undefined}
@@ -90,7 +95,8 @@ export const Menu = ({
                     }}
                   >
                     <span className={styles.icon}>{option.icon}</span>
-                    {option.label}
+                    <span className={styles.label}>{option.label}</span>
+                    {option.selected ? <IconCheckOutline16 /> : null}
                   </button>
                 </Fragment>
               ))}

@@ -35,10 +35,6 @@
     padding-inline: 10px;
   }
 
-  .toggles {
-    gap: 6px;
-  }
-
   .toggle {
     padding-inline: 8px;
   }
@@ -214,11 +210,6 @@
   }
 }
 
-/* 录音中由频谱接管第一行，隐藏正文但保留高度 */
-.textareaHidden {
-  visibility: hidden;
-}
-
 @media not all and (min-width: 440px) {
   .textarea,
   .mirror {
@@ -256,17 +247,21 @@
   padding: 12px;
 }
 
-.toggles {
-  display: flex;
-  flex: 1;
-  align-items: center;
-  gap: 10px;
-  min-width: 0;
-}
+.addButton {
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: var(--dsw-alias-interactive-bg-hover);
+  color: var(--dsw-alias-label-primary);
+  cursor: pointer;
 
-@media (max-width: 460px) {
-  .toggles .toggleLabel {
-    display: none;
+  &:disabled {
+    opacity: 0.4;
+    cursor: default;
   }
 }
 
@@ -314,10 +309,10 @@
 
 .right {
   display: flex;
-  flex-shrink: 0;
+  min-width: 0;
   align-items: center;
   gap: 4px;
-  margin-left: auto;
+  margin-inline-start: auto;
 }
 
 .sendButton {

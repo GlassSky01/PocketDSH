@@ -91,6 +91,8 @@ export const applyEvent = (
   switch (event.type) {
     case 'message_start':
       return { ...next, usage: mergeUsage(undefined, event.message.usage) }
+    case 'pocketdsh_step':
+      return { ...next, stepMetrics: [...(next.stepMetrics ?? []), event.metrics] }
     case 'pocketdsh_tool': {
       const index = next.blocks.findIndex((block) => block.type === event.type && block.id === event.id)
       return index < 0

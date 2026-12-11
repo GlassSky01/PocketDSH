@@ -49,16 +49,6 @@
   );
 }
 
-.caveat {
-  width: 100%;
-  padding: 6px 0;
-  font-size: 11px;
-  line-height: 16px;
-  text-align: center;
-  color: var(--dsw-alias-label-tertiary);
-  user-select: none;
-}
-
 @media not all and (min-width: 768px) {
   .inputContainer {
     position: relative;

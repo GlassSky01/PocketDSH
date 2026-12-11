@@ -1,6 +1,7 @@
 import type {
   ContentBlockDelta,
   LocalToolEvent,
+  LocalStepEvent,
   MessageStreamEvent,
   MessageUsage,
   OutputBlockStart,
@@ -198,7 +199,29 @@ export const readLocalToolEvent = (value: unknown): LocalToolEvent | null => {
   ) {
     return null
   }
-  return { type: 'pocketdsh_tool', id: value.id, name: value.name, status: value.status as LocalToolEvent['status'] }
+  return {
+    type: 'pocketdsh_tool',
+    id: value.id,
+    name: value.name,
+    status: value.status as LocalToolEvent['status'],
+    durationMs: isIndex(value.durationMs) ? value.durationMs as number : undefined,
+  }
+}
+
+export const readLocalStepEvent = (value: unknown): LocalStepEvent | null => {
+  if (!isRecord(value) || value.type !== 'pocketdsh_step' || !isRecord(value.metrics)) {
+    return null
+  }
+  const metrics = value.metrics
+  const count = (key: string) => isIndex(metrics[key]) ? metrics[key] as number : undefined
+  return {
+    type: 'pocketdsh_step',
+    metrics: {
+      llmMs: count('llmMs'), ttftMs: count('ttftMs'), decodeMs: count('decodeMs'),
+      promptTokens: count('promptTokens'), outputTokens: count('outputTokens'),
+      toolDefinitionTokens: count('toolDefinitionTokens'),
+    },
+  }
 }
 
 /** 未识别或无法安全消费的事件静默丢弃，不影响后续有效内容与正常结束。 */
@@ -209,6 +232,8 @@ export const readMessageEvent = (value: unknown): MessageStreamEvent | null => {
   switch (value.type) {
     case 'pocketdsh_tool':
       return readLocalToolEvent(value)
+    case 'pocketdsh_step':
+      return readLocalStepEvent(value)
     case 'message_start':
       if (!isRecord(value.message)) {
         return null

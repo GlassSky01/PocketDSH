@@ -18,7 +18,7 @@ and return only a concise summary, aiming for less than half your output budget.
 const characterTokens = (char: string) =>
   char.length === 2 ? 2 : char.charCodeAt(0) > 127 ? 1 : 1 / 3
 
-const textTokens = (text: string) => {
+export const textTokens = (text: string) => {
   let tokens = 0
   for (const char of text) {
     tokens += characterTokens(char)
@@ -65,6 +65,18 @@ const roundTokens = ([user, reply]: Round, supportsFiles: boolean) =>
     (block) => block.type === 'web_fetch_tool_result' && block.kind === 'read_link'
   ).length *
     2048
+
+/** Cost of the prompt's current conversation surface, using the compaction estimator. */
+export const estimateContextMessages = (history: Message[], supportsFiles: boolean,
+  summary?: ContextSummary, pending?: UserMessage) => {
+  const rounds = getContextRounds(history)
+  const covered = summary?.covered.every(({ replyId, blocks }, i) =>
+    rounds[i]?.[1].id === replyId && rounds[i][1].blocks.length === blocks
+  ) ? summary : undefined
+  return (covered ? textTokens(covered.text) + 64 : 0) +
+    rounds.slice(covered?.covered.length ?? 0).reduce((total, round) => total + roundTokens(round, supportsFiles), 0) +
+    (pending ? userTokens(pending, supportsFiles) : 0)
+}
 
 export const planCompaction = (
   model: ModelEntry,

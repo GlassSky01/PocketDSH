@@ -206,7 +206,19 @@ export type LocalToolEvent = {
   id: string
   name: string
   status: 'wip' | 'done' | 'failed'
+  durationMs?: number
 }
+
+export type StepMetrics = {
+  llmMs?: number
+  ttftMs?: number
+  decodeMs?: number
+  promptTokens?: number
+  outputTokens?: number
+  toolDefinitionTokens?: number
+}
+
+export type LocalStepEvent = { type: 'pocketdsh_step'; metrics: StepMetrics }
 
 /** content_block_start 携带的初始内容块；工具块已是完整内容 */
 export type OutputBlockStart = TextBlock | ThinkingBlock | ServerToolBlock | ToolUseBlock
@@ -242,6 +254,7 @@ export type MessageStreamEvent =
   | { type: 'message_stop' }
   | { type: 'ping' }
   | LocalToolEvent
+  | LocalStepEvent
 
 /**
  * POST /anthropic/v1/files 的 purpose：PDF 与 Word、PPT 需要服务端做版面解析；

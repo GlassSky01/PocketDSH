@@ -17,8 +17,8 @@ export type Align = 'start' | 'center' | 'end'
 
 export type AnchoredPosition = {
   top: number
-  left?: number
-  right?: number
+  left: number
+  maxWidth?: number
   maxHeight?: number
 }
 
@@ -36,6 +36,8 @@ export type AnchoredOptions = {
    * 未给出时按浮层自身高度整体摆放。
    */
   maxHeight?: number
+  /** 同时受视觉视口限制的浮层最大宽度。 */
+  maxWidth?: number
   /** 判定「空间不足、需要翻面」的最小纵向空间 */
   minSpace?: number
   /**
@@ -50,17 +52,17 @@ export type AnchoredOptions = {
   measureKey?: unknown
 }
 
-const clampLeft = (left: number, width: number) =>
-  Math.max(VIEWPORT_PADDING, Math.min(left, window.innerWidth - width - VIEWPORT_PADDING))
+const clamp = (value: number, min: number, max: number) =>
+  Math.max(min, Math.min(value, max))
 
 const alignLeft = (anchor: DOMRect, width: number, align: Align, alignOffset: number) => {
   if (align === 'center') {
-    return clampLeft(anchor.left + anchor.width / 2 - width / 2 + alignOffset, width)
+    return anchor.left + (anchor.width - width) / 2 + alignOffset
   }
   if (align === 'end') {
-    return Math.max(VIEWPORT_PADDING, anchor.right - width + alignOffset)
+    return anchor.right - width + alignOffset
   }
-  return clampLeft(anchor.left + alignOffset, width)
+  return anchor.left + alignOffset
 }
 
 /** 只有一侧放得下时用那一侧；两侧都放得下用优先侧；都放不下时退到空间更大的一侧 */
@@ -91,6 +93,7 @@ export const useAnchoredPosition = <T extends HTMLElement, F extends HTMLElement
     alignOffset = 0,
     offset = 4,
     maxHeight,
+    maxWidth,
     minSpace = 160,
     measureFirstChild = false,
     measureKey,
@@ -106,7 +109,7 @@ export const useAnchoredPosition = <T extends HTMLElement, F extends HTMLElement
       previous &&
       previous.top === next.top &&
       previous.left === next.left &&
-      previous.right === next.right &&
+      previous.maxWidth === next.maxWidth &&
       previous.maxHeight === next.maxHeight
         ? previous
         : next
@@ -130,34 +133,43 @@ export const useAnchoredPosition = <T extends HTMLElement, F extends HTMLElement
       return
     }
     const rect = anchor.getBoundingClientRect()
-    const spaceAbove = rect.top - offset - VIEWPORT_PADDING
-    const spaceBelow = window.innerHeight - rect.bottom - offset - VIEWPORT_PADDING
+    const viewport = window.visualViewport
+    const leftEdge = (viewport?.offsetLeft ?? 0) + VIEWPORT_PADDING
+    const rightEdge = leftEdge + (viewport?.width ?? window.innerWidth) - 2 * VIEWPORT_PADDING
+    const topEdge = (viewport?.offsetTop ?? 0) + VIEWPORT_PADDING
+    const bottomEdge = topEdge + (viewport?.height ?? window.innerHeight) - 2 * VIEWPORT_PADDING
+    const widthLimit = maxWidth === undefined ? undefined : Math.max(0, Math.min(maxWidth, rightEdge - leftEdge))
+    const width = Math.min(floating.getBoundingClientRect().width, widthLimit ?? Infinity)
+    const left = clamp(alignLeft(rect, width, align, alignOffset), leftEdge, rightEdge - width)
+    const spaceAbove = rect.top - offset - topEdge
+    const spaceBelow = bottomEdge - rect.bottom - offset
 
     if (maxHeight === undefined) {
-      const { width, height } = floating.getBoundingClientRect()
+      const { height } = floating.getBoundingClientRect()
       const resolved = resolveSide(spaceAbove, spaceBelow, side, height)
       applyPosition({
         top: resolved === 'top' ? rect.top - offset - height : rect.bottom + offset,
-        left: alignLeft(rect, width, align, alignOffset),
+        left,
+        maxWidth: widthLimit,
       })
       return
     }
 
     const resolved = resolveSide(spaceAbove, spaceBelow, side, minSpace)
-    const available = Math.max(0, resolved === 'top' ? spaceAbove : spaceBelow)
+    const viewportHeight = Math.max(0, bottomEdge - topEdge)
+    const sideSpace = resolved === 'top' ? spaceAbove : spaceBelow
+    // 两侧都挤不下一个操作行时，允许浮层覆盖触发按钮。
+    const available = sideSpace >= 40 ? Math.min(sideSpace, viewportHeight) : viewportHeight
     // 内容比可用空间小时按内容收口，避免浮层留出多余空白
-    const height = Math.max(40, Math.min(maxHeight, available, floating.scrollHeight + 2))
+    const height = Math.min(maxHeight, available, Math.max(40, floating.scrollHeight + 2))
+    const top = resolved === 'top' ? rect.top - offset - height : rect.bottom + offset
     applyPosition({
-      top:
-        resolved === 'top'
-          ? Math.max(VIEWPORT_PADDING, rect.top - offset - height)
-          : rect.bottom + offset,
-      ...(align === 'end'
-        ? { right: Math.max(VIEWPORT_PADDING, window.innerWidth - rect.right) }
-        : { left: alignLeft(rect, floating.getBoundingClientRect().width, align, alignOffset) }),
+      top: clamp(top, topEdge, bottomEdge - height),
+      left,
+      maxWidth: widthLimit,
       maxHeight: height,
     })
-  }, [align, alignOffset, applyPosition, floatingRef, getAnchor, maxHeight, minSpace, offset, side])
+  }, [align, alignOffset, applyPosition, floatingRef, getAnchor, maxHeight, maxWidth, minSpace, offset, side])
 
   // 打开时与内容变化时同步测量，必须在绘制前完成
   useLayoutEffect(() => {
@@ -184,10 +196,15 @@ export const useAnchoredPosition = <T extends HTMLElement, F extends HTMLElement
     if (anchor) {
       observer.observe(anchor)
     }
+    const viewport = window.visualViewport
+    viewport?.addEventListener('resize', update, { passive: true })
+    viewport?.addEventListener('scroll', update, { passive: true })
     window.addEventListener('scroll', update, { capture: true, passive: true })
     window.addEventListener('resize', update, { passive: true })
     return () => {
       observer.disconnect()
+      viewport?.removeEventListener('resize', update)
+      viewport?.removeEventListener('scroll', update)
       window.removeEventListener('scroll', update, { capture: true })
       window.removeEventListener('resize', update)
     }

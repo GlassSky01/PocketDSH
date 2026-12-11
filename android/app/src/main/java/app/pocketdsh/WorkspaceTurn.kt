@@ -1,5 +1,6 @@
 package app.pocketdsh
 
+import android.os.SystemClock
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -23,6 +24,9 @@ internal class WorkspaceTurn(
     private val messageDelta = JSONObject()
     private var stopEvent: JSONObject? = null
     val usage = JSONObject()
+    private val startedAt = SystemClock.elapsedRealtime()
+    private var firstTokenAt: Long? = null
+    private var completionUsage: JSONObject? = null
     private var finishReason: String? = null
     private var done = false
     var emittedContent = false
@@ -81,6 +85,30 @@ internal class WorkspaceTurn(
         }
     }
 
+    fun publishMetrics(toolDefinitionTokens: Int) {
+        val endedAt = SystemClock.elapsedRealtime()
+        val metrics = JSONObject().put("llmMs", endedAt - startedAt)
+            .put("toolDefinitionTokens", toolDefinitionTokens)
+        firstTokenAt?.let {
+            metrics.put("ttftMs", it - startedAt).put("decodeMs", endedAt - it)
+        }
+        if (openAI) {
+            completionUsage?.let {
+                if (it.has("prompt_tokens")) metrics.put("promptTokens", it.optLong("prompt_tokens"))
+                if (it.has("completion_tokens")) metrics.put("outputTokens", it.optLong("completion_tokens"))
+            }
+        } else {
+            val inputs = listOf("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens")
+            if (inputs.any(usage::has)) metrics.put("promptTokens", inputs.sumOf(usage::optLong))
+            if (usage.has("output_tokens")) metrics.put("outputTokens", usage.optLong("output_tokens"))
+        }
+        emit(JSONObject().put("type", "pocketdsh_step").put("metrics", metrics).toString())
+    }
+
+    private fun markFirstToken() {
+        if (firstTokenAt == null) firstTokenAt = SystemClock.elapsedRealtime()
+    }
+
     private fun acceptMessage(event: JSONObject) {
         when (event.getString("type")) {
             "message_start" -> {
@@ -95,9 +123,15 @@ internal class WorkspaceTurn(
                     "content_block_start" -> {
                         val block = event.getJSONObject("content_block")
                         blocks[index] = MessageBlock(JSONObject(block.toString()))
+                        if (block.optString("text").isNotEmpty() || block.optString("thinking").isNotEmpty()) {
+                            markFirstToken()
+                        }
                     }
                     "content_block_delta" -> {
                         val delta = event.getJSONObject("delta")
+                        if (listOf("text", "thinking", "partial_json").any { delta.optString(it).isNotEmpty() }) {
+                            markFirstToken()
+                        }
                         blocks.getValue(index).append(delta)
                         if (delta.optString("type") == "input_json_delta") return
                     }
@@ -114,13 +148,17 @@ internal class WorkspaceTurn(
     }
 
     private fun acceptCompletion(event: JSONObject) {
-        event.optJSONObject("usage")?.let { emit(JSONObject().put("usage", it).toString()) }
+        event.optJSONObject("usage")?.let {
+            completionUsage = it
+            emit(JSONObject().put("usage", it).toString())
+        }
         val choice = event.optJSONArray("choices")?.optJSONObject(0) ?: return
         (choice.opt("finish_reason") as? String)?.let { finishReason = it }
         val delta = choice.optJSONObject("delta") ?: return
         val visible = JSONObject()
         for ((key, accumulator) in listOf("content" to text, "reasoning_content" to reasoning)) {
             (delta.opt(key) as? String)?.let {
+                if (it.isNotEmpty()) markFirstToken()
                 accumulator.append(it)
                 visible.put(key, it)
             }
@@ -130,6 +168,7 @@ internal class WorkspaceTurn(
             emitChoice(JSONObject().put("delta", visible))
         }
         delta.optJSONArray("tool_calls")?.let { calls ->
+            if (calls.length() > 0) markFirstToken()
             for (position in 0 until calls.length()) {
                 val part = calls.getJSONObject(position)
                 completionTools.getOrPut(part.getInt("index")) { CompletionTool() }.append(part)

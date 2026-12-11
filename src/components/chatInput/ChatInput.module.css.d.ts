@@ -12,8 +12,7 @@ declare const styles: {
   readonly "textarea": string;
   readonly "mirror": string;
   readonly "functionRow": string;
-  readonly "toggles": string;
-  readonly "toggleLabel": string;
+  readonly "addButton": string;
   readonly "toggle": string;
   readonly "selected": string;
   readonly "right": string;

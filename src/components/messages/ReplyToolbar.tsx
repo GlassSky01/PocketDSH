@@ -4,6 +4,7 @@ import { useTranslate } from '../../i18n/index.js'
 import type { MessageUsage } from '../../services/api/types.js'
 import { forkSession, selectSession, useChatStore } from '../../services/chat/store.js'
 import type { AssistantMessage } from '../../services/chat/types.js'
+import { compactTokens } from '../../services/chat/tokenUsage.js'
 import { useSettings } from '../../services/settings.js'
 import { stopReadAloud } from '../../services/speech/readAloud.js'
 import { useAnchoredPosition, useDismiss } from '../base/anchored.js'
@@ -13,15 +14,6 @@ import { showToast } from '../base/toastState.js'
 import styles from './ReplyToolbar.module.css'
 
 // Adapted from the DeepSeek Harness turn tail and token usage panel. MIT license, see LICENSE.
-const compactTokens = (value: number) => {
-  if (value < 1_000) {
-    return String(value)
-  }
-  const millions = value >= 1_000_000
-  const scaled = value / (millions ? 1_000_000 : 1_000)
-  return `${scaled >= 100 ? Math.round(scaled) : Math.round(scaled * 10) / 10}${millions ? 'M' : 'K'}`
-}
-
 const UsagePanel = ({ usage, model }: { usage: MessageUsage; model: AssistantMessage['model'] }) => {
   const t = useTranslate()
   const locale = useSettings((state) => state.locale)

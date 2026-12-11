@@ -1,4 +1,7 @@
 import type { AssistantMessage, Message, ReplyBlock, Session, UserMessage } from '../types.js'
+import type { MessageUsage, StepMetrics } from '../../api/types.js'
+import { textTokens } from '../contextCompaction.js'
+import { addUsage, promptTokens } from '../tokenUsage.js'
 import { readDshAttachment } from './dshAttachment.js'
 import { fail } from './errors.js'
 
@@ -10,6 +13,48 @@ const list = (value: unknown): unknown[] => (Array.isArray(value) ? value : [])
 const text = (value: unknown) => (typeof value === 'string' ? value : '')
 const time = (value: unknown): value is number =>
   typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 && value <= 8.64e15
+const count = (value: unknown) => time(value) ? value : undefined
+
+const readStepUsage = (data: ObjectValue): MessageUsage | undefined => {
+  const direct = data.usage
+  const streamUsage = () => {
+    for (const part of list(data.stream).map(object).reverse()) {
+      const chunk = object(part.chunk)
+      if (chunk.type === 'usage') {
+        return chunk.usage
+      }
+    }
+    return undefined
+  }
+  const usage = object(direct ?? streamUsage())
+  const input = count(usage.inputTokens)
+  const output = count(usage.outputTokens)
+  if (input === undefined || output === undefined) {
+    return undefined
+  }
+  return {
+    input_tokens: input,
+    output_tokens: output,
+    cache_read_input_tokens: count(usage.cacheReadTokens) ?? 0,
+    cache_creation_input_tokens: count(usage.cacheWriteTokens) ?? 0,
+  }
+}
+
+const firstTokenTime = (stream: unknown) => {
+  for (const part of list(stream).map(object)) {
+    if (part.type === 'text-chunks' || part.type === 'reasoning-chunks' || part.type === 'tool-call-chunks') {
+      if (time(part.time0)) {
+        return part.time0
+      }
+    }
+    const chunk = object(part.chunk)
+    if (time(part.time) && ((chunk.type === 'text-delta' || chunk.type === 'reasoning-delta') && text(chunk.text) ||
+      chunk.type === 'tool-call-delta' && (text(chunk.argumentsDelta) || text(chunk.name)))) {
+      return part.time
+    }
+  }
+  return undefined
+}
 const webUrl = (value: unknown) => {
   try {
     const url = new URL(text(value))
@@ -132,6 +177,12 @@ export const readDshLog = (jsonl: string) => {
   let user: UserMessage | undefined
   let reply: AssistantMessage | undefined
   let turnStartedAt: number | undefined
+  let stepStartedAt: number | undefined
+  let contextWindow: number | undefined
+  let systemTokens: number | undefined
+  let toolTokens: number | undefined
+  let turnToolMs = 0
+  let attemptUsage: MessageUsage | undefined
   let assistantStep: number | undefined
   let stepStarts: number[] = []
   let stepHasToolCall = false
@@ -140,6 +191,7 @@ export const readDshLog = (jsonl: string) => {
   const attachmentPaths = new Map<string, ReturnType<typeof readDshAttachment> & object>()
   const attachmentIds = new Map<string, string>()
   const calls = new Map<string, ToolCall>()
+  const toolStarts = new Map<string, number>()
   const beginAssistantStep = (step?: number) => {
     if (step !== undefined && step === assistantStep) {
       return
@@ -155,6 +207,8 @@ export const readDshLog = (jsonl: string) => {
         reply.status = reason === 'completed' ? 'done' : reason === 'error' ? 'error' : 'stopped'
         reply.completedAt = endedAt
         reply.assistantStepStarts = stepStarts
+        reply.usage = addUsage(reply.usage, attemptUsage)
+        reply.toolMs = turnToolMs
         if (stepHasToolCall) {
           reply.stopReason = 'tool_use'
         }
@@ -172,6 +226,7 @@ export const readDshLog = (jsonl: string) => {
           prefix: false,
           blocks: [],
           status: reason === 'error' ? 'error' : 'stopped',
+          usage: attemptUsage,
         })
       }
     }
@@ -179,10 +234,14 @@ export const readDshLog = (jsonl: string) => {
     user = undefined
     reply = undefined
     turnStartedAt = undefined
+    stepStartedAt = undefined
+    turnToolMs = 0
+    attemptUsage = undefined
     assistantStep = undefined
     stepStarts = []
     stepHasToolCall = false
     calls.clear()
+    toolStarts.clear()
   }
   for (const line of lines.slice(1)) {
     const event = parseEvent(line)
@@ -204,6 +263,16 @@ export const readDshLog = (jsonl: string) => {
       finish(text(object(data.reason).kind), event.time)
     } else if (event.type === 'step/start') {
       beginAssistantStep(step)
+      stepStartedAt = event.time
+    } else if (event.type === 'request/context') {
+      contextWindow = count(data.contextWindow) || undefined
+    } else if (event.type === 'system/message') {
+      systemTokens = textTokens(list(object(data.message).content).map((block) => text(object(block).text)).join('\n'))
+    } else if (event.type === 'request/header') {
+      const tools = list(object(data.header).tools)
+      toolTokens = tools.length ? textTokens(JSON.stringify(tools)) : 0
+    } else if (user && event.type === 'assistant/attempt') {
+      attemptUsage = addUsage(attemptUsage, readStepUsage(data))
     } else if (event.type === 'session/title') {
       title = text(data.title).trim()
     } else if (
@@ -260,6 +329,26 @@ export const readDshLog = (jsonl: string) => {
         blocks: [],
         status: 'stopped',
       }
+      const usage = readStepUsage(data)
+      const firstTokenAt = firstTokenTime(data.stream)
+      const metrics: StepMetrics = {
+        llmMs: stepStartedAt === undefined ? undefined : Math.max(0, event.time - stepStartedAt),
+        ttftMs: stepStartedAt === undefined || firstTokenAt === undefined
+          ? undefined : Math.max(0, firstTokenAt - stepStartedAt),
+        decodeMs: firstTokenAt === undefined ? undefined : Math.max(0, event.time - firstTokenAt),
+        promptTokens: usage ? promptTokens(usage) : undefined,
+        outputTokens: usage?.output_tokens,
+      }
+      reply.stepMetrics ??= []
+      reply.stepMetrics.push(metrics)
+      reply.usage = addUsage(reply.usage, usage)
+      if (usage && contextWindow) {
+        reply.contextSample = {
+          window: contextWindow,
+          systemTokens,
+          toolTokens,
+        }
+      }
       for (const block of blocks) {
         const value = text(block.text)
         if (block.type === 'text' && value) {
@@ -275,6 +364,9 @@ export const readDshLog = (jsonl: string) => {
         beginAssistantStep(step)
       }
       stepHasToolCall = true
+      if (text(data.callId)) {
+        toolStarts.set(text(data.callId), event.time)
+      }
       if (reply && (data.name === 'web_search' || data.name === 'web_fetch') && text(data.callId)) {
         calls.set(text(data.callId), {
           name: data.name,
@@ -286,6 +378,11 @@ export const readDshLog = (jsonl: string) => {
       }
     } else if (reply && event.type === 'tool/result' && event.surfaceOp === 'append') {
       const id = text(object(data.message).toolCallId)
+      const started = toolStarts.get(id)
+      if (started !== undefined) {
+        turnToolMs += Math.max(0, event.time - started)
+        toolStarts.delete(id)
+      }
       const call = calls.get(id)
       if (call) {
         const blocks = webBlocks(call, data)

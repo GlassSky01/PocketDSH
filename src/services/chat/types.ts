@@ -8,6 +8,7 @@ import type {
   ServerToolBlock,
   StopDetails,
   StopReason,
+  StepMetrics,
   TextCitation,
 } from '../api/types.js'
 
@@ -95,6 +96,14 @@ export type AssistantMessage = MessageBranch & {
   blocks: ReplyBlock[]
   /** DSH 归档中每个 Agent 步骤在 blocks 的起点，含没有可展示内容的步骤。 */
   assistantStepStarts?: number[]
+  /** Completed model steps, including steps that produced only tool calls. */
+  stepMetrics?: StepMetrics[]
+  /** Billed usage from earlier requests when the same reply was continued. */
+  earlierUsage?: MessageUsage
+  /** Last request's model capacity and local estimate of its prompt-side messages. */
+  contextSample?: { window: number; messageTokens?: number; systemTokens?: number; toolTokens?: number }
+  /** Tool wall time from imported transcripts. Native tools carry their own durations. */
+  toolMs?: number
   stopReason?: StopReason
   stopDetails?: StopDetails
   /** 最近一次请求的用量，续写后更新 */

@@ -164,7 +164,7 @@ internal class WorkspaceCompaction(
 
     companion object {
         // The native loop measures the wire request, including schemas, results and reasoning.
-        private fun tokens(value: Any): Int {
+        fun tokens(value: Any): Int {
             val text = value.toString()
             return (text.sumOf { if (it.code > 127) 3L else 1L } / 3).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
         }

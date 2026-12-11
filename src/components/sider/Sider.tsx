@@ -11,20 +11,19 @@ import {
   NewChatIcon,
 } from '../base/icons.js'
 import { WorkspaceIcon } from './WorkspaceIcon.js'
+import { WorkspaceNameDialog } from './WorkspaceNameDialog.js'
+import { pickWorkspaceFolder } from '../../services/android/workspace.js'
 import { setSiderCollapsed } from '../../services/settings.js'
 import { callAndroid, isAndroidApp } from '../../services/android/bridge.js'
 import {
-  createWorkspace,
   DEFAULT_WORKSPACE_ID,
   removeWorkspace,
-  renameWorkspace,
   selectWorkspace,
   useWorkspaceSettings,
   type Workspace,
 } from '../../services/workspaceSettings.js'
 import { newChat, removeSession, selectSession, useChatStore } from '../../services/chat/store.js'
 import type { SessionSummary } from '../../services/chat/types.js'
-import { createId } from '../../utils/id.js'
 import { Button } from '../base/Button.js'
 import { IconButton } from '../base/IconButton.js'
 import { Menu, type MenuOption } from '../base/Menu.js'
@@ -146,27 +145,14 @@ export const Sider = ({ mobile = false }: { mobile?: boolean }) => {
     if (pickingFolder || importingHistory) {
       return
     }
-    const id = createId()
     setPickingFolder(true)
     try {
-      const result = await callAndroid<{ name: string } | { cancelled: true }>(
-        'workspace.pickFolder',
-        { id },
-        null
-      )
-      if ('cancelled' in result) {
-        return
+      const result = await pickWorkspaceFolder()
+      if (result === 'added') {
+        finishWorkspaceCreation()
+      } else if (result !== 'cancelled') {
+        showToast({ key: result, type: 'error' })
       }
-      try {
-        createWorkspace(result.name, id)
-      } catch {
-        await callAndroid('workspace.detachFolder', { id }).catch(() => {})
-        showToast({ key: 'workspaceSaveFailed', type: 'error' })
-        return
-      }
-      finishWorkspaceCreation()
-    } catch {
-      showToast({ key: 'workspaceChooseFolderFailed', type: 'error' })
     } finally {
       setPickingFolder(false)
     }
@@ -536,67 +522,5 @@ export const Sider = ({ mobile = false }: { mobile?: boolean }) => {
         </Modal>
       ) : null}
     </aside>
-  )
-}
-
-const WorkspaceNameDialog = ({
-  workspace,
-  onClose,
-  onSaved,
-}: {
-  workspace?: Workspace
-  onClose: () => void
-  onSaved: () => void
-}) => {
-  const t = useTranslate()
-  const formId = useId()
-  const inputId = useId()
-  const [name, setName] = useState(workspace?.name ?? '')
-  const importingHistory = useChatStore((state) => state.importingHistory)
-  return (
-    <Modal
-      title={t(workspace ? 'workspaceRename' : 'workspaceCreate')}
-      closable
-      onClose={onClose}
-      footer={
-        <>
-          <Button variant="outlined" size="m" onClick={onClose}>
-            {t('cancel')}
-          </Button>
-          <Button type="submit" form={formId} size="m" disabled={importingHistory || !name.trim()}>
-            {t(workspace ? 'workspaceSaveName' : 'workspaceCreateAction')}
-          </Button>
-        </>
-      }
-    >
-      <form
-        id={formId}
-        className={styles.workspaceForm}
-        onSubmit={(event) => {
-          event.preventDefault()
-          if (importingHistory || !name.trim()) {
-            return
-          }
-          try {
-            if (workspace) {
-              renameWorkspace(workspace.id, name)
-            } else {
-              createWorkspace(name)
-            }
-            onSaved()
-          } catch {
-            showToast({ key: 'workspaceSaveFailed', type: 'error' })
-          }
-        }}
-      >
-        <label htmlFor={inputId}>{t('workspaceName')}</label>
-        <input
-          id={inputId}
-          autoFocus
-          value={name}
-          onChange={(event) => setName(event.currentTarget.value)}
-        />
-      </form>
-    </Modal>
   )
 }

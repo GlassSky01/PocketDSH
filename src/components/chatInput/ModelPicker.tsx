@@ -42,9 +42,10 @@ export const ModelPicker = ({ sessionId }: { sessionId: string | null }) => {
     HTMLDivElement
   >(open, {
     side: 'top',
-    align: 'start',
+    align: 'end',
     offset: 8,
     maxHeight: 360,
+    maxWidth: 320,
     minSpace: 145,
     measureKey: pane,
   })
@@ -52,13 +53,13 @@ export const ModelPicker = ({ sessionId }: { sessionId: string | null }) => {
 
   useLayoutEffect(() => {
     if (pane && placed) {
-      floatingRef.current?.querySelector<HTMLButtonElement>('button:not(:disabled)')?.focus()
+      floatingRef.current?.querySelector<HTMLButtonElement>('button:not(:disabled)')?.focus({ preventScroll: true })
     }
   }, [pane, placed, floatingRef])
 
   const close = () => {
     setPane(null)
-    anchorRef.current?.focus()
+    anchorRef.current?.focus({ preventScroll: true })
   }
 
   const goBack = () => {

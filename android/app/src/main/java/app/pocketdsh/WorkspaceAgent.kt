@@ -1,5 +1,6 @@
 package app.pocketdsh
 
+import android.os.SystemClock
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -52,6 +53,7 @@ internal class WorkspaceAgent(
                 else definition.put("input_schema", schema))
         }
         request.put("tools", existing)
+        val toolDefinitionTokens = if (existing.length() == 0) 0 else WorkspaceCompaction.tokens(existing)
         val context = WorkspaceCompaction(request, openAI, compactionPolicy, ensureActive, stream)
 
         var blockOffset = 0
@@ -74,6 +76,7 @@ internal class WorkspaceAgent(
                 stream(request.toString(), turn::accept)?.let { return it }
             }
             val message = turn.assistant()
+            turn.publishMetrics(toolDefinitionTokens)
             for (key in turn.usage.keys()) {
                 usage.put(key, usage.optLong(key) + turn.usage.getLong(key))
             }
@@ -99,6 +102,7 @@ internal class WorkspaceAgent(
                 val activity = JSONObject().put("type", "pocketdsh_tool")
                     .put("id", "$step:${call.id}").put("name", call.name)
                 emit(activity.put("status", "wip").toString())
+                val toolStartedAt = SystemClock.elapsedRealtime()
                 val result = runCatching {
                     when (call.name) {
                         WorkspaceWeb.SEARCH -> {
@@ -117,7 +121,8 @@ internal class WorkspaceAgent(
                     }
                 }
                 ensureActive()
-                emit(activity.put("status", if (result.isSuccess) "done" else "failed").toString())
+                emit(activity.put("status", if (result.isSuccess) "done" else "failed")
+                    .put("durationMs", SystemClock.elapsedRealtime() - toolStartedAt).toString())
                 val content = result.getOrElse { "Error: ${it.message ?: "The tool operation failed."}" }
                 val trace = JSONObject().put("step", step + 1).put("tool", call.name).put("ok", result.isSuccess)
                 if (call.name != "search_shared_files" && call.name != "read_shared_file") trace.put("result", content)
