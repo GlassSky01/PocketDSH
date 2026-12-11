@@ -16,6 +16,7 @@ import { CopyButton } from './CopyButton.js'
 import { ReadAloudButton } from './ReadAloudButton.js'
 import { ReplyArea } from './ReplyArea.js'
 import { ReplyToolbar } from './ReplyToolbar.js'
+import { ChangedFiles } from './ChangedFiles.js'
 import { useReplyView } from './useReplyView.js'
 import {
   BranchSwitcher,
@@ -123,6 +124,9 @@ export const AssistantMessage = memo(function AssistantMessage({
             )}
           </span>
         </div>
+      ) : null}
+      {!streaming && !refused && message.toolResults?.length ? (
+        <ChangedFiles key={message.id} tools={message.toolResults} />
       ) : null}
       {!streaming && (versions.ids.length > 1 || showTurn || copyText || canContinue) ? (
         <div className={styles.footer}>

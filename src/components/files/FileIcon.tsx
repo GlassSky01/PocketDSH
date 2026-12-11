@@ -48,6 +48,15 @@ function OtherFileIcon() {
   )
 }
 
+export function CodeFileIcon() {
+  return (
+    <FileIconFrame color="#3e71e7">
+      <path d="m9.5 12-3 3 3 3m9-6 3 3-3 3m-3-7-3 8"
+        stroke="white" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
+    </FileIconFrame>
+  )
+}
+
 function PdfIcon() {
   return (
     <FileIconFrame color="#EE5138">

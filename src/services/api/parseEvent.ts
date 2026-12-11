@@ -8,6 +8,7 @@ import type {
   MessageUsage,
   OutputBlockStart,
   TextCitation,
+  WorkspaceFileChange,
 } from './types.js'
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
@@ -227,6 +228,21 @@ export const readLocalStepEvent = (value: unknown): LocalStepEvent | null => {
   }
 }
 
+const readWorkspaceFileChange = (value: unknown): WorkspaceFileChange | undefined => {
+  if (!isRecord(value) || !isString(value.path) || !value.path) {
+    return undefined
+  }
+  const { path, state } = value
+  if (state === 'binary' || state === 'oversized' || state === 'unavailable' || state === 'unchanged') {
+    return { path, state }
+  }
+  if (state === 'text' && typeof value.added === 'number' && typeof value.deleted === 'number' &&
+    isIndex(value.added) && isIndex(value.deleted)) {
+    return { path, state, added: value.added, deleted: value.deleted, coarse: value.coarse === true || undefined }
+  }
+  return undefined
+}
+
 export const readRecordedTool = (value: unknown) => {
   if (!isRecord(value) || !isString(value.id) || !isString(value.name) ||
     !isString(value.input) || !isString(value.output) || typeof value.isError !== 'boolean') {
@@ -234,7 +250,8 @@ export const readRecordedTool = (value: unknown) => {
   }
   return { id: value.id, name: value.name, input: value.input, output: value.output, isError: value.isError,
     activityId: isString(value.activityId) ? value.activityId : undefined,
-    outputRef: isString(value.outputRef) ? value.outputRef : undefined }
+    outputRef: isString(value.outputRef) ? value.outputRef : undefined,
+    workspaceChange: value.isError ? undefined : readWorkspaceFileChange(value.workspaceChange) }
 }
 
 export const readContextInjection = (value: unknown): ContextInjection | null => {

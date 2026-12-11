@@ -11,6 +11,7 @@ internal interface WorkspaceStorage {
     fun exists(path: String): Boolean
     fun open(path: String): InputStream
     fun write(path: String, writer: (OutputStream) -> Unit)
+    fun deleteFile(path: String)
     fun location(): String
     fun runtimeDirectory(): String? = location()
     fun canWriteWorkspace(): Boolean = true
@@ -36,6 +37,8 @@ internal fun workspacePath(path: String): List<String> =
 
 internal object WorkspaceFiles {
     private const val MAX_TEXT_BYTES = 262_144
+    class TextTooLarge(maxBytes: Int) : IllegalArgumentException("The text file is larger than ${maxBytes / 1024} KiB.")
+    class BinaryContent : IllegalArgumentException("The selected file is not plain text.")
 
     fun storage(context: Context, id: String): DocumentWorkspaceStorage =
         DocumentWorkspaceStorage(context.contentResolver, WorkspaceFolderBindings(context).requireFolder(id))
@@ -48,16 +51,16 @@ internal object WorkspaceFiles {
         while (true) {
             val size = input.read(buffer)
             if (size < 0) break
-            require(output.size() + size <= maxBytes) { "The text file is larger than ${maxBytes / 1024} KiB." }
+            if (output.size() + size > maxBytes) throw TextTooLarge(maxBytes)
             output.write(buffer, 0, size)
         }
         return Charsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(output.toByteArray())).toString().also {
-            require('\u0000' !in it) { "The selected file is not plain text." }
+            if ('\u0000' in it) throw BinaryContent()
         }
     }
 
     @Synchronized
-    fun writeText(storage: WorkspaceStorage, path: String, text: String): String {
+    fun writeText(storage: WorkspaceStorage, path: String, text: String, onPrevious: ((WorkspaceChanges.Version) -> Unit)? = null): String {
         val bytes = text.toByteArray(Charsets.UTF_8)
         require(bytes.size <= MAX_TEXT_BYTES) { "Text output cannot exceed 256 KiB." }
         val previous = if (storage.exists(path)) readText(storage, path) else null
@@ -69,7 +72,16 @@ internal object WorkspaceFiles {
             }
             throw error
         }
+        onPrevious?.invoke(previous?.let { WorkspaceChanges.Version.Text(it) } ?: WorkspaceChanges.Version.Missing)
         return "Saved $path (${bytes.size} bytes)."
+    }
+
+    @Synchronized
+    fun deleteFile(storage: WorkspaceStorage, path: String, onPrevious: ((WorkspaceChanges.Version) -> Unit)? = null): String {
+        val previous = onPrevious?.let { WorkspaceChanges.capture(storage, path) }
+        storage.deleteFile(path)
+        if (previous != null) onPrevious?.invoke(previous)
+        return "Deleted $path."
     }
 
     fun searchText(storage: WorkspaceStorage, query: String): String {

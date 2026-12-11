@@ -37,11 +37,13 @@ class WorkspaceLockVerification : Instrumentation() {
     private val fixtureFailure = AtomicReference<Throwable?>()
     private var sharedStorageMode: String? = null
     private var agentContextMode = false
+    private var workspaceOnly = false
 
     override fun onCreate(arguments: Bundle?) {
         super.onCreate(arguments)
         sharedStorageMode = arguments?.getString("sharedStorage")
         agentContextMode = arguments?.getString("agentContext") == "true"
+        workspaceOnly = arguments?.getString("workspaceOnly") == "true"
         start()
     }
 
@@ -53,9 +55,11 @@ class WorkspaceLockVerification : Instrumentation() {
                 verifyAgentContext(targetContext.cacheDir)
                 report.putString("stream", "PASS: Runtime and time context, workspace instructions, MCP, and saved tool output.\n")
             } else if (mode == null) {
-                verifyAppStorage()
+                if (!workspaceOnly) verifyAppStorage()
                 verifyWorkspaceFolder()
-                report.putString("stream", "PASS: Workspace streaming, folder operations, web search, tool-result pruning and context-overflow recovery while locked.\n")
+                val result = if (workspaceOnly) "Model file deletion in the authorized Android workspace."
+                    else "Workspace streaming, folder operations, model file deletion, web search, tool-result pruning and context-overflow recovery while locked."
+                report.putString("stream", "PASS: $result\n")
             } else {
                 check(mode in setOf("granted", "denied"))
                 verifySharedStorage(mode == "granted")
@@ -297,6 +301,9 @@ class WorkspaceLockVerification : Instrumentation() {
             check("renamed/" in storage.listFolder("nested"))
             check(runCatching { storage.listFolder("..") }.isFailure)
             check(runCatching { storage.createFolder("../outside") }.isFailure)
+            check(runCatching { storage.deleteFile("nested") }.isFailure)
+            check(runCatching { storage.deleteFile("../outside") }.isFailure)
+            check(runCatching { storage.deleteFile("nested/missing.txt") }.isFailure)
             check(WorkspaceFiles.readText(storage, "nested/source.txt").isEmpty())
             WorkspaceFiles.writeText(storage, "nested/source.txt", "updated fixture")
             WorkspaceFiles.writeText(storage, "nested/result.txt", "new fixture")
@@ -306,6 +313,7 @@ class WorkspaceLockVerification : Instrumentation() {
             val grant = WorkspaceFolderBindings(targetContext).get(id)
             check(targetContext.contentResolver.persistedUriPermissions.any { it.uri == grant && it.isReadPermission })
             verify(activity, id, storage)
+            check(!storage.exists("nested/delete-fixture.txt"))
             shell("wm dismiss-keyguard")
             runOnMainSync { activity.showWorkspaceFolder(checkNotNull(grant)) }
             check(awaitState(20_000) {
@@ -315,12 +323,13 @@ class WorkspaceLockVerification : Instrumentation() {
             shell("input keyevent 4")
             bindings.detach(id)
             check(runCatching { WorkspaceFiles.storage(targetContext, id) }.isFailure)
-            check(shell("cat $publicPath/nested/result.txt") == "Workspace agent result")
+            check(runCatching { storage.deleteFile("nested/result.txt") }.isFailure)
+            check(shell("cat $publicPath/nested/result.txt") == if (workspaceOnly) "new fixture" else "Workspace agent result")
             check(targetContext.contentResolver.persistedUriPermissions.none { it.uri == grant })
         } finally {
             bindings.detach(id)
             runOnMainSync { activity.finish() }
-            shell("rm -f $publicPath/nested/source.txt $publicPath/nested/result.txt")
+            shell("rm -f $publicPath/nested/source.txt $publicPath/nested/result.txt $publicPath/nested/delete-fixture.txt")
             shell("rmdir $publicPath/nested/renamed")
             shell("rmdir $publicPath/empty $publicPath/renamed")
             shell("rmdir $publicPath/nested $publicPath")
@@ -351,6 +360,11 @@ class WorkspaceLockVerification : Instrumentation() {
                     return FixtureConnection(url)
                 }
             }
+        }
+        WorkspaceFiles.writeText(storage, "nested/delete-fixture.txt", "Disposable fixture")
+        if (workspaceOnly) {
+            verifyCompletion(activity, workspace)
+            return
         }
         val context = targetContext
         val requestId = UUID.randomUUID().toString()
@@ -403,11 +417,15 @@ class WorkspaceLockVerification : Instrumentation() {
                 .put(JSONObject().put("role", "system").put("content", "Fixture system"))
                 .put(JSONObject().put("role", "user").put("content", "Old request " + "history ".repeat(250)))
                 .put(JSONObject().put("role", "assistant").put("content", "Old response"))
-                .put(JSONObject().put("role", "user").put("content", "List files"))).toString())
+                .put(JSONObject().put("role", "user").put("content", "Delete nested/delete-fixture.txt"))).toString())
+        if (workspaceOnly) {
+            request.getJSONObject("workspace").remove("compaction")
+            request.put("body", """{"messages":[{"role":"system","content":"Fixture system"},{"role":"user","content":"Delete nested/delete-fixture.txt"}]}""")
+        }
         try {
             StreamRequests.start(activity, request)
             val events = verifyStream(id, finishCompletion, "Completion first", "Completion last", "[DONE]")
-            verifyToolEvents(events, listOf("list_workspace_folder"))
+            verifyToolEvents(events, listOf("delete_workspace_file"))
         } finally {
             finishCompletion.countDown()
             StreamRequests.release(id)
@@ -421,7 +439,8 @@ class WorkspaceLockVerification : Instrumentation() {
         check(events.size == names.size * 2)
         events.chunked(2).zip(names).forEach { (pair, name) ->
             check(pair.map { it.getString("status") } == listOf("wip", "done"))
-            check(pair.all { it.getString("name") == name && it.length() == 4 })
+            check(pair.all { it.getString("name") == name && it.has("input") })
+            check(pair.last().getLong("durationMs") >= 0)
             check(pair.first().getString("id") == pair.last().getString("id"))
         }
     }
@@ -441,7 +460,7 @@ class WorkspaceLockVerification : Instrumentation() {
             return data.getBoolean("done")
         }
         check(awaitState {
-            check(!poll()) { "The stream ended before the provider sent the final part." }
+            check(!poll()) { fixtureFailure.get()?.stackTraceToString() ?: "The stream ended before the provider sent the final part." }
             output.toString(Charsets.UTF_8.name()).contains(first)
         }) { "The first delta was buffered instead of being published." }
         val partial = output.toString(Charsets.UTF_8.name())
@@ -620,30 +639,38 @@ class WorkspaceLockVerification : Instrumentation() {
                 check(messages.length() == 4 && messages.getJSONObject(1).getString("content").startsWith("Old request"))
                 return ByteArrayInputStream((delta(JSONObject().put("content", "private test checkpoint")) + finish("stop")).toByteArray())
             }
-            if (last.optString("content") == "List files") {
+            if (last.optString("role") != "tool" && messages.objects().any {
+                it.optString("content").startsWith("Delete nested/delete-fixture.txt")
+            }) {
+                val tools = input.getJSONArray("tools")
+                check((0 until tools.length()).any {
+                    tools.getJSONObject(it).getJSONObject("function").getString("name") == "delete_workspace_file"
+                })
                 fun part(arguments: String, first: Boolean): String {
                     val function = JSONObject().put("arguments", arguments)
                     val call = JSONObject().put("index", 0).put("function", function)
                     if (first) {
-                        call.put("id", "folder").put("type", "function")
-                        function.put("name", "list_workspace_folder")
+                        call.put("id", "delete-fixture").put("type", "function")
+                        function.put("name", "delete_workspace_file")
                     }
                     return delta(JSONObject().put("tool_calls", JSONArray().put(call)))
                 }
-                val stream = delta(JSONObject().put("reasoning_content", "Checking files")) +
-                    part("{\"path\":", true) + part("\".\"}", false) + finish("tool_calls")
+                val stream = delta(JSONObject().put("reasoning_content", "Deleting requested file")) +
+                    part("{\"name\":", true) + part("\"nested/delete-fixture.txt\"}", false) + finish("tool_calls")
                 return ByteArrayInputStream(stream.toByteArray())
             }
-            check(last.getString("content").contains("nested/"))
+            check(last.getString("content") == "Deleted nested/delete-fixture.txt.")
             val assistant = messages.getJSONObject(messages.length() - 2)
-            check(assistant.getString("reasoning_content") == "Checking files")
+            check(assistant.getString("reasoning_content") == "Deleting requested file")
             check(assistant.getJSONArray("tool_calls").getJSONObject(0).getString("id") == last.getString("tool_call_id"))
-            if (messages.getJSONObject(1).getString("content").startsWith("Old request")) {
+            if (!workspaceOnly && messages.getJSONObject(1).getString("content").startsWith("Old request")) {
                 return ByteArrayInputStream(frame(JSONObject(
                     """{"error":{"code":"context_window_exceeded","message":"Context window exceeded"}}"""
                 )).toByteArray())
             }
-            check(messages.length() == 4 && messages.getJSONObject(1).getString("content").contains("private test checkpoint"))
+            if (!workspaceOnly) {
+                check(messages.length() == 4 && messages.getJSONObject(1).getString("content").contains("private test checkpoint"))
+            }
             return delayedStream(
                 delta(JSONObject().put("content", "Completion first")),
                 delta(JSONObject().put("content", "Completion last")) + finish("stop"),

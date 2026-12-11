@@ -72,7 +72,7 @@ internal class WorkspaceInstructions(
         }
     }
 
-    /** Only successful, structured file reads and writes discover new scopes. */
+    /** Successful, structured file operations discover new scopes. */
     fun touch(path: String) {
         val parts = workspacePath(path).dropLast(1)
         if (parts.take(cwd.size) != cwd) return

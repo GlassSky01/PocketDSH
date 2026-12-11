@@ -16,12 +16,16 @@ internal fun verifyAgentContext(cache: File) {
         "CLAUDE.md" to "root-guidance",
         "sub/AGENTS.local.md" to "nested-guidance",
         "sub/test.txt" to ("fixture-result\n" + "x".repeat(12_000)),
+        "obsolete.txt" to "disposable fixture",
     )
     val storage = object : WorkspaceStorage {
         override fun list() = files.keys.toList()
         override fun exists(path: String) = path in files
         override fun open(path: String) = files.getValue(path).byteInputStream()
         override fun write(path: String, writer: (OutputStream) -> Unit) = error("Fixture is read-only")
+        override fun deleteFile(path: String) {
+            check(files.remove(path) != null)
+        }
         override fun location() = "Fixture"
         override fun listFolder(path: String) = error("Unexpected folder listing")
         override fun createFolder(path: String) = error("Unexpected folder creation")
@@ -128,6 +132,8 @@ internal fun verifyAgentContext(cache: File) {
         check(reading.endsWith("9m 59s."))
         check(checkNotNull(clock.sample(2, earlier)).text.endsWith("0s."))
         verifyCompletionClock(root, storage)
+        check(!storage.exists("obsolete.txt"))
+        verifyWorkspaceChanges()
         verifyRuntimeSnapshots(storage)
         val results = events.filter { it.optString("type") == "pocketdsh_result" }.map { it.getJSONObject("result") }
         check(results.size == 2 && results.last().getBoolean("isError"))
@@ -201,13 +207,18 @@ private fun verifyCompletionClock(root: File, storage: WorkspaceStorage) {
     var step = 0
     val agent = WorkspaceAgent(storage, null, File(root, "completion-clock.jsonl"), options, {},
         { error("Unexpected auxiliary request") }, { body, consume ->
-            val messages = JSONObject(body).getJSONArray("messages").objects()
+            val request = JSONObject(body)
+            val messages = request.getJSONArray("messages").objects()
             check(messages.first().getString("content") == "Fixture")
             if (step++ == 0) {
                 check(messages.last().getString("content").contains("turn 1, step 1:"))
-                consume("""{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call-1","function":{"name":"read_workspace_file","arguments":"{\"name\":\"AGENTS.md\"}"}}]},"finish_reason":"tool_calls"}]}""")
+                check(request.getJSONArray("tools").objects().any {
+                    it.getJSONObject("function").getString("name") == "delete_workspace_file"
+                })
+                consume("""{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call-1","function":{"name":"delete_workspace_file","arguments":"{\"name\":\"obsolete.txt\"}"}}]},"finish_reason":"tool_calls"}]}""")
             } else {
                 check(messages[messages.lastIndex - 1].getString("role") == "tool")
+                check(messages[messages.lastIndex - 1].getString("content") == "Deleted obsolete.txt.")
                 check(messages.last().getString("role") == "user")
                 check(messages.last().getString("content").contains("turn 1, step 2:"))
                 consume("""{"choices":[{"delta":{"content":"Finished"},"finish_reason":"stop"}]}""")
@@ -215,10 +226,31 @@ private fun verifyCompletionClock(root: File, storage: WorkspaceStorage) {
             consume("[DONE]")
             null
         })
-    check(agent.run("""{"messages":[{"role":"system","content":"Fixture"},{"role":"user","content":"Run fixture."}]}""") {
+    check(agent.run("""{"messages":[{"role":"system","content":"Fixture"},{"role":"user","content":"Delete obsolete.txt."}]}""") {
         events.add(it)
     } == null)
     check(step == 2 && events.count { it.contains("\"clockStep\"") } == 2)
+    val change = events.filter { it.startsWith("{") }.map(::JSONObject).single { it.optString("type") == "pocketdsh_result" }
+        .getJSONObject("result").getJSONObject("workspaceChange")
+    check(change.getString("path") == "obsolete.txt" && change.getInt("deleted") == 1 && change.getInt("added") == 0)
+}
+
+private fun verifyWorkspaceChanges() {
+    val changes = WorkspaceChanges()
+    fun text(content: String) = WorkspaceChanges.Version.Text(content)
+    val start = text("same\nold\nanchor\nkeep\n")
+    val intermediate = text("same\nfirst\nanchor\nkeep\n")
+    val final = text("same\nsecond\nanchor\nextra\nkeep\n")
+    val first = changes.record("notes.txt", start, intermediate)
+    val latest = changes.record("notes.txt", intermediate, final)
+    check(first.getInt("added") == 1 && first.getInt("deleted") == 1)
+    check(latest.getInt("added") == 2 && latest.getInt("deleted") == 1)
+    check(changes.record("notes.txt", final, start).getString("state") == "unchanged")
+    val missing = WorkspaceChanges.Version.Missing
+    check(changes.record("new.txt", missing, text("one\ntwo\n")).getInt("added") == 2)
+    check(changes.record("new.txt", text("one\ntwo\n"), missing).getString("state") == "unchanged")
+    check(changes.record("image.png", WorkspaceChanges.Version.Binary, missing).getString("state") == "binary")
+    check(changes.record("line.txt", text("a"), text("a\n")).getString("state") == "unchanged")
 }
 
 private fun verifyRuntimeSnapshots(storage: WorkspaceStorage) {

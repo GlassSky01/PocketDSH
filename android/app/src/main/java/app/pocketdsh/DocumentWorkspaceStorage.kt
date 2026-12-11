@@ -175,6 +175,14 @@ internal class DocumentWorkspaceStorage(
         return resolver.openInputStream(uri(entry.id)) ?: error("Could not read the selected file.")
     }
 
+    override fun deleteFile(path: String) {
+        requireWritable()
+        val entry = resolve(workspacePath(path)) ?: error("The file does not exist.")
+        require(!entry.isDirectory) { "Only files can be deleted with this tool." }
+        require(entry.flags and Document.FLAG_SUPPORTS_DELETE != 0) { "This storage provider does not allow deleting this file." }
+        check(DocumentsContract.deleteDocument(resolver, uri(entry.id))) { "The file could not be deleted." }
+    }
+
     override fun write(path: String, writer: (OutputStream) -> Unit) {
         requireWritable()
         val parts = workspacePath(path)

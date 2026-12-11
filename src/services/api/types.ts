@@ -221,6 +221,11 @@ export type StepMetrics = {
 
 export type LocalStepEvent = { type: 'pocketdsh_step'; metrics: StepMetrics }
 
+export type WorkspaceFileChange = { path: string } & (
+  { state: 'text'; added: number; deleted: number; coarse?: boolean } |
+  { state: 'unchanged' | 'binary' | 'oversized' | 'unavailable' }
+)
+
 export type RecordedTool = {
   id: string
   activityId?: string
@@ -229,6 +234,7 @@ export type RecordedTool = {
   output: string
   isError: boolean
   outputRef?: string
+  workspaceChange?: WorkspaceFileChange
 }
 
 export type WorkspaceInstructionNote = { id: string; text: string }

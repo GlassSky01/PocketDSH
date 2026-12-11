@@ -35,6 +35,7 @@ internal class WorkspaceAgent(
     private fun run(input: String, emit: (String) -> Unit, mcp: WorkspaceMcpTools): AgentResponse? {
         val request = JSONObject(input).put("stream", true)
         ensureActive()
+        val changes = WorkspaceChanges()
         val outputs = WorkspaceToolOutputs(File(journal.parentFile, "outputs"), options.optJSONArray("outputRefs"))
         outputs.expire()
         val pluginPrompt = mcp.prompt()
@@ -68,6 +69,7 @@ internal class WorkspaceAgent(
         val web = WorkspaceWeb(exchange, request.optJSONObject("safety_check"))
         val available = buildList {
             if (storage != null) addAll(tools)
+            if (storage?.canWriteWorkspace() == true) add(deleteDefinition)
             if (sharedStorage != null) addAll(sharedDefinitions)
             addAll(webDefinitions.filter { it.name in webTools })
         }
@@ -181,6 +183,7 @@ internal class WorkspaceAgent(
                     .put("id", activityId).put("name", call.name).put("input", input)
                 emit(activity.put("status", "wip").toString())
                 val toolStartedAt = SystemClock.elapsedRealtime()
+                var workspaceChange: JSONObject? = null
                 val result = runCatching {
                     if (mcp.contains(call.name)) mcp.call(call.name, checkNotNull(call.args))
                     else WorkspaceMcp.Result(when (call.name) {
@@ -197,7 +200,9 @@ internal class WorkspaceAgent(
                         )
                         "read_shared_file" -> requireSharedStorage().readText(checkNotNull(call.args).getString("path"))
                         "read_tool_output" -> outputs.read(checkNotNull(call.args))
-                        else -> toolResult(call)
+                        else -> toolResult(call) { path, before, after ->
+                            workspaceChange = changes.record(path, before, after)
+                        }
                     })
                 }
                 ensureActive()
@@ -214,7 +219,8 @@ internal class WorkspaceAgent(
                 val content = preview.inline(toolOutput.content)
                 if (!toolOutput.isError) {
                     val path = call.args?.optString("name").takeIf {
-                        call.name == "read_workspace_file" || call.name == "write_workspace_file"
+                        call.name == "read_workspace_file" || call.name == "write_workspace_file" ||
+                            call.name == deleteDefinition.name
                     }
                     if (!path.isNullOrEmpty()) {
                         instructions.touch(path)
@@ -225,7 +231,7 @@ internal class WorkspaceAgent(
                     .put("id", call.id).put("activityId", activityId).put("name", call.name)
                     .put("input", input)
                     .put("output", preview.text).put("isError", toolOutput.isError)
-                    .put("outputRef", preview.ref)).toString())
+                    .put("outputRef", preview.ref).put("workspaceChange", workspaceChange)).toString())
                 val trace = JSONObject().put("step", step + 1).put("tool", call.name).put("ok", !toolOutput.isError)
                 if (call.name != "search_shared_files" && call.name != "read_shared_file" && !call.name.startsWith("mcp__")) {
                     trace.put("result", preview.text)
@@ -283,7 +289,7 @@ internal class WorkspaceAgent(
         }
     }
 
-    private fun toolResult(call: ToolCall): String {
+    private fun toolResult(call: ToolCall, record: (String, WorkspaceChanges.Version, WorkspaceChanges.Version) -> Unit): String {
         val storage = checkNotNull(storage) { "No workspace is linked to this conversation." }
         val args = call.args ?: error("Tool arguments must be a JSON object.")
         return when (call.name) {
@@ -299,7 +305,15 @@ internal class WorkspaceAgent(
             "list_workspace_files" -> storage.list().take(200).joinToString("\n").ifEmpty { "No files." }
             "read_workspace_file" -> WorkspaceFiles.readText(storage, args.getString("name"))
             "search_workspace_files" -> WorkspaceFiles.searchText(storage, args.getString("query"))
-            "write_workspace_file" -> WorkspaceFiles.writeText(storage, args.getString("name"), args.getString("content"))
+            "write_workspace_file" -> {
+                val path = args.getString("name")
+                val content = args.getString("content")
+                WorkspaceFiles.writeText(storage, path, content) { record(path, it, WorkspaceChanges.Version.Text(content)) }
+            }
+            deleteDefinition.name -> {
+                val path = args.getString("name")
+                WorkspaceFiles.deleteFile(storage, path) { record(path, it, WorkspaceChanges.Version.Missing) }
+            }
             else -> error("Unknown workspace tool.")
         }
     }
@@ -318,6 +332,9 @@ internal class WorkspaceAgent(
     }
 
     companion object {
+        private val deleteDefinition = Tool("delete_workspace_file",
+            "Permanently delete one existing file from the linked workspace. Use only when the user explicitly requests deleting that file.",
+            mapOf("name" to "Existing file path relative to the workspace"))
         private val outputDefinition = Tool("read_tool_output",
             "Read a saved full tool result. Start at offset 0 and follow nextOffset until null.",
             mapOf("reference" to "Reference from a previous tool result", "offset" to "0 or the previous nextOffset"))
