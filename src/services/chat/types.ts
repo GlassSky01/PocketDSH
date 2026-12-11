@@ -9,6 +9,9 @@ import type {
   StopDetails,
   StopReason,
   StepMetrics,
+  RecordedTool,
+  WorkspaceInstructionState,
+  WorkspaceInstructionNote,
   TextCitation,
 } from '../api/types.js'
 
@@ -89,6 +92,11 @@ export type AssistantMessage = MessageBranch & {
   search?: boolean
   /** 本轮请求的系统信息快照；各回答版本独立保存，续写沿用。历史消息中缺省的快照保持为空。 */
   latestReminder?: string
+  /** Model history kept separately from the blocks rendered in chat. */
+  agentContext?: { source: string; text: string }[]
+  toolResults?: RecordedTool[]
+  workspaceInstructions?: WorkspaceInstructionState
+  instructionNotes?: WorkspaceInstructionNote[]
   /** 是否允许作为续写前缀；仍需满足回复状态与内容限制。 */
   prefix: boolean
   status: ReplyStatus

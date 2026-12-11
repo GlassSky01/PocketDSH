@@ -1,4 +1,5 @@
 import { callAndroid, isAndroidApp } from './bridge.js'
+import type { WorkspaceInstructionState } from '../api/types.js'
 
 type Packet = {
   response?: { status: number; contentType: string }
@@ -17,6 +18,13 @@ export type AndroidFileTools = {
   id?: string
   sharedStorage: boolean
   compaction?: AndroidCompactionPolicy
+  instructions?: WorkspaceInstructionState
+  baselineVisible?: boolean
+  instructionNotes?: string[]
+  instructionDirectory?: string
+  globalInstructions?: string
+  outputRefs?: string[]
+  mcpServers?: { name: string; url: string; token?: string }[]
 }
 export type AndroidRequestInit = RequestInit & {
   workspace?: AndroidFileTools & { openAI: boolean }

@@ -131,6 +131,18 @@ internal class DocumentWorkspaceStorage(
 
     override fun exists(path: String): Boolean = resolve(workspacePath(path)) != null
 
+    override fun instructionIdentity() = tree.toString()
+
+    fun hasInstructionDirectory(path: String): Boolean = path == "." ||
+        resolve(workspacePath(path).also { require(it.size <= 12) })?.isDirectory == true
+
+    override fun readInstruction(path: String): String? {
+        val entry = resolve(workspacePath(path))?.takeUnless { it.isDirectory } ?: return null
+        return checkNotNull(resolver.openInputStream(uri(entry.id))) {
+            "The instruction file could not be opened."
+        }.use { WorkspaceFiles.readText(it, 1_048_576) }
+    }
+
     override fun list(): List<String> {
         val found = mutableListOf<String>()
         val visited = mutableSetOf<String>()

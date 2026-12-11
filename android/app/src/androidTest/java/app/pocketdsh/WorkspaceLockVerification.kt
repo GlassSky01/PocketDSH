@@ -36,10 +36,12 @@ class WorkspaceLockVerification : Instrumentation() {
     private val finishCompletion = CountDownLatch(1)
     private val fixtureFailure = AtomicReference<Throwable?>()
     private var sharedStorageMode: String? = null
+    private var agentContextMode = false
 
     override fun onCreate(arguments: Bundle?) {
         super.onCreate(arguments)
         sharedStorageMode = arguments?.getString("sharedStorage")
+        agentContextMode = arguments?.getString("agentContext") == "true"
         start()
     }
 
@@ -47,7 +49,10 @@ class WorkspaceLockVerification : Instrumentation() {
         val report = Bundle()
         try {
             val mode = sharedStorageMode
-            if (mode == null) {
+            if (agentContextMode) {
+                verifyAgentContext(targetContext.cacheDir)
+                report.putString("stream", "PASS: Workspace instructions, MCP discovery and call, and saved tool output.\n")
+            } else if (mode == null) {
                 verifyAppStorage()
                 verifyWorkspaceFolder()
                 report.putString("stream", "PASS: Workspace streaming, folder operations, web search, tool-result pruning and context-overflow recovery while locked.\n")

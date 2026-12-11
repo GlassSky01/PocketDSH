@@ -7,6 +7,7 @@ import {
   IconDownloadOutline16,
   IconFollowsystemOutline16,
   IconLightOutline16,
+  IconLinkOutline14,
   IconLoadingOutline16,
   IconSettingsOutline16,
   IconUploadOutline14,
@@ -46,6 +47,7 @@ import { Modal } from '../base/Modal.js'
 import { Select } from '../base/Select.js'
 import { showToast } from '../base/toastState.js'
 import { ModelsSettings } from './ModelsSettings.js'
+import { AgentSettings } from './AgentSettings.js'
 import { PresetsSettings } from './PresetsSettings.js'
 import { closeSettings, useSettingsDialog, type SettingsSection } from './settingsDialogState.js'
 import styles from './Settings.module.css'
@@ -68,6 +70,7 @@ const sections: { value: SettingsSection; label: TranslationKey; icon: ReactNode
   },
   { value: 'models', label: 'settingDialogAsideModelsOptionLabel', icon: <IconThinkOutline14 /> },
   { value: 'presets', label: 'settingDialogAsidePresetsOptionLabel', icon: <IconEditOutline16 /> },
+  { value: 'agent', label: 'agentSettings', icon: <IconLinkOutline14 /> },
 ]
 
 const SettingsContent = ({
@@ -141,6 +144,8 @@ const SettingsContent = ({
             </>
           ) : section === 'models' ? (
             <ModelsSettings />
+          ) : section === 'agent' ? (
+            <AgentSettings />
           ) : (
             <PresetsSettings />
           )}

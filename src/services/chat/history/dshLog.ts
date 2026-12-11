@@ -82,6 +82,14 @@ const parseToolArgs = (value: unknown) => {
   }
 }
 
+const toolOutput = (message: ObjectValue) => {
+  const content = list(message.content).map(object)
+  return content.every((block) => block.type === 'text')
+    ? content.map((block) => text(block.text)).join('\n')
+    : JSON.stringify(content.map((block) => block.type === 'image' || block.type === 'document'
+      ? { type: block.type, omitted: 'Binary data' } : block))
+}
+
 const webBlocks = (call: ToolCall, result: ObjectValue): ReplyBlock[] => {
   const id = 'dsh-web-' + call.index
   const meta = object(result.meta)
@@ -181,6 +189,8 @@ export const readDshLog = (jsonl: string) => {
   let contextWindow: number | undefined
   let systemTokens: number | undefined
   let toolTokens: number | undefined
+  let pendingContext: NonNullable<AssistantMessage['agentContext']> = []
+  let toolResults: NonNullable<AssistantMessage['toolResults']> = []
   let turnToolMs = 0
   let attemptUsage: MessageUsage | undefined
   let assistantStep: number | undefined
@@ -191,6 +201,7 @@ export const readDshLog = (jsonl: string) => {
   const attachmentPaths = new Map<string, ReturnType<typeof readDshAttachment> & object>()
   const attachmentIds = new Map<string, string>()
   const calls = new Map<string, ToolCall>()
+  const resultNodes = new Map<number, NonNullable<AssistantMessage['toolResults']>[number]>()
   const toolStarts = new Map<string, number>()
   const beginAssistantStep = (step?: number) => {
     if (step !== undefined && step === assistantStep) {
@@ -209,6 +220,8 @@ export const readDshLog = (jsonl: string) => {
         reply.assistantStepStarts = stepStarts
         reply.usage = addUsage(reply.usage, attemptUsage)
         reply.toolMs = turnToolMs
+        if (pendingContext.length) {reply.agentContext = pendingContext}
+        if (toolResults.length) {reply.toolResults = toolResults}
         if (stepHasToolCall) {
           reply.stopReason = 'tool_use'
         }
@@ -227,10 +240,14 @@ export const readDshLog = (jsonl: string) => {
           blocks: [],
           status: reason === 'error' ? 'error' : 'stopped',
           usage: attemptUsage,
+          agentContext: pendingContext.length ? pendingContext : undefined,
+          toolResults: toolResults.length ? toolResults : undefined,
         })
       }
     }
     skippedTools += calls.size
+    if (user) {pendingContext = []}
+    toolResults = []
     user = undefined
     reply = undefined
     turnStartedAt = undefined
@@ -267,7 +284,9 @@ export const readDshLog = (jsonl: string) => {
     } else if (event.type === 'request/context') {
       contextWindow = count(data.contextWindow) || undefined
     } else if (event.type === 'system/message') {
-      systemTokens = textTokens(list(object(data.message).content).map((block) => text(object(block).text)).join('\n'))
+      const prompt = list(object(data.message).content).map((block) => text(object(block).text)).join('\n')
+      systemTokens = textTokens(prompt)
+      if (prompt) {pendingContext.push({ source: 'DSH system prompt (historical)', text: prompt })}
     } else if (event.type === 'request/header') {
       const tools = list(object(data.header).tools)
       toolTokens = tools.length ? textTokens(JSON.stringify(tools)) : 0
@@ -317,6 +336,10 @@ export const readDshLog = (jsonl: string) => {
           mimeType: '',
         })
       }
+    } else if (event.type === 'user/message' && event.surfaceOp === 'append') {
+      const source = text(object(data.source).kind)
+      const content = list(data.content).map((block) => text(object(block).text)).filter(Boolean).join('\n')
+      if (source && content) {pendingContext.push({ source, text: content })}
     } else if (user && event.type === 'assistant/message' && event.surfaceOp === 'append') {
       beginAssistantStep(step)
       const blocks = list(object(data.message).content).map(object)
@@ -367,17 +390,18 @@ export const readDshLog = (jsonl: string) => {
       if (text(data.callId)) {
         toolStarts.set(text(data.callId), event.time)
       }
-      if (reply && (data.name === 'web_search' || data.name === 'web_fetch') && text(data.callId)) {
+      if (text(data.name) && text(data.callId)) {
         calls.set(text(data.callId), {
-          name: data.name,
+          name: text(data.name),
           args: parseToolArgs(data.arguments),
           index: seq,
         })
       } else {
         skippedTools++
       }
-    } else if (reply && event.type === 'tool/result' && event.surfaceOp === 'append') {
-      const id = text(object(data.message).toolCallId)
+    } else if (user && event.type === 'tool/result' && event.surfaceOp === 'append') {
+      const message = object(data.message)
+      const id = text(message.toolCallId)
       const started = toolStarts.get(id)
       if (started !== undefined) {
         turnToolMs += Math.max(0, event.time - started)
@@ -385,12 +409,21 @@ export const readDshLog = (jsonl: string) => {
       }
       const call = calls.get(id)
       if (call) {
-        const blocks = webBlocks(call, data)
-        if (!blocks.length) {
-          skippedTools++
-        }
-        reply.blocks.push(...blocks)
+        const result = { id, name: call.name, input: JSON.stringify(call.args), output: toolOutput(message),
+          isError: message.isError === true }
+        toolResults.push(result)
+        resultNodes.set(seq, result)
+        if (reply) {reply.blocks.push(...webBlocks(call, data))}
         calls.delete(id)
+      }
+    } else if (event.type === 'tool/result' && object(event.surfaceOp).op === 'replace') {
+      const { startSeq, endSeq } = object(event.surfaceOp)
+      const result = startSeq === endSeq ? resultNodes.get(Number(startSeq)) : undefined
+      const message = object(data.message)
+      if (result && result.id === text(message.toolCallId)) {
+        result.output = toolOutput(message)
+        resultNodes.delete(Number(startSeq))
+        resultNodes.set(seq, result)
       }
     } else {
       continue

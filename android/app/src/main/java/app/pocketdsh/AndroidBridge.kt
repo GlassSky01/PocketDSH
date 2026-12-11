@@ -37,12 +37,16 @@ internal class AndroidBridge(private val activity: MainActivity, private val web
                 val args = call.optJSONObject("args") ?: JSONObject()
                 if (method == "workspace.pickFolder") {
                     val workspaceId = args.optString("id")
+                    val readOnly = workspaceId == WorkspaceInstructions.DSH_HOME || workspaceId == WorkspaceInstructions.AGENTS_HOME
                     try {
-                        activity.pickWorkspaceFolder(folders.get(workspaceId)) { uri, flags ->
+                        activity.pickWorkspaceFolder(folders.get(workspaceId), readOnly) { uri, flags ->
                             executor.execute {
                                 val selected = runCatching {
                                     if (uri == null) JSONObject().put("cancelled", true)
-                                    else JSONObject().put("name", folders.bind(workspaceId, uri, flags)).also { refreshWorkspaceBootstrap() }
+                                    else {
+                                        val permission = if (readOnly) flags and android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION else flags
+                                        JSONObject().put("name", folders.bind(workspaceId, uri, permission)).also { refreshWorkspaceBootstrap() }
+                                    }
                                 }
                                 val result = JSONObject().put("callId", id)
                                 selected.fold({ result.put("value", it) }, { result.put("error", it.message ?: "Could not link this folder.") })
@@ -96,6 +100,11 @@ internal class AndroidBridge(private val activity: MainActivity, private val web
                                 folders.detach(args.getString("id"))
                                 refreshWorkspaceBootstrap()
                                 JSONObject()
+                            }
+                            "workspace.checkInstructionDirectory" -> {
+                                val directory = args.getString("directory")
+                                val storage = WorkspaceFiles.storage(activity, args.getString("id"))
+                                JSONObject().put("exists", storage.hasInstructionDirectory(directory))
                             }
                             else -> error("Unknown Android app operation")
                         }

@@ -2,6 +2,7 @@ import type {
   ContentBlockDelta,
   LocalToolEvent,
   LocalStepEvent,
+  LocalAgentEvent,
   MessageStreamEvent,
   MessageUsage,
   OutputBlockStart,
@@ -224,6 +225,50 @@ export const readLocalStepEvent = (value: unknown): LocalStepEvent | null => {
   }
 }
 
+export const readRecordedTool = (value: unknown) => {
+  if (!isRecord(value) || !isString(value.id) || !isString(value.name) ||
+    !isString(value.input) || !isString(value.output) || typeof value.isError !== 'boolean') {
+    return null
+  }
+  return { id: value.id, name: value.name, input: value.input, output: value.output, isError: value.isError,
+    outputRef: isString(value.outputRef) ? value.outputRef : undefined }
+}
+
+export const readLocalAgentEvent = (value: unknown): LocalAgentEvent | null => {
+  if (!isRecord(value)) {
+    return null
+  }
+  if (value.type === 'pocketdsh_result') {
+    const result = readRecordedTool(value.result)
+    return result && { type: value.type, result }
+  }
+  const state = value.state
+  if (value.type !== 'pocketdsh_instructions' || !isRecord(state) || !isString(state.workspace) ||
+    !Array.isArray(state.directories) || !state.directories.every(isString)) {
+    return null
+  }
+  const files = isRecord(state.files)
+    ? Object.fromEntries(Object.entries(state.files).flatMap(
+        ([path, digest]) => typeof digest === 'string' ? [[path, digest] as const] : []
+      ))
+    : undefined
+  const note = isRecord(value.note) && isString(value.note.id) && isString(value.note.text)
+    ? { id: value.note.id, text: value.note.text } : undefined
+  return {
+    type: value.type, note,
+    state: {
+      workspace: state.workspace,
+      directories: state.directories,
+      tracked: Array.isArray(state.tracked) ? state.tracked.filter(isString) : undefined,
+      identity: isString(state.identity) ? state.identity : undefined,
+      baseline: isString(state.baseline) ? state.baseline : undefined,
+      last: isString(state.last) ? state.last : undefined,
+      files,
+      excluded: Array.isArray(state.excluded) ? state.excluded.filter(isString) : undefined,
+    },
+  }
+}
+
 /** 未识别或无法安全消费的事件静默丢弃，不影响后续有效内容与正常结束。 */
 export const readMessageEvent = (value: unknown): MessageStreamEvent | null => {
   if (!isRecord(value)) {
@@ -234,6 +279,9 @@ export const readMessageEvent = (value: unknown): MessageStreamEvent | null => {
       return readLocalToolEvent(value)
     case 'pocketdsh_step':
       return readLocalStepEvent(value)
+    case 'pocketdsh_result':
+    case 'pocketdsh_instructions':
+      return readLocalAgentEvent(value)
     case 'message_start':
       if (!isRecord(value.message)) {
         return null

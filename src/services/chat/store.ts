@@ -21,6 +21,7 @@ import { useSettings } from '../settings.js'
 import { isAndroidApp } from '../android/bridge.js'
 import { getSharedStorageStatus } from '../android/sharedStorage.js'
 import { getSystemPrompt } from '../presetSettings.js'
+import { getMcpServers, useAgentSettings } from '../agentSettings.js'
 import { useWorkspaceSettings } from '../workspaceSettings.js'
 import {
   chooseModel,
@@ -48,6 +49,7 @@ import {
   applyEvent,
   canContinueReply,
   getContextRounds,
+  instructionReplay,
   getReplyText,
   settleReply,
   toRequestMessages,
@@ -1179,12 +1181,22 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
   const sharedStorage = isAndroidApp
     ? await getSharedStorageStatus().then(({ granted }) => granted, () => false)
     : false
+  const { globalInstructions, instructionHomes, instructionDirectories } = useAgentSettings.getState()
+  const mcpServers = isAndroidApp ? getMcpServers(workspaceId) : []
+  const previousReplies = [...request.history, ...(request.prefix ? [request.prefix] : [])]
+    .filter((message): message is AssistantMessage => message.role === 'assistant')
+  const instructions = previousReplies.findLast((reply) => reply.workspaceInstructions)?.workspaceInstructions
+  const outputRefs = previousReplies.flatMap((reply) => reply.toolResults?.flatMap(
+    (result) => result.outputRef ? [result.outputRef] : []
+  ) ?? []).slice(-128)
   const fileTools =
-    workspaceId || sharedStorage
-      ? { id: workspaceId, sharedStorage, compaction: contextPolicy(model) }
+    isAndroidApp && (workspaceId || sharedStorage || globalInstructions || Object.keys(instructionHomes).length ||
+      instructions || mcpServers.length || outputRefs.length)
+      ? { id: workspaceId, sharedStorage, compaction: contextPolicy(model), globalInstructions, mcpServers,
+          instructions, outputRefs, instructionDirectory: workspaceId ? instructionDirectories[workspaceId] : undefined }
       : undefined
   if (!controller.signal.aborted && !getSession(sessionId)?.title) {
-    if (provider.protocol === 'deepseek' && !workspaceId) {
+    if (provider.protocol === 'deepseek' && !fileTools) {
       titleRequests.add(controller)
     } else {
       const title = Array.from(request.question.content.trim().replace(/\s+/g, ' '))
@@ -1294,7 +1306,8 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
           prepared.prefix,
           initial.thinking ?? false,
           latestReminder,
-          summary?.text
+          summary?.text,
+          isAndroidApp ? undefined : globalInstructions
         )
         const events = streamProviderMessage(
           provider,
@@ -1316,7 +1329,10 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
             ...(titleRequests.has(controller) ? { title: { enabled: true } } : {}),
           },
           controller.signal,
-          fileTools
+          fileTools ? {
+            ...fileTools,
+            ...instructionReplay(prepared.history, prepared.prefix, instructions),
+          } : undefined
         )
         const blockIndexes = new Map<number, number>()
         const previousStepCount = reply.stepMetrics?.length ?? 0
@@ -1324,7 +1340,8 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
         let firstTokenAt: number | undefined
         sentChat = true
         for await (const event of events) {
-          if (event.type === 'pocketdsh_step' && !fileTools) {
+          if ((event.type === 'pocketdsh_step' || event.type === 'pocketdsh_result' ||
+            event.type === 'pocketdsh_instructions') && !fileTools) {
             continue
           }
           if (

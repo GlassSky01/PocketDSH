@@ -5,6 +5,7 @@ import type { AndroidCompactionPolicy } from '../android/network.js'
 import type { ModelEntry, ModelProvider } from '../modelSettings.js'
 import { getContextRounds, getReplyText } from './reply.js'
 import type { AssistantMessage, ContextSummary, Message, UserMessage } from './types.js'
+import { renderAgentHistory } from './agentContext.js'
 
 const DEFAULT_CONTEXT_WINDOW = 32_768
 const SUMMARY_PROMPT = `Summarize the prior conversation for the model that will continue it.
@@ -60,6 +61,8 @@ const roundTokens = ([user, reply]: Round, supportsFiles: boolean) =>
   userTokens(user, supportsFiles) +
   8 +
   textTokens(getReplyText(reply)) +
+  textTokens(renderAgentHistory(reply)) +
+  (reply.instructionNotes?.reduce((sum, note) => sum + textTokens(note.text), 0) ?? 0) +
   textTokens(reply.latestReminder ?? '') +
   reply.blocks.filter(
     (block) => block.type === 'web_fetch_tool_result' && block.kind === 'read_link'
@@ -168,6 +171,7 @@ const transcript = ([user, reply]: Round) =>
     user: user.content,
     attachments: user.files.map(({ name }) => name),
     assistant: getReplyText(reply),
+    agent: renderAgentHistory(reply) || undefined,
   }) + '\n'
 
 function* summaryChunks(rounds: Round[], budget: number) {

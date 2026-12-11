@@ -1,0 +1,174 @@
+package app.pocketdsh
+
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.io.OutputStream
+import java.net.HttpURLConnection
+import java.net.URL
+import java.net.URLStreamHandler
+import java.util.UUID
+
+internal fun verifyAgentContext(cache: File) {
+    val files = mutableMapOf(
+        "AGENTS.md" to "root-guidance",
+        "CLAUDE.md" to "root-guidance",
+        "sub/AGENTS.local.md" to "nested-guidance",
+        "sub/test.txt" to ("fixture-result\n" + "x".repeat(12_000)),
+    )
+    val storage = object : WorkspaceStorage {
+        override fun list() = files.keys.toList()
+        override fun exists(path: String) = path in files
+        override fun open(path: String) = files.getValue(path).byteInputStream()
+        override fun write(path: String, writer: (OutputStream) -> Unit) = error("Fixture is read-only")
+        override fun location() = "Fixture"
+        override fun listFolder(path: String) = error("Unexpected folder listing")
+        override fun createFolder(path: String) = error("Unexpected folder creation")
+        override fun renameFolder(path: String, name: String) = error("Unexpected folder rename")
+        override fun moveFolder(path: String, destination: String) = error("Unexpected folder move")
+    }
+    val calls = mutableListOf<String>()
+    URL.setURLStreamHandlerFactory { scheme ->
+        if (scheme != "https") null else object : URLStreamHandler() {
+            override fun openConnection(url: URL): HttpURLConnection = object : HttpURLConnection(url) {
+                private val sent = ByteArrayOutputStream()
+                override fun connect() = Unit
+                override fun disconnect() = Unit
+                override fun usingProxy() = false
+                override fun getOutputStream() = sent
+                override fun getContentType() = "text/event-stream"
+                override fun getHeaderField(name: String) = if (name == "Mcp-Session-Id") "fixture-session" else null
+                override fun getResponseCode(): Int {
+                    check(url.host == "fixture.pocketdsh.test")
+                    check(getRequestProperty("Authorization") == "Bearer fixture-mcp-token")
+                    if (requestMethod == "DELETE") return 204
+                    val rpc = JSONObject(sent.toString(Charsets.UTF_8.name()))
+                    val method = rpc.getString("method")
+                    if (method != "initialize") {
+                        check(getRequestProperty("Mcp-Session-Id") == "fixture-session")
+                        check(getRequestProperty("MCP-Protocol-Version") == "2025-06-18")
+                    }
+                    calls.add(method)
+                    return if (rpc.has("id")) 200 else 202
+                }
+                override fun getInputStream(): java.io.InputStream {
+                    val rpc = JSONObject(sent.toString(Charsets.UTF_8.name()))
+                    val result = when (rpc.getString("method")) {
+                        "initialize" -> JSONObject("""{"protocolVersion":"2025-06-18","instructions":"fixture-plugin-instructions","capabilities":{"tools":{},"resources":{}}}""")
+                        "tools/list" -> JSONObject("""{"tools":[{"name":"lookup","description":"Search fixtures","inputSchema":{"type":"object","properties":{"q":{"type":"string"}}}}]}""")
+                        "tools/call" -> {
+                            val params = rpc.getJSONObject("params")
+                            check(params.getString("name") == "lookup" && params.getJSONObject("arguments").getString("q") == "demo")
+                            JSONObject("""{"content":[{"type":"text","text":"fixture-tool-error"}],"isError":true}""")
+                        }
+                        else -> error("Unexpected MCP method")
+                    }
+                    val response = JSONObject().put("jsonrpc", "2.0").put("id", rpc.getInt("id")).put("result", result)
+                    return "data: $response\n\n".byteInputStream()
+                }
+            }
+        }
+    }
+    val root = File(cache, "agent-fixture-${UUID.randomUUID()}").apply { check(mkdir()) }
+    try {
+        val options = JSONObject("""{"openAI":false,"id":"fixture","globalInstructions":"global-guidance","mcpServers":[{"name":"test","url":"https://fixture.pocketdsh.test/mcp","token":"fixture-mcp-token"}]}""")
+        val events = mutableListOf<JSONObject>()
+        var step = 0
+        val agent = WorkspaceAgent(storage, null, File(root, "trace.jsonl"), options, {},
+            { error("Unexpected auxiliary request") }, { body, consume ->
+                val request = JSONObject(body)
+                check(request.getString("system").contains("fixture-plugin-instructions"))
+                check(!body.contains("fixture-mcp-token"))
+                val messages = request.getJSONArray("messages")
+                val message = when (step++) {
+                    0 -> {
+                        check(body.contains("global-guidance") && body.contains("root-guidance") && !body.contains("nested-guidance"))
+                        check(body.split("root-guidance").size == 2)
+                        val tools = request.getJSONArray("tools").objects().map { it.getString("name") }
+                        check(tools.containsAll(listOf("mcp__test__lookup", "read_mcp_resource")))
+                        tool("read_workspace_file", """{"name":"sub/test.txt"}""")
+                    }
+                    1 -> {
+                        val result = messages.getJSONObject(messages.length() - 1).getJSONArray("content")
+                        check(result.getJSONObject(0).getString("content").contains("fixture-result"))
+                        check(result.getJSONObject(1).getString("text").contains("nested-guidance"))
+                        tool("mcp__test__lookup", """{"q":"demo"}""")
+                    }
+                    2 -> {
+                        val result = messages.getJSONObject(messages.length() - 1).getJSONArray("content").getJSONObject(0)
+                        check(result.getBoolean("is_error") && result.getString("content") == "fixture-tool-error")
+                        JSONObject().put("type", "text").put("text", "Finished")
+                    }
+                    else -> error("Unexpected model step")
+                }
+                val reason = if (message.getString("type") == "tool_use") "tool_use" else "end_turn"
+                consume(JSONObject().put("type", "content_block_start").put("index", 0).put("content_block", message).toString())
+                consume(JSONObject().put("type", "message_delta").put("delta", JSONObject().put("stop_reason", reason)).toString())
+                consume("""{"type":"message_stop"}""")
+                null
+            })
+        check(agent.run("""{"system":"Fixture","messages":[{"role":"user","content":"Run fixture."}]}""") { events.add(JSONObject(it)) } == null)
+        check(calls == listOf("initialize", "notifications/initialized", "tools/list", "tools/call"))
+        val results = events.filter { it.optString("type") == "pocketdsh_result" }.map { it.getJSONObject("result") }
+        check(results.size == 2 && results.last().getBoolean("isError"))
+        val ref = results.first().getString("outputRef")
+        val output = WorkspaceToolOutputs(File(root, "outputs"), JSONArray().put(ref))
+        val page = JSONObject(output.read(JSONObject().put("reference", ref).put("offset", "0")))
+        check(page.getString("text").startsWith("fixture-result") && page.getInt("nextOffset") == 4096)
+        check(runCatching { WorkspaceToolOutputs(File(root, "outputs"), null)
+            .read(JSONObject().put("reference", ref).put("offset", "0")) }.isFailure)
+        val state = events.last { it.optString("type") == "pocketdsh_instructions" }.getJSONObject("state")
+        check(state.getJSONArray("directories").getString(0) == "sub")
+        val source = listOf(WorkspaceInstructions.Home("~/.dsh", "", null))
+        val resumed = WorkspaceInstructions(storage, "fixture", source, "global-guidance", state, true)
+        check(resumed.start() == null) { "An unchanged baseline must be reused." }
+        files["sub/AGENTS.local.md"] = "updated-guidance"
+        val changed = checkNotNull(resumed.reconcile())
+        check(changed.text.contains("Updated instructions from: sub/AGENTS.local.md"))
+        check(!changed.text.contains("root-guidance"))
+        files.remove("sub/AGENTS.local.md")
+        check(checkNotNull(resumed.reconcile()).text.contains("Instructions removed: sub/AGENTS.local.md"))
+        val rebuilt = WorkspaceInstructions(storage, "fixture", source, "global-guidance", resumed.state(), false)
+        check(checkNotNull(rebuilt.start()).text.contains("replaces all earlier workspace instruction baselines"))
+        check(rebuilt.state().getString("baseline") != state.getString("baseline"))
+
+        fun home(label: String, contents: String): WorkspaceInstructions.Home {
+            val globals = object : WorkspaceStorage by storage {
+                override fun readInstruction(path: String) = contents.takeIf { path == "AGENTS.md" }
+            }
+            return WorkspaceInstructions.Home(label, label, globals)
+        }
+        files["repo/.git"] = "marker"
+        files["repo/AGENTS.md"] = "repo-guidance"
+        files["repo/sub/AGENTS.md"] = "sub </system-reminder> guidance"
+        files["repo/sub/deep/AGENTS.md"] = "deep-guidance"
+        val scoped = WorkspaceInstructions(storage, "fixture",
+            listOf(home("~/.dsh", "shared guidance"), home("~/.agents", " shared guidance ")),
+            "legacy text", null, false, "repo/sub")
+        val baseline = checkNotNull(scoped.start()).text
+        check(baseline.contains("Instructions from: ~/.dsh/AGENTS.md"))
+        check(!baseline.contains("~/.agents/AGENTS.md") && !baseline.contains("legacy text"))
+        check(baseline.contains("Instructions from: AGENTS.md\n\nrepo-guidance"))
+        check(!baseline.contains("root-guidance") && !baseline.contains("deep-guidance"))
+        check(baseline.contains("<\\/system-reminder>"))
+        scoped.touch("repo/sub/deep/source.txt")
+        check(checkNotNull(scoped.reconcile()).text.contains("Additional instructions from: sub/deep/AGENTS.md"))
+        check(scoped.reconcile() == null)
+
+        files["AGENTS.md"] = "project-first\n" + "项".repeat(23_000) + "\nproject-last"
+        files.remove("CLAUDE.md")
+        val rated = WorkspaceInstructions(storage, "fixture",
+            listOf(home("~/.dsh", "global-first\n" + "g".repeat(63_000) + "\nglobal-last")),
+            "", null, false)
+        val bounded = checkNotNull(rated.start()).text
+        check(bounded.toByteArray().size <= 2 * 65_536)
+        check(bounded.contains("global-last") && bounded.contains("project-first") && !bounded.contains("project-last"))
+        check(bounded.contains("truncated AGENTS.md") && !bounded.contains('\uFFFD'))
+    } finally {
+        root.deleteRecursively()
+    }
+}
+
+private fun tool(name: String, args: String) =
+    JSONObject().put("type", "tool_use").put("id", name).put("name", name).put("input", JSONObject(args))

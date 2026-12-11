@@ -146,10 +146,11 @@ class MainActivity : Activity() {
         super.onSaveInstanceState(outState)
     }
 
-    internal fun pickWorkspaceFolder(initial: Uri?, result: (Uri?, Int) -> Unit) {
+    internal fun pickWorkspaceFolder(initial: Uri?, readOnly: Boolean = false, result: (Uri?, Int) -> Unit) {
         check(folderChooser == null) { "A folder picker is already open." }
         val intent = Intent(Intent.ACTION_OPEN_DOCUMENT_TREE)
-            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION or Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION or Intent.FLAG_GRANT_PREFIX_URI_PERMISSION)
+            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION or
+                Intent.FLAG_GRANT_PREFIX_URI_PERMISSION or (if (readOnly) 0 else Intent.FLAG_GRANT_WRITE_URI_PERMISSION))
         initial?.let { intent.putExtra(DocumentsContract.EXTRA_INITIAL_URI, it) }
         folderChooser = result
         try {

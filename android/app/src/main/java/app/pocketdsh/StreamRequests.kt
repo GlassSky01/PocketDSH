@@ -29,9 +29,19 @@ internal object StreamRequests {
                 WorkspaceFiles.storage(context, workspaceId)
             }
             val sharedStorage = it.optBoolean("sharedStorage") && SharedStorageFiles.isGranted()
-            if (storage == null && !sharedStorage) null else {
+            val bindings = WorkspaceFolderBindings(context)
+            val homes = listOf(WorkspaceInstructions.DSH_HOME to "~/.dsh", WorkspaceInstructions.AGENTS_HOME to "~/.agents")
+                .map { (id, label) ->
+                    val uri = bindings.get(id)
+                    val home = if (uri == null) null else runCatching { WorkspaceFiles.storage(context, id) }.getOrNull()
+                    WorkspaceInstructions.Home(label, uri?.toString().orEmpty(), home)
+                }
+            if (storage == null && !sharedStorage && it.optString("globalInstructions").isBlank() &&
+                (it.optJSONArray("mcpServers")?.length() ?: 0) == 0 &&
+                (it.optJSONArray("outputRefs")?.length() ?: 0) == 0 &&
+                homes.none { home -> home.identity.isNotEmpty() } && !it.has("instructions")) null else {
                 val logs = File(context.filesDir, "workspace-runs").apply { mkdirs() }
-                WorkspaceRun(storage, sharedStorage, File(logs, "$id.jsonl"), it.getBoolean("openAI"), it.optJSONObject("compaction"))
+                WorkspaceRun(storage, sharedStorage, File(logs, "$id.jsonl"), it, homes)
             }
         }
         val directory = File(context.cacheDir, "model-streams").apply { mkdirs() }
@@ -72,8 +82,8 @@ internal object StreamRequests {
         val storage: WorkspaceStorage?,
         val sharedStorage: Boolean,
         val journal: File,
-        val openAI: Boolean,
-        val compaction: JSONObject?,
+        val options: JSONObject,
+        val homes: List<WorkspaceInstructions.Home>,
     )
 
     private class Job(
@@ -162,7 +172,7 @@ internal object StreamRequests {
 
         private fun runWorkspace(run: WorkspaceRun): Boolean {
             val shared = if (run.sharedStorage) SharedStorageFiles(::ensureActive) else null
-            val agent = WorkspaceAgent(run.storage, shared, run.journal, run.openAI, ::ensureActive, ::exchange, ::streamTurn, run.compaction)
+            val agent = WorkspaceAgent(run.storage, shared, run.journal, run.options, ::ensureActive, ::exchange, ::streamTurn, run.homes)
             val error = agent.run(body, ::emitFrame) ?: return !closed
             if (response == null) {
                 append(error.body)

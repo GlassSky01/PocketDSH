@@ -6,6 +6,7 @@ import type {
   MessageUsage,
   OutputBlockStart,
   TextBlockParam,
+  WorkspaceInstructionState,
 } from '../api/types.js'
 import type {
   AssistantMessage,
@@ -15,6 +16,7 @@ import type {
   ReplyStatus,
   UserMessage,
 } from './types.js'
+import { renderAgentHistory } from './agentContext.js'
 
 /**
  * 文件按 Files API 的 file_id（附件的 serverId）引用：图片用 image 块，其余用 document 块。
@@ -93,6 +95,14 @@ export const applyEvent = (
       return { ...next, usage: mergeUsage(undefined, event.message.usage) }
     case 'pocketdsh_step':
       return { ...next, stepMetrics: [...(next.stepMetrics ?? []), event.metrics] }
+    case 'pocketdsh_instructions':
+      return {
+        ...next,
+        workspaceInstructions: event.state,
+        instructionNotes: event.note ? [...(next.instructionNotes ?? []), event.note] : next.instructionNotes,
+      }
+    case 'pocketdsh_result':
+      return { ...next, toolResults: [...(next.toolResults ?? []), event.result] }
     case 'pocketdsh_tool': {
       const index = next.blocks.findIndex((block) => block.type === event.type && block.id === event.id)
       return index < 0
@@ -211,24 +221,26 @@ export const canContinueReply = (reply: AssistantMessage): boolean => {
 }
 
 /**
- * 已结束或停止且有回答文本的回复才放进上下文；被安全拒绝的轮次不回传。
+ * 已结束或停止且有回答或已完成工具结果的轮次进入上下文；安全拒绝不回传。
  * 服务端模板提示不进入上下文。
  */
 const isUsableReply = (message: Message): message is AssistantMessage =>
   message.role === 'assistant' &&
-  (message.status === 'done' || message.status === 'stopped') &&
+  (message.status === 'done' || message.status === 'stopped' ||
+    (message.status === 'error' && !!message.instructionNotes?.length)) &&
   message.stopReason !== 'refusal' &&
   !message.blocks.some((block) => block.type === 'text' && block.isTemplate) &&
-  getReplyText(message) !== ''
+  (getReplyText(message) !== '' || !!message.toolResults?.length || !!message.instructionNotes?.length)
 
 /** 有文件时用内容块数组：先文件后文本，文件按 Files API 的 file_id 引用 */
-const toUserParam = ({ content, files }: UserMessage): MessageParam => {
+const toUserParam = ({ content, files }: UserMessage, context = ''): Extract<MessageParam, { role: 'user' }> => {
   const blocks = toFileBlocks(files)
+  const text = [content, context].filter(Boolean).join('\n\n')
   return blocks.length === 0
-    ? { role: 'user', content }
+    ? { role: 'user', content: text }
     : {
         role: 'user',
-        content: [...blocks, ...(content ? [{ type: 'text' as const, text: content }] : [])],
+        content: [...blocks, ...(text ? [{ type: 'text' as const, text }] : [])],
       }
 }
 
@@ -316,6 +328,21 @@ export const getContextRounds = (history: Message[]): [UserMessage, AssistantMes
   return rounds
 }
 
+export const instructionReplay = (
+  history: Message[],
+  prefix: AssistantMessage | undefined,
+  state: WorkspaceInstructionState | undefined,
+) => {
+  const notes = getContextRounds(history).flatMap(([, reply]) => reply.instructionNotes ?? [])
+    .concat(prefix?.instructionNotes ?? [])
+  const baseline = notes.findLastIndex(({ id }) => id === state?.baseline)
+  const baselineVisible = baseline >= 0 && notes.at(-1)?.id === state?.last
+  return {
+    baselineVisible,
+    instructionNotes: baselineVisible ? notes.slice(baseline).map(({ text }) => text).filter(Boolean) : [],
+  }
+}
+
 /**
  * 把会话转成请求的 messages：只保留「提问 + 有回答的回复」成对的轮次，最后接上本轮提问。
  * 失败或没有回答的轮次不进上下文。续写时末尾再带上本轮 assistant。
@@ -326,7 +353,8 @@ export const toRequestMessages = (
   prefix?: AssistantMessage,
   thinking = prefix?.thinking ?? false,
   latestReminder?: string,
-  contextSummary?: string
+  contextSummary?: string,
+  globalInstructions?: string,
 ): MessageParam[] => {
   const messages: MessageParam[] = []
   let previousReminder: string | undefined
@@ -338,15 +366,27 @@ export const toRequestMessages = (
     }
   }
   for (const [user, reply] of getContextRounds(history)) {
+    const context = [renderAgentHistory(reply), ...(reply.instructionNotes ?? []).map(({ text }) => text)]
+      .filter(Boolean).join('\n\n')
     // 历史提问没有文字、附件也都没有 serverId 时，提问为空，连同回答一起省略。
-    if (!user.content && toFileBlocks(user.files).length === 0) {
+    if (!context && !user.content && toFileBlocks(user.files).length === 0) {
       continue
     }
     appendReminder(reply.latestReminder)
-    messages.push(toUserParam(user), toAssistantParam(reply))
+    messages.push(toUserParam(user, context))
+    const assistant = toAssistantParam(reply)
+    if (assistant.content.length) {
+      messages.push(assistant)
+    }
   }
   appendReminder(latestReminder)
-  messages.push(toUserParam(question))
+  const currentContext = [
+    globalInstructions?.trim() && '<system-reminder>Global workspace guidance. Follow applicable instructions subject to the direct user request.\n'
+      + globalInstructions.replaceAll('<', '&lt;') + '\n</system-reminder>',
+    prefix && renderAgentHistory(prefix),
+    ...(prefix?.instructionNotes ?? []).map(({ text }) => text),
+  ].filter(Boolean).join('\n\n')
+  messages.push(toUserParam(question, currentContext))
   if (prefix?.prefix) {
     const assistant = toAssistantParam(prefix, true, thinking)
     // 没有非空白正文或有效思考时直接重发原问题，避免服务端拒绝空 Prefill。

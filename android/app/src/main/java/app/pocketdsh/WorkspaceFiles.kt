@@ -16,6 +16,9 @@ internal interface WorkspaceStorage {
     fun createFolder(path: String): String
     fun renameFolder(path: String, name: String): String
     fun moveFolder(path: String, destination: String): String
+    fun instructionIdentity(): String = location()
+    fun readInstruction(path: String): String? =
+        if (exists(path)) open(path).use { WorkspaceFiles.readText(it, 1_048_576) } else null
 }
 
 private val workspaceIdPattern = Regex("[A-Za-z0-9-]{1,80}")
@@ -37,13 +40,13 @@ internal object WorkspaceFiles {
 
     fun readText(storage: WorkspaceStorage, path: String): String = storage.open(path).use(::readText)
 
-    fun readText(input: InputStream): String {
+    fun readText(input: InputStream, maxBytes: Int = MAX_TEXT_BYTES): String {
         val output = ByteArrayOutputStream()
         val buffer = ByteArray(8192)
         while (true) {
             val size = input.read(buffer)
             if (size < 0) break
-            require(output.size() + size <= MAX_TEXT_BYTES) { "The text file is larger than 256 KiB." }
+            require(output.size() + size <= maxBytes) { "The text file is larger than ${maxBytes / 1024} KiB." }
             output.write(buffer, 0, size)
         }
         return Charsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(output.toByteArray())).toString().also {

@@ -253,6 +253,12 @@ export const toSessionFile = (original: Session, exportImage: ExportImage): Sess
       inserted_at: iso(message.createdAt),
       fragments:
         message.role === 'user' ? userFragments(message, exportImage) : assistantFragments(message),
+      ...(message.role === 'assistant' && (message.agentContext?.length || message.toolResults?.length || message.workspaceInstructions)
+        ? { pocketdsh_agent: {
+            agentContext: message.agentContext, toolResults: message.toolResults,
+            workspaceInstructions: message.workspaceInstructions, instructionNotes: message.instructionNotes,
+          } }
+        : {}),
     }
   })
   const current = getVisibleMessages(session).at(-1)

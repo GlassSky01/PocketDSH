@@ -220,6 +220,31 @@ export type StepMetrics = {
 
 export type LocalStepEvent = { type: 'pocketdsh_step'; metrics: StepMetrics }
 
+export type RecordedTool = {
+  id: string
+  name: string
+  input: string
+  output: string
+  isError: boolean
+  outputRef?: string
+}
+
+export type WorkspaceInstructionNote = { id: string; text: string }
+export type WorkspaceInstructionState = {
+  workspace: string
+  directories: string[]
+  tracked?: string[]
+  identity?: string
+  baseline?: string
+  last?: string
+  files?: Record<string, string>
+  excluded?: string[]
+}
+
+export type LocalAgentEvent =
+  | { type: 'pocketdsh_result'; result: RecordedTool }
+  | { type: 'pocketdsh_instructions'; state: WorkspaceInstructionState; note?: WorkspaceInstructionNote }
+
 /** content_block_start 携带的初始内容块；工具块已是完整内容 */
 export type OutputBlockStart = TextBlock | ThinkingBlock | ServerToolBlock | ToolUseBlock
 
@@ -255,6 +280,7 @@ export type MessageStreamEvent =
   | { type: 'ping' }
   | LocalToolEvent
   | LocalStepEvent
+  | LocalAgentEvent
 
 /**
  * POST /anthropic/v1/files 的 purpose：PDF 与 Word、PPT 需要服务端做版面解析；

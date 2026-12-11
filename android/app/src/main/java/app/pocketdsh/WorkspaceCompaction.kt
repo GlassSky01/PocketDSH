@@ -40,6 +40,24 @@ internal class WorkspaceCompaction(
         publish()
     }
 
+    fun appendInstruction(text: String) {
+        val user = question.first { it.optString("role") == "user" }
+        val parts = user.optJSONArray("content")
+        if (parts != null) parts.put(JSONObject().put("type", "text").put("text", text))
+        else user.put("content", user.optString("content") + "\n\n" + text)
+        publish()
+    }
+
+    fun containsInstructions(notes: List<String>): Boolean {
+        val messages = request.getJSONArray("messages").objects()
+        val text = messages.flatMap { message ->
+            val blocks = message.optJSONArray("content")
+            if (blocks == null) listOf(message.optString("content"))
+            else blocks.objects().map { it.optString("text") }
+        }
+        return notes.all { note -> text.any { note in it } }
+    }
+
     /** One bounded pressure pass. In recovery, report only durable reductions to the request. */
     fun prepare(force: Boolean = false): Boolean {
         val config = policy ?: return false
@@ -160,7 +178,6 @@ internal class WorkspaceCompaction(
     private fun checkpoint(summary: String) =
         if (summary.isEmpty()) "" else "Earlier conversation background:\n<compacted-summary>\n$summary\n</compacted-summary>"
 
-    private fun JSONArray.objects() = (0 until length()).map(::getJSONObject)
 
     companion object {
         // The native loop measures the wire request, including schemas, results and reasoning.
@@ -179,3 +196,5 @@ internal class WorkspaceCompaction(
         """.trimIndent())
     }
 }
+
+internal fun JSONArray.objects() = (0 until length()).mapNotNull(::optJSONObject)

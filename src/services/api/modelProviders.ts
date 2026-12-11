@@ -7,7 +7,7 @@ import {
 } from '../modelSettings.js'
 import { ApiError, hasFile, request, streamMessage, textRequestMessages } from './client.js'
 import type { AndroidFileTools } from '../android/network.js'
-import { readLocalStepEvent, readLocalToolEvent } from './parseEvent.js'
+import { readLocalAgentEvent, readLocalStepEvent, readLocalToolEvent } from './parseEvent.js'
 import { readServerSentEvents } from './sse.js'
 import type { CreateMessageRequest, MessageStreamEvent, MessageUsage, StopReason } from './types.js'
 
@@ -132,7 +132,7 @@ export async function* streamProviderMessage(
     if (chunk.error?.message) {
       throw new ApiError('stream', chunk.error.message, undefined, chunk.error.code)
     }
-    const step = readLocalStepEvent(chunk)
+    const step = readLocalStepEvent(chunk) ?? readLocalAgentEvent(chunk)
     if (step) {
       yield step
       continue

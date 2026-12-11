@@ -1,4 +1,5 @@
 import { BackupError, fail } from './errors.js'
+import { readLocalAgentEvent, readRecordedTool } from '../../api/parseEvent.js'
 import {
   EXPORT_FORMAT_VERSION,
   type ChatMessage,
@@ -199,6 +200,22 @@ const fragment: Read<Fragment | null> = (value) => {
 
 const message: Read<ChatMessage> = (value) => {
   const item = record(value)
+  const extension = item.pocketdsh_agent
+  const agent = typeof extension === 'object' && extension !== null ? extension as Record<string, unknown> : {}
+  const context = Array.isArray(agent.agentContext) ? agent.agentContext.flatMap((entry: unknown) => {
+    if (typeof entry !== 'object' || entry === null || !('source' in entry) || !('text' in entry) ||
+        typeof entry.source !== 'string' || typeof entry.text !== 'string') {
+      return []
+    }
+    return [{ source: entry.source, text: entry.text }]
+  }) : []
+  const tools = Array.isArray(agent.toolResults) ? agent.toolResults.map(readRecordedTool).filter((tool) => tool !== null) : []
+  const state = readLocalAgentEvent({ type: 'pocketdsh_instructions', state: agent.workspaceInstructions })
+  const notes = state?.type === 'pocketdsh_instructions' && Array.isArray(agent.instructionNotes) ?
+    agent.instructionNotes.flatMap((value: unknown) => {
+      const note = readLocalAgentEvent({ type: 'pocketdsh_instructions', state: state.state, note: value })
+      return note?.type === 'pocketdsh_instructions' && note.note ? [note.note] : []
+    }) : []
   return {
     id: count(item.id),
     parent_id: nullable(count)(item.parent_id),
@@ -217,6 +234,12 @@ const message: Read<ChatMessage> = (value) => {
     accumulated_token_usage: count(item.accumulated_token_usage),
     inserted_at: time(item.inserted_at),
     fragments: list(fragment)(item.fragments).filter((item): item is Fragment => item !== null),
+    ...(item.role === 'ASSISTANT' && (context.length || tools.length || state)
+      ? { pocketdsh_agent: {
+          agentContext: context, toolResults: tools,
+          workspaceInstructions: state?.type === 'pocketdsh_instructions' ? state.state : undefined,
+          instructionNotes: notes,
+        } } : {}),
   }
 }
 
