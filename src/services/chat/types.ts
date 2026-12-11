@@ -3,6 +3,7 @@ import type { ApiErrorKind } from '../api/client.js'
 import type { ModelSelection, ReasoningEffort } from '../modelSettings.js'
 import type {
   ChatModel,
+  ContextInjection,
   LocalToolEvent,
   MessageUsage,
   ServerToolBlock,
@@ -97,6 +98,10 @@ export type AssistantMessage = MessageBranch & {
   toolResults?: RecordedTool[]
   workspaceInstructions?: WorkspaceInstructionState
   instructionNotes?: WorkspaceInstructionNote[]
+  contextInjections?: ContextInjection[]
+  /** Timestamp of the last recorded model message or tool result. */
+  contextEventAt?: number
+  contextTimeZones?: string[]
   /** 是否允许作为续写前缀；仍需满足回复状态与内容限制。 */
   prefix: boolean
   status: ReplyStatus

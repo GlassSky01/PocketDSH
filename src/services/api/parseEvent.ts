@@ -1,4 +1,5 @@
 import type {
+  ContextInjection,
   ContentBlockDelta,
   LocalToolEvent,
   LocalStepEvent,
@@ -234,6 +235,16 @@ export const readRecordedTool = (value: unknown) => {
     outputRef: isString(value.outputRef) ? value.outputRef : undefined }
 }
 
+export const readContextInjection = (value: unknown): ContextInjection | null => {
+  if (!isRecord(value) || !isString(value.id) || !isString(value.text) || !isIndex(value.at) ||
+    !isRecord(value.source) || !isString(value.source.kind) || !isIndex(value.beforeBlock)) {
+    return null
+  }
+  return { id: value.id, text: value.text, at: value.at as number, beforeBlock: value.beforeBlock as number,
+    source: { ...value.source, kind: value.source.kind },
+    clockStep: value.source.kind === 'time-context' && isIndex(value.clockStep) ? value.clockStep as number : undefined }
+}
+
 export const readLocalAgentEvent = (value: unknown): LocalAgentEvent | null => {
   if (!isRecord(value)) {
     return null
@@ -241,6 +252,10 @@ export const readLocalAgentEvent = (value: unknown): LocalAgentEvent | null => {
   if (value.type === 'pocketdsh_result') {
     const result = readRecordedTool(value.result)
     return result && { type: value.type, result }
+  }
+  if (value.type === 'pocketdsh_context' && isRecord(value.context)) {
+    const context = readContextInjection({ ...value.context, beforeBlock: 0 })
+    return context && { type: value.type, context }
   }
   const state = value.state
   if (value.type !== 'pocketdsh_instructions' || !isRecord(state) || !isString(state.workspace) ||
@@ -280,6 +295,7 @@ export const readMessageEvent = (value: unknown): MessageStreamEvent | null => {
     case 'pocketdsh_step':
       return readLocalStepEvent(value)
     case 'pocketdsh_result':
+    case 'pocketdsh_context':
     case 'pocketdsh_instructions':
       return readLocalAgentEvent(value)
     case 'message_start':

@@ -1,5 +1,6 @@
 import { isWebUrl } from '../../utils/url.js'
 import type {
+  ContextInjection,
   ServerToolKind,
   LocalToolEvent,
   TextCitation,
@@ -66,7 +67,8 @@ export type ThinkingStep = { type: 'thinking'; key: string; text: string; runnin
 
 export type TextStep = { type: 'text'; key: string; markdown: string; final: boolean }
 
-export type Step = SearchStep | OpenStep | FindStep | ReadLinkStep | ThinkingStep | TextStep | LocalToolEvent
+export type Step = SearchStep | OpenStep | FindStep | ReadLinkStep | ThinkingStep | TextStep | LocalToolEvent |
+  { type: 'context'; injection: ContextInjection }
 
 export type ReplyView = {
   steps: Step[]
@@ -255,7 +257,38 @@ export const buildReplyView = (reply: AssistantMessage, streaming: boolean): Rep
   }
 
   const archivedBoundaries = new Set(archivedStarts)
+  const contexts = new Map<number, ContextInjection[]>()
+  const stored = reply.contextInjections ?? []
+  const legacy: ContextInjection[] = (reply.instructionNotes ?? []).filter(({ id, text }) =>
+    text && !stored.some((context) => context.id === id)).map((note) => ({
+    ...note, beforeBlock: 0, at: reply.createdAt, source: { kind: 'agent-instructions' },
+  }))
+  if (!stored.length) {
+    for (const [index, entry] of (reply.agentContext ?? []).entries()) {
+      if (entry.source === 'DSH system prompt (historical)') {
+        continue
+      }
+      legacy.push({ id: 'legacy-' + index, text: entry.text, beforeBlock: 0, at: reply.createdAt,
+        source: { kind: entry.source } })
+    }
+  }
+  for (const context of [...legacy, ...stored]) {
+    const index = Math.min(context.beforeBlock, reply.blocks.length)
+    const group = contexts.get(index) ?? []
+    group.push(context)
+    contexts.set(index, group)
+  }
+  const appendContexts = (index: number) => {
+    const group = contexts.get(index)
+    if (!group) {
+      return
+    }
+    flushText()
+    firstResponseIndex = undefined
+    group.forEach((injection) => steps.push({ type: 'context', injection }))
+  }
   reply.blocks.forEach((block, index) => {
+    appendContexts(index)
     if (archivedBoundaries.has(index)) {
       flushText()
       firstResponseIndex = undefined
@@ -377,6 +410,7 @@ export const buildReplyView = (reply: AssistantMessage, streaming: boolean): Rep
     }
   })
 
+  appendContexts(reply.blocks.length)
   flushText()
   return {
     steps,

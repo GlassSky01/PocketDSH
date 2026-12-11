@@ -332,6 +332,12 @@ export const IconThinkOutline14 = () => (
   </svg>
 )
 
+export const IconContextInjectionOutline16 = () => (
+  <svg width={16} height={16} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.25">
+    <path d="M5 2.5H3.5a1 1 0 0 0-1 1v10a1 1 0 0 0 1 1h9a1 1 0 0 0 1-1v-10a1 1 0 0 0-1-1H11M8 .5v7m-2.5-2.5L8 7.5l2.5-2.5M5.5 11h5" />
+  </svg>
+)
+
 export const IconThinkOutline16 = () => (
   <svg width={16} height={16} viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg">
     <path

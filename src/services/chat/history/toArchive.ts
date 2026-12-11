@@ -121,7 +121,7 @@ const toolFragment = (tool: ServerToolUseBlock, result: ReplyBlock | undefined):
  * 引用改由正文外的来源表示，不写入标记；
  * 本轮调用过联网能力时，剥除模型原样输出的 [citation:N]。
  */
-const assistantFragments = (message: AssistantMessage): Fragment[] => {
+const assistantFragments = (message: AssistantMessage) => {
   const { blocks } = message
   const results = new Map<string, ReplyBlock>()
   for (const block of blocks) {
@@ -131,8 +131,14 @@ const assistantFragments = (message: AssistantMessage): Fragment[] => {
   }
   const usedWeb = blocks.some((block) => block.type === 'server_tool_use')
   const fragments: Fragment[] = []
+  const anchors = new Map<number, number>()
+  const boundaries = new Set(message.contextInjections?.map(({ beforeBlock }) => beforeBlock))
   let response: { type: 'RESPONSE' | 'TEMPLATE_RESPONSE'; content: string } | undefined
-  for (const block of blocks) {
+  for (const [index, block] of blocks.entries()) {
+    if (boundaries.has(index)) {
+      anchors.set(index, fragments.length)
+      response = undefined
+    }
     if (block.type === 'text') {
       const type = block.isTemplate ? 'TEMPLATE_RESPONSE' : 'RESPONSE'
       if (!response || response.type !== type) {
@@ -165,6 +171,7 @@ const assistantFragments = (message: AssistantMessage): Fragment[] => {
       response = undefined
     }
   }
+  anchors.set(blocks.length, fragments.length)
   // 错误、拒绝提示作为模板保存，导入后仍不进上下文。
   // 正常空回复不补造提示。
   // 已有的模板直接沿用，避免反复导入导出时重复追加提示。
@@ -178,7 +185,9 @@ const assistantFragments = (message: AssistantMessage): Fragment[] => {
       fragments.push({ type: 'TEMPLATE_RESPONSE', content: notice.text })
     }
   }
-  return fragments
+  return { fragments, contextInjections: message.contextInjections?.map((item) => ({
+    ...item, beforeBlock: anchors.get(item.beforeBlock) ?? fragments.length,
+  })) }
 }
 
 const replyStatus = ({ status, stopReason }: AssistantMessage): ChatMessageStatus => {
@@ -243,6 +252,7 @@ export const toSessionFile = (original: Session, exportImage: ExportImage): Sess
       parent_id: message.parentId ? (ids.get(message.parentId) ?? null) : null,
     }
     const reply = message.role === 'assistant' ? message : firstReply.get(message.id)
+    const archived = message.role === 'assistant' ? assistantFragments(message) : undefined
     return {
       ...tree,
       role: message.role === 'user' ? 'USER' : 'ASSISTANT',
@@ -252,11 +262,15 @@ export const toSessionFile = (original: Session, exportImage: ExportImage): Sess
       accumulated_token_usage: message.role === 'user' ? 0 : contextTokens(message),
       inserted_at: iso(message.createdAt),
       fragments:
-        message.role === 'user' ? userFragments(message, exportImage) : assistantFragments(message),
-      ...(message.role === 'assistant' && (message.agentContext?.length || message.toolResults?.length || message.workspaceInstructions)
+        message.role === 'user' ? userFragments(message, exportImage) : archived?.fragments ?? [],
+      ...(message.role === 'assistant' && (message.agentContext?.length || message.toolResults?.length ||
+        message.workspaceInstructions || archived?.contextInjections?.length || message.contextEventAt !== undefined ||
+        message.contextTimeZones?.length)
         ? { pocketdsh_agent: {
             agentContext: message.agentContext, toolResults: message.toolResults,
             workspaceInstructions: message.workspaceInstructions, instructionNotes: message.instructionNotes,
+            contextInjections: archived?.contextInjections, contextEventAt: message.contextEventAt,
+            contextTimeZones: message.contextTimeZones,
           } }
         : {}),
     }

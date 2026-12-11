@@ -51,7 +51,7 @@ class WorkspaceLockVerification : Instrumentation() {
             val mode = sharedStorageMode
             if (agentContextMode) {
                 verifyAgentContext(targetContext.cacheDir)
-                report.putString("stream", "PASS: Workspace instructions, MCP discovery and call, and saved tool output.\n")
+                report.putString("stream", "PASS: Time context, workspace instructions, MCP discovery and call, and saved tool output.\n")
             } else if (mode == null) {
                 verifyAppStorage()
                 verifyWorkspaceFolder()

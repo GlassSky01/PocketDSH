@@ -98,13 +98,13 @@ const unavailable: WebFetchToolResultBlock['content'] = {
  * - 没有链接的 TOOL_OPEN 不展示；
  * - 没有对应展示的片段直接丢弃。
  */
-const toBlocks = (fragments: Fragment[], messageId: string): ReplyBlock[] => {
+const toBlocks = (fragments: Fragment[], messageId: string, offsets: number[]): ReplyBlock[] => {
   const searchKind = fragments.some(
     (item) => item.type === 'TOOL_OPEN' || item.type === 'TOOL_FIND'
   )
     ? 'deep_search'
     : 'search'
-  return fragments.flatMap((item, index): ReplyBlock[] => {
+  const convert = (item: Fragment, index: number): ReplyBlock[] => {
     const id = `history-${messageId}-${index}`
     switch (item.type) {
       case 'RESPONSE':
@@ -194,7 +194,14 @@ const toBlocks = (fragments: Fragment[], messageId: string): ReplyBlock[] => {
       default:
         return []
     }
-  })
+  }
+  const blocks: ReplyBlock[] = []
+  for (const [index, fragment] of fragments.entries()) {
+    offsets.push(blocks.length)
+    blocks.push(...convert(fragment, index))
+  }
+  offsets.push(blocks.length)
+  return blocks
 }
 
 /** 统一为正式回复状态：失败不进入上下文，未完成的按已停止处理。 */
@@ -210,7 +217,8 @@ const replyStatus: Record<ChatMessage['status'], ReplyStatus> = {
 
 const toAssistant = (message: ChatMessage): AssistantMessage => {
   const id = String(message.id)
-  const blocks = toBlocks(message.fragments, id)
+  const offsets: number[] = []
+  const blocks = toBlocks(message.fragments, id, offsets)
   const refused = message.status === 'CONTENT_FILTER'
   return {
     id,
@@ -222,6 +230,9 @@ const toAssistant = (message: ChatMessage): AssistantMessage => {
     prefix: false,
     status: replyStatus[message.status],
     ...message.pocketdsh_agent,
+    contextInjections: message.pocketdsh_agent?.contextInjections?.map((item) => ({
+      ...item, beforeBlock: offsets[item.beforeBlock] ?? blocks.length,
+    })),
     // 拒绝回复丢弃模型正文和思考，保留模板提示与工具步骤。
     ...(refused ? { stopReason: 'refusal' as const } : {}),
     blocks: refused

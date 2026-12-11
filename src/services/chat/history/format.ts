@@ -63,7 +63,8 @@ export type ChatMessage = {
   /** 按发生顺序排列 */
   fragments: Fragment[]
   pocketdsh_agent?: Pick<import('../types.js').AssistantMessage,
-    'agentContext' | 'toolResults' | 'workspaceInstructions' | 'instructionNotes'>
+    'agentContext' | 'toolResults' | 'workspaceInstructions' | 'instructionNotes' |
+    'contextInjections' | 'contextEventAt' | 'contextTimeZones'>
 }
 
 /** 用户的提问 */

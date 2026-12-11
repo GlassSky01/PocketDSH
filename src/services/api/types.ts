@@ -230,6 +230,15 @@ export type RecordedTool = {
 }
 
 export type WorkspaceInstructionNote = { id: string; text: string }
+export type ContextInjection = {
+  id: string
+  at: number
+  beforeBlock: number
+  text: string
+  source: Record<string, unknown> & { kind: string }
+  /** Time injections replay as user context, with the original sample timestamp. */
+  clockStep?: number
+}
 export type WorkspaceInstructionState = {
   workspace: string
   directories: string[]
@@ -243,6 +252,7 @@ export type WorkspaceInstructionState = {
 
 export type LocalAgentEvent =
   | { type: 'pocketdsh_result'; result: RecordedTool }
+  | { type: 'pocketdsh_context'; context: Omit<ContextInjection, 'beforeBlock'> }
   | { type: 'pocketdsh_instructions'; state: WorkspaceInstructionState; note?: WorkspaceInstructionNote }
 
 /** content_block_start 携带的初始内容块；工具块已是完整内容 */

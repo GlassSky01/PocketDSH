@@ -2,6 +2,7 @@ import { create } from 'zustand'
 import { readAndroidKey, saveAndroidKey } from './android/credentials.js'
 import { createId } from '../utils/id.js'
 import { callAndroid } from './android/bridge.js'
+import { defaultTimeContext, readTimeContextOptions, type TimeContextOptions } from './chat/timeContext.js'
 
 export type McpServer = { id: string; name: string; url: string; workspace?: string }
 export const instructionHomeIds = ['instruction-home-dsh', 'instruction-home-agents'] as const
@@ -11,11 +12,13 @@ type AgentSettings = {
   servers: McpServer[]
   instructionHomes: Partial<Record<InstructionHome, string>>
   instructionDirectories: Record<string, string>
+  timeContext: TimeContextOptions
 }
 
 export const maxMcpServers = 4
 const storageKey = 'pocket-dsh:agent.v1'
-const defaults: AgentSettings = { globalInstructions: '', servers: [], instructionHomes: {}, instructionDirectories: {} }
+const defaults: AgentSettings = { globalInstructions: '', servers: [], instructionHomes: {}, instructionDirectories: {},
+  timeContext: defaultTimeContext }
 const validInstructionDirectory = (path: string) => path === '.' || (path.length <= 1024 &&
   path.split('/').length <= 12 && path.split('/').every((part) =>
     part.trim() && part !== '.' && part !== '..' && !part.startsWith('.incoming-') && !/[\\\p{Cc}]/u.test(part)))
@@ -35,6 +38,7 @@ export const useAgentSettings = create<AgentSettings>(() => {
   try {
     const saved = JSON.parse(localStorage.getItem(storageKey) ?? 'null') as Partial<AgentSettings> | null
     return {
+      timeContext: readTimeContextOptions(saved?.timeContext),
       globalInstructions: typeof saved?.globalInstructions === 'string' ? saved.globalInstructions.slice(0, 65_536) : '',
       instructionHomes: Object.fromEntries(instructionHomeIds.flatMap((id) => {
         const name = saved?.instructionHomes?.[id]
@@ -60,6 +64,9 @@ const persist = (state: AgentSettings) => {
 
 export const saveGlobalInstructions = (text: string) =>
   persist({ ...useAgentSettings.getState(), globalInstructions: text.trim().slice(0, 65_536) })
+
+export const saveTimeContext = (options: TimeContextOptions) =>
+  persist({ ...useAgentSettings.getState(), timeContext: readTimeContextOptions(options) })
 
 export const chooseInstructionHome = async (id: InstructionHome) => {
   const response = await callAndroid<{ name: string } | { cancelled: true }>('workspace.pickFolder', { id, readOnly: true }, null)

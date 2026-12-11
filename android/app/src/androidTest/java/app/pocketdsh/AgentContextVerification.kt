@@ -72,7 +72,7 @@ internal fun verifyAgentContext(cache: File) {
     }
     val root = File(cache, "agent-fixture-${UUID.randomUUID()}").apply { check(mkdir()) }
     try {
-        val options = JSONObject("""{"openAI":false,"id":"fixture","globalInstructions":"global-guidance","mcpServers":[{"name":"test","url":"https://fixture.pocketdsh.test/mcp","token":"fixture-mcp-token"}]}""")
+        val options = JSONObject("""{"openAI":false,"id":"fixture","globalInstructions":"global-guidance","clock":{"turn":1,"firstStep":1,"refreshIntervalMs":0,"browserTimeZones":["Asia/Shanghai"]},"mcpServers":[{"name":"test","url":"https://fixture.pocketdsh.test/mcp","token":"fixture-mcp-token"}]}""")
         val events = mutableListOf<JSONObject>()
         var step = 0
         val agent = WorkspaceAgent(storage, null, File(root, "trace.jsonl"), options, {},
@@ -85,6 +85,8 @@ internal fun verifyAgentContext(cache: File) {
                     0 -> {
                         check(body.contains("global-guidance") && body.contains("root-guidance") && !body.contains("nested-guidance"))
                         check(body.split("root-guidance").size == 2)
+                        check(!request.getString("system").contains("Time sampled"))
+                        check(messages.getJSONObject(0).getString("content").contains("turn 1, step 1:"))
                         val tools = request.getJSONArray("tools").objects().map { it.getString("name") }
                         check(tools.containsAll(listOf("mcp__test__lookup", "read_mcp_resource")))
                         tool("read_workspace_file", """{"name":"sub/test.txt"}""")
@@ -93,6 +95,8 @@ internal fun verifyAgentContext(cache: File) {
                         val result = messages.getJSONObject(messages.length() - 1).getJSONArray("content")
                         check(result.getJSONObject(0).getString("content").contains("fixture-result"))
                         check(result.getJSONObject(1).getString("text").contains("nested-guidance"))
+                        check(result.getJSONObject(2).getString("text").contains("turn 1, step 2:"))
+                        check(body.contains("preceding step context:"))
                         tool("mcp__test__lookup", """{"q":"demo"}""")
                     }
                     2 -> {
@@ -110,6 +114,20 @@ internal fun verifyAgentContext(cache: File) {
             })
         check(agent.run("""{"system":"Fixture","messages":[{"role":"user","content":"Run fixture."}]}""") { events.add(JSONObject(it)) } == null)
         check(calls == listOf("initialize", "notifications/initialized", "tools/list", "tools/call"))
+        val injections = events.filter { it.optString("type") == "pocketdsh_context" }.map { it.getJSONObject("context") }
+        check(injections.map { it.getJSONObject("source").getString("kind") } ==
+            listOf("agent-instructions", "time-context", "agent-instructions", "time-context", "time-context"))
+        check(injections.filter { it.has("clockStep") }.map { it.getInt("clockStep") } == listOf(1, 2, 3))
+        val earlier = 1_000_000L
+        val clock = WorkspaceTimeContext(JSONObject().put("turn", 2).put("firstStep", 1)
+            .put("browserTimeZones", JSONArray().put("UTC").put("Asia/Shanghai")).put("timeZone", "UTC")
+            .put("lastInjectionAt", earlier).put("lastMessageAt", earlier + 1_000))
+        check(clock.sample(1, earlier + 599_999) == null)
+        val reading = checkNotNull(clock.sample(1, earlier + 600_000)).text
+        check(reading.contains("+00:00[UTC]") && reading.contains("mixed [\"Asia/Shanghai\",\"UTC\"]"))
+        check(reading.endsWith("9m 59s."))
+        check(checkNotNull(clock.sample(2, earlier)).text.endsWith("0s."))
+        verifyCompletionClock(root, storage)
         val results = events.filter { it.optString("type") == "pocketdsh_result" }.map { it.getJSONObject("result") }
         check(results.size == 2 && results.last().getBoolean("isError"))
         val ref = results.first().getString("outputRef")
@@ -168,6 +186,32 @@ internal fun verifyAgentContext(cache: File) {
     } finally {
         root.deleteRecursively()
     }
+}
+
+private fun verifyCompletionClock(root: File, storage: WorkspaceStorage) {
+    val options = JSONObject("""{"openAI":true,"id":"fixture","clock":{"turn":1,"firstStep":1,"refreshIntervalMs":0,"browserTimeZones":["UTC"]}}""")
+    val events = mutableListOf<String>()
+    var step = 0
+    val agent = WorkspaceAgent(storage, null, File(root, "completion-clock.jsonl"), options, {},
+        { error("Unexpected auxiliary request") }, { body, consume ->
+            val messages = JSONObject(body).getJSONArray("messages").objects()
+            check(messages.first().getString("content") == "Fixture")
+            if (step++ == 0) {
+                check(messages.last().getString("content").contains("turn 1, step 1:"))
+                consume("""{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call-1","function":{"name":"read_workspace_file","arguments":"{\"name\":\"AGENTS.md\"}"}}]},"finish_reason":"tool_calls"}]}""")
+            } else {
+                check(messages[messages.lastIndex - 1].getString("role") == "tool")
+                check(messages.last().getString("role") == "user")
+                check(messages.last().getString("content").contains("turn 1, step 2:"))
+                consume("""{"choices":[{"delta":{"content":"Finished"},"finish_reason":"stop"}]}""")
+            }
+            consume("[DONE]")
+            null
+        })
+    check(agent.run("""{"messages":[{"role":"system","content":"Fixture"},{"role":"user","content":"Run fixture."}]}""") {
+        events.add(it)
+    } == null)
+    check(step == 2 && events.count { it.contains("\"clockStep\"") } == 2)
 }
 
 private fun tool(name: String, args: String) =

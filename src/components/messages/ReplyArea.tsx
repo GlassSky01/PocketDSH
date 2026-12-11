@@ -31,6 +31,7 @@ import { Markdown } from '../markdown/Markdown.js'
 import { SiteThumbnails } from '../search/SiteLogo.js'
 import { toggleSearchPanel, useSearchPanel } from '../search/searchPanelState.js'
 import { ReasoningRow } from './ReasoningRow.js'
+import { ContextInjectionRow } from './ContextInjectionRow.js'
 import styles from './ReplyArea.module.css'
 
 const toolLabels: Readonly<Record<string, TranslationKey>> = {
@@ -162,7 +163,8 @@ export const ReplyArea = memo(function ReplyArea({
 const stepKey = (step: Step, index: number) =>
   step.type === 'thinking' || step.type === 'text' || step.type === 'search'
     ? step.key
-    : step.type === 'pocketdsh_tool' ? `tool-${step.id}` : `${step.type}-${index}`
+    : step.type === 'pocketdsh_tool' ? `tool-${step.id}`
+    : step.type === 'context' ? `context-${step.injection.id}` : `${step.type}-${index}`
 
 const StepItem = ({
   step,
@@ -180,8 +182,10 @@ const StepItem = ({
   nextStep?: Step
 }) => {
   const t = useTranslate()
-  const endOfTools = !nextStep || nextStep.type === 'text' || nextStep.type === 'thinking'
+  const endOfTools = !nextStep || nextStep.type === 'text' || nextStep.type === 'thinking' || nextStep.type === 'context'
   switch (step.type) {
+    case 'context':
+      return <ContextInjectionRow injection={step.injection} />
     case 'thinking':
       return <ReasoningRow key={message.id} step={step} cacheKey={`${message.id}-${step.key}`} />
     case 'text':

@@ -45,10 +45,12 @@ import {
   prepareDraftMessage,
 } from './drafts.js'
 import { createLatestReminder } from './latestReminder.js'
+import { requestClock, sampleClock } from './timeContext.js'
 import {
   applyEvent,
   canContinueReply,
   getContextRounds,
+  globalInstructionText,
   instructionReplay,
   getReplyText,
   settleReply,
@@ -1181,7 +1183,9 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
   const sharedStorage = isAndroidApp
     ? await getSharedStorageStatus().then(({ granted }) => granted, () => false)
     : false
-  const { globalInstructions, instructionHomes, instructionDirectories } = useAgentSettings.getState()
+  const { globalInstructions, instructionHomes, instructionDirectories, timeContext } = useAgentSettings.getState()
+  const clock = requestClock(timeContext, request.history, request.prefix)
+  const browserGuidance = isAndroidApp ? '' : globalInstructionText(globalInstructions)
   const mcpServers = isAndroidApp ? getMcpServers(workspaceId) : []
   const previousReplies = [...request.history, ...(request.prefix ? [request.prefix] : [])]
     .filter((message): message is AssistantMessage => message.role === 'assistant')
@@ -1193,7 +1197,7 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
     isAndroidApp && (workspaceId || sharedStorage || globalInstructions || Object.keys(instructionHomes).length ||
       instructions || mcpServers.length || outputRefs.length)
       ? { id: workspaceId, sharedStorage, compaction: contextPolicy(model), globalInstructions, mcpServers,
-          instructions, outputRefs, instructionDirectory: workspaceId ? instructionDirectories[workspaceId] : undefined }
+          instructions, outputRefs, clock, instructionDirectory: workspaceId ? instructionDirectories[workspaceId] : undefined }
       : undefined
   if (!controller.signal.aborted && !getSession(sessionId)?.title) {
     if (provider.protocol === 'deepseek' && !fileTools) {
@@ -1218,6 +1222,7 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
       : undefined,
     startedAt: Date.now(),
     durationMs: undefined,
+    contextTimeZones: clock?.browserTimeZones ?? request.prefix?.contextTimeZones,
   }
   updateReply(sessionId, reply)
   let frame = 0
@@ -1242,6 +1247,7 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
     let outgoing = compaction ? { ...request, history: compaction.recent } : request
     let summary: ContextSummary | undefined
     let overflowRetried = false
+    let directSample: ReturnType<typeof sampleClock>
     for (let attempt = 0; ; attempt += 1) {
       /** 附件补齐前出错属于上传失败，请求还没有发出 */
       let preparing = false
@@ -1296,6 +1302,22 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
         }
         updateReply(sessionId, reply)
         persist(sessionId)
+        throwIfAborted(controller.signal)
+        if (browserGuidance && !reply.contextInjections?.some(({ id }) => id === `${initial.id}:global`)) {
+          reply = applyEvent(reply, { type: 'pocketdsh_context', context: {
+            id: `${initial.id}:global`, at: Date.now(), text: browserGuidance, source: { kind: 'agent-instructions' },
+          } }, Date.now(), new Map())
+          flush()
+          persist(sessionId)
+        }
+        if (clock && !fileTools && !directSample) {
+          directSample = sampleClock(clock, clock.firstStep, Date.now())
+          if (directSample) {
+            reply = applyEvent(reply, { type: 'pocketdsh_context', context: directSample }, directSample.at, new Map())
+            flush()
+            persist(sessionId)
+          }
+        }
         const messages = toRequestMessages(
           supportsFiles
             ? prepared.history
@@ -1307,7 +1329,8 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
           initial.thinking ?? false,
           latestReminder,
           summary?.text,
-          isAndroidApp ? undefined : globalInstructions
+          isAndroidApp ? undefined : globalInstructions,
+          directSample?.text,
         )
         const events = streamProviderMessage(
           provider,
@@ -1341,7 +1364,7 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
         sentChat = true
         for await (const event of events) {
           if ((event.type === 'pocketdsh_step' || event.type === 'pocketdsh_result' ||
-            event.type === 'pocketdsh_instructions') && !fileTools) {
+            event.type === 'pocketdsh_instructions' || event.type === 'pocketdsh_context') && !fileTools) {
             continue
           }
           if (
@@ -1370,7 +1393,10 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
             titleRequests.delete(controller)
           }
           reply = applyEvent(reply, event, Date.now(), blockIndexes)
-          if (document.visibilityState === 'hidden') {
+          if (event.type === 'pocketdsh_context') {
+            flush()
+            persist(sessionId)
+          } else if (document.visibilityState === 'hidden') {
             flush()
           } else {
             frame ||= requestAnimationFrame(flush)

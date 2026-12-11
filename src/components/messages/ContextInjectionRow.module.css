@@ -1,0 +1,55 @@
+.root {
+  min-width: 0;
+}
+
+.header[aria-expanded='true'],
+.static {
+  position: relative;
+  background: transparent;
+}
+
+.static {
+  cursor: default;
+}
+
+.body {
+  box-sizing: border-box;
+  max-height: 141px;
+  margin: 4px 0 4px 22px;
+  padding: 10px 16px 12px 12px;
+  overflow: auto;
+  border-radius: 8px;
+  background: var(--dsw-alias-markdown-code-block, var(--dsw-alias-bg-base));
+  color: var(--dsw-alias-label-secondary);
+  font: 400 11px/16px var(--ds-font-family-code, monospace);
+  overflow-wrap: anywhere;
+}
+
+.body :is(pre, dd) {
+  margin: 0;
+  font: inherit;
+  white-space: pre-wrap;
+}
+
+.body :is(p, dt, li span) {
+  color: var(--dsw-alias-label-caption);
+}
+
+.body p {
+  margin: 0 0 6px;
+}
+
+.sections {
+  display: grid;
+  gap: 8px;
+  margin: 0;
+}
+
+.files {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  margin: 0 0 8px;
+  padding: 0;
+  list-style: none;
+}

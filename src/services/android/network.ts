@@ -1,5 +1,6 @@
 import { callAndroid, isAndroidApp } from './bridge.js'
 import type { WorkspaceInstructionState } from '../api/types.js'
+import type { RequestClock } from '../chat/timeContext.js'
 
 type Packet = {
   response?: { status: number; contentType: string }
@@ -25,6 +26,7 @@ export type AndroidFileTools = {
   globalInstructions?: string
   outputRefs?: string[]
   mcpServers?: { name: string; url: string; token?: string }[]
+  clock?: RequestClock
 }
 export type AndroidRequestInit = RequestInit & {
   workspace?: AndroidFileTools & { openAI: boolean }

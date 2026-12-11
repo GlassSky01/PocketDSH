@@ -190,6 +190,8 @@ export const readDshLog = (jsonl: string) => {
   let systemTokens: number | undefined
   let toolTokens: number | undefined
   let pendingContext: NonNullable<AssistantMessage['agentContext']> = []
+  let injections: NonNullable<AssistantMessage['contextInjections']> = []
+  let contextEventAt: number | undefined
   let toolResults: NonNullable<AssistantMessage['toolResults']> = []
   let turnToolMs = 0
   let attemptUsage: MessageUsage | undefined
@@ -221,6 +223,8 @@ export const readDshLog = (jsonl: string) => {
         reply.usage = addUsage(reply.usage, attemptUsage)
         reply.toolMs = turnToolMs
         if (pendingContext.length) {reply.agentContext = pendingContext}
+        if (injections.length) {reply.contextInjections = injections}
+        reply.contextEventAt = contextEventAt
         if (toolResults.length) {reply.toolResults = toolResults}
         if (stepHasToolCall) {
           reply.stopReason = 'tool_use'
@@ -241,12 +245,16 @@ export const readDshLog = (jsonl: string) => {
           status: reason === 'error' ? 'error' : 'stopped',
           usage: attemptUsage,
           agentContext: pendingContext.length ? pendingContext : undefined,
+          contextInjections: injections.length ? injections : undefined,
+          contextEventAt,
           toolResults: toolResults.length ? toolResults : undefined,
         })
       }
     }
     skippedTools += calls.size
     if (user) {pendingContext = []}
+    if (user) {injections = []}
+    contextEventAt = undefined
     toolResults = []
     user = undefined
     reply = undefined
@@ -337,10 +345,22 @@ export const readDshLog = (jsonl: string) => {
         })
       }
     } else if (event.type === 'user/message' && event.surfaceOp === 'append') {
-      const source = text(object(data.source).kind)
-      const content = list(data.content).map((block) => text(object(block).text)).filter(Boolean).join('\n')
-      if (source && content) {pendingContext.push({ source, text: content })}
+      const source = object(data.source)
+      const kind = text(source.kind)
+      const parts = list(data.content).map(object)
+      const content = parts.map((block) => text(block.text)).filter(Boolean).join('\n')
+      if (kind && (parts.length || source.form)) {
+        const clockStep = kind === 'time-context' && content
+          ? Number(/^Time sampled while preparing turn \d+, step (\d+):/.exec(content)?.[1] ?? step ?? 1) : undefined
+        injections.push({ id: 'dsh-context-' + seq, at: event.time, beforeBlock: reply?.blocks.length ?? 0,
+          text: content, source: { ...source, kind,
+            ...(parts.some(({ type }) => type !== 'text') ? { blocks: parts.filter(({ type }) => type !== 'text') } : {}) },
+          clockStep })
+        if (!clockStep && content) {pendingContext.push({ source: kind, text: content })}
+        contextEventAt = event.time
+      }
     } else if (user && event.type === 'assistant/message' && event.surfaceOp === 'append') {
+      contextEventAt = event.time
       beginAssistantStep(step)
       const blocks = list(object(data.message).content).map(object)
       reply ??= {
@@ -400,6 +420,7 @@ export const readDshLog = (jsonl: string) => {
         skippedTools++
       }
     } else if (user && event.type === 'tool/result' && event.surfaceOp === 'append') {
+      contextEventAt = event.time
       const message = object(data.message)
       const id = text(message.toolCallId)
       const started = toolStarts.get(id)

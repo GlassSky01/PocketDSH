@@ -1,5 +1,5 @@
 import { BackupError, fail } from './errors.js'
-import { readLocalAgentEvent, readRecordedTool } from '../../api/parseEvent.js'
+import { readContextInjection, readLocalAgentEvent, readRecordedTool } from '../../api/parseEvent.js'
 import {
   EXPORT_FORMAT_VERSION,
   type ChatMessage,
@@ -211,6 +211,13 @@ const message: Read<ChatMessage> = (value) => {
   }) : []
   const tools = Array.isArray(agent.toolResults) ? agent.toolResults.map(readRecordedTool).filter((tool) => tool !== null) : []
   const state = readLocalAgentEvent({ type: 'pocketdsh_instructions', state: agent.workspaceInstructions })
+  const injections = Array.isArray(agent.contextInjections)
+    ? agent.contextInjections.map(readContextInjection).filter((value) => value !== null) : []
+  const eventAt = typeof agent.contextEventAt === 'number' && Number.isSafeInteger(agent.contextEventAt) &&
+    agent.contextEventAt >= 0 ? agent.contextEventAt : undefined
+  const zones = Array.isArray(agent.contextTimeZones) ? agent.contextTimeZones.slice(0, 64).filter(
+    (zone): zone is string => typeof zone === 'string' && zone.length <= 100
+  ) : undefined
   const notes = state?.type === 'pocketdsh_instructions' && Array.isArray(agent.instructionNotes) ?
     agent.instructionNotes.flatMap((value: unknown) => {
       const note = readLocalAgentEvent({ type: 'pocketdsh_instructions', state: state.state, note: value })
@@ -234,11 +241,14 @@ const message: Read<ChatMessage> = (value) => {
     accumulated_token_usage: count(item.accumulated_token_usage),
     inserted_at: time(item.inserted_at),
     fragments: list(fragment)(item.fragments).filter((item): item is Fragment => item !== null),
-    ...(item.role === 'ASSISTANT' && (context.length || tools.length || state)
+    ...(item.role === 'ASSISTANT' && (context.length || tools.length || state || injections.length || eventAt !== undefined || zones?.length)
       ? { pocketdsh_agent: {
           agentContext: context, toolResults: tools,
           workspaceInstructions: state?.type === 'pocketdsh_instructions' ? state.state : undefined,
           instructionNotes: notes,
+          contextInjections: injections,
+          contextEventAt: eventAt,
+          contextTimeZones: zones,
         } } : {}),
   }
 }

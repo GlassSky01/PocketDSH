@@ -39,7 +39,7 @@ internal object StreamRequests {
             if (storage == null && !sharedStorage && it.optString("globalInstructions").isBlank() &&
                 (it.optJSONArray("mcpServers")?.length() ?: 0) == 0 &&
                 (it.optJSONArray("outputRefs")?.length() ?: 0) == 0 &&
-                homes.none { home -> home.identity.isNotEmpty() } && !it.has("instructions")) null else {
+                homes.none { home -> home.identity.isNotEmpty() } && !it.has("instructions") && !it.has("clock")) null else {
                 val logs = File(context.filesDir, "workspace-runs").apply { mkdirs() }
                 WorkspaceRun(storage, sharedStorage, File(logs, "$id.jsonl"), it, homes)
             }

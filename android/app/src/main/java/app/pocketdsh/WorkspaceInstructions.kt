@@ -16,7 +16,7 @@ internal class WorkspaceInstructions(
     workingDirectory: String = ".",
 ) {
     data class Home(val label: String, val identity: String, val storage: WorkspaceStorage?)
-    data class Note(val id: String, val text: String) {
+    data class Note(val id: String, val text: String, val source: JSONObject) {
         fun json() = JSONObject().put("id", id).put("text", text)
     }
     private data class File(val path: String, val scope: String, val global: Boolean, val content: String) {
@@ -103,7 +103,7 @@ internal class WorkspaceInstructions(
         remember(rendered.represented)
         excluded.addAll(candidates.flatten().filter { it.first().path !in visible }.flatten().map { it.path })
         directories.retainAll(tracked)
-        return note(rendered.text).also { baseline = it.id }
+        return note(rendered, true).also { baseline = it.id }
     }
 
     fun reconcile(): Note? {
@@ -132,7 +132,7 @@ internal class WorkspaceInstructions(
         if (rendered.represented.isEmpty()) return null
         remember(rendered.represented)
         directories.retainAll(tracked)
-        return note(rendered.text)
+        return note(rendered, false)
     }
 
     fun state() = JSONObject().put("workspace", workspace).put("identity", identity).put("baseline", baseline)
@@ -140,7 +140,15 @@ internal class WorkspaceInstructions(
         .put("tracked", JSONArray(tracked.filter { it.isNotEmpty() }))
         .put("files", JSONObject(visible)).put("excluded", JSONArray(excluded.toList()))
 
-    private fun note(text: String) = Note(UUID.randomUUID().toString(), text).also { last = it.id }
+    private fun note(rendered: Rendered, baseline: Boolean): Note {
+        val changes = rendered.represented.map { (file, action) ->
+            JSONObject().put("path", file.path).put("action", if (action == "baseline") "set" else action)
+                .put("digest", file.digest)
+        }
+        val source = JSONObject().put("kind", "agent-instructions").put("form", "instructions")
+            .put("baseline", baseline).put("changes", JSONArray(changes))
+        return Note(UUID.randomUUID().toString(), rendered.text, source).also { last = it.id }
+    }
 
     private fun remember(changes: List<Change>) {
         for ((file, action) in changes) {

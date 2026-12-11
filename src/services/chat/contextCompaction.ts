@@ -63,6 +63,7 @@ const roundTokens = ([user, reply]: Round, supportsFiles: boolean) =>
   textTokens(getReplyText(reply)) +
   textTokens(renderAgentHistory(reply)) +
   (reply.instructionNotes?.reduce((sum, note) => sum + textTokens(note.text), 0) ?? 0) +
+  (reply.contextInjections?.reduce((sum, note) => sum + (note.clockStep ? textTokens(note.text) : 0), 0) ?? 0) +
   textTokens(reply.latestReminder ?? '') +
   reply.blocks.filter(
     (block) => block.type === 'web_fetch_tool_result' && block.kind === 'read_link'

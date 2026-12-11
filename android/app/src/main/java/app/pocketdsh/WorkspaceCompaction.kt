@@ -41,7 +41,22 @@ internal class WorkspaceCompaction(
     }
 
     fun appendInstruction(text: String) {
-        val user = question.first { it.optString("role") == "user" }
+        appendContext(question.first { it.optString("role") == "user" }, text)
+    }
+
+    fun appendClock(text: String) {
+        val exchange = exchanges.lastOrNull()
+        if (exchange == null) {
+            appendInstruction(text)
+        } else if (openAI) {
+            exchanges[exchanges.lastIndex] = exchange + JSONObject().put("role", "user").put("content", text)
+            publish()
+        } else {
+            appendContext(exchange.last(), text)
+        }
+    }
+
+    private fun appendContext(user: JSONObject, text: String) {
         val parts = user.optJSONArray("content")
         if (parts != null) parts.put(JSONObject().put("type", "text").put("text", text))
         else user.put("content", user.optString("content") + "\n\n" + text)

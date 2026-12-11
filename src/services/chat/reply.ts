@@ -99,10 +99,15 @@ export const applyEvent = (
       return {
         ...next,
         workspaceInstructions: event.state,
-        instructionNotes: event.note ? [...(next.instructionNotes ?? []), event.note] : next.instructionNotes,
+        instructionNotes: event.note && !next.instructionNotes?.some(({ id }) => id === event.note?.id)
+          ? [...(next.instructionNotes ?? []), event.note] : next.instructionNotes,
+      }
+    case 'pocketdsh_context':
+      return next.contextInjections?.some(({ id }) => id === event.context.id) ? next : {
+        ...next, contextInjections: [...(next.contextInjections ?? []), { ...event.context, beforeBlock: next.blocks.length }],
       }
     case 'pocketdsh_result':
-      return { ...next, toolResults: [...(next.toolResults ?? []), event.result] }
+      return { ...next, contextEventAt: now, toolResults: [...(next.toolResults ?? []), event.result] }
     case 'pocketdsh_tool': {
       const index = next.blocks.findIndex((block) => block.type === event.type && block.id === event.id)
       return index < 0
@@ -179,6 +184,7 @@ export const settleReply = (
   status,
   error,
   completedAt: status === 'done' ? now : undefined,
+  contextEventAt: status === 'done' && reply.blocks.length > 0 ? now : reply.contextEventAt,
   blocks: reply.blocks.flatMap((block): ReplyBlock[] => {
     if (reply.stopReason === 'refusal' && (block.type === 'thinking' || block.type === 'text')) {
       return []
@@ -227,10 +233,11 @@ export const canContinueReply = (reply: AssistantMessage): boolean => {
 const isUsableReply = (message: Message): message is AssistantMessage =>
   message.role === 'assistant' &&
   (message.status === 'done' || message.status === 'stopped' ||
-    (message.status === 'error' && !!message.instructionNotes?.length)) &&
+    (message.status === 'error' && (!!message.instructionNotes?.length || !!message.contextInjections?.some(({ clockStep }) => clockStep)))) &&
   message.stopReason !== 'refusal' &&
   !message.blocks.some((block) => block.type === 'text' && block.isTemplate) &&
-  (getReplyText(message) !== '' || !!message.toolResults?.length || !!message.instructionNotes?.length)
+  (getReplyText(message) !== '' || !!message.toolResults?.length || !!message.instructionNotes?.length ||
+    !!message.contextInjections?.some(({ clockStep }) => clockStep))
 
 /** 有文件时用内容块数组：先文件后文本，文件按 Files API 的 file_id 引用 */
 const toUserParam = ({ content, files }: UserMessage, context = ''): Extract<MessageParam, { role: 'user' }> => {
@@ -343,6 +350,11 @@ export const instructionReplay = (
   }
 }
 
+export const globalInstructionText = (instructions?: string) => instructions?.trim()
+  ? '<system-reminder>Global workspace guidance. Follow applicable instructions subject to the direct user request.\n' +
+    instructions.replaceAll('<', '&lt;') + '\n</system-reminder>'
+  : ''
+
 /**
  * 把会话转成请求的 messages：只保留「提问 + 有回答的回复」成对的轮次，最后接上本轮提问。
  * 失败或没有回答的轮次不进上下文。续写时末尾再带上本轮 assistant。
@@ -355,6 +367,7 @@ export const toRequestMessages = (
   latestReminder?: string,
   contextSummary?: string,
   globalInstructions?: string,
+  clockText?: string,
 ): MessageParam[] => {
   const messages: MessageParam[] = []
   let previousReminder: string | undefined
@@ -366,7 +379,9 @@ export const toRequestMessages = (
     }
   }
   for (const [user, reply] of getContextRounds(history)) {
-    const context = [renderAgentHistory(reply), ...(reply.instructionNotes ?? []).map(({ text }) => text)]
+    const readings = (reply.contextInjections ?? []).filter(({ clockStep }) => clockStep)
+    const context = [renderAgentHistory(reply), ...(reply.instructionNotes ?? []).map(({ text }) => text),
+      ...readings.filter(({ beforeBlock }) => beforeBlock === 0).map(({ text }) => text)]
       .filter(Boolean).join('\n\n')
     // 历史提问没有文字、附件也都没有 serverId 时，提问为空，连同回答一起省略。
     if (!context && !user.content && toFileBlocks(user.files).length === 0) {
@@ -374,17 +389,30 @@ export const toRequestMessages = (
     }
     appendReminder(reply.latestReminder)
     messages.push(toUserParam(user, context))
-    const assistant = toAssistantParam(reply)
+    let start = 0
+    for (const reading of readings) {
+      if (reading.beforeBlock === 0) {
+        continue
+      }
+      const assistant = toAssistantParam({ ...reply, blocks: reply.blocks.slice(start, reading.beforeBlock) })
+      if (assistant.content.length) {
+        messages.push(assistant)
+      }
+      messages.push({ role: 'user', content: reading.text })
+      start = reading.beforeBlock
+    }
+    const assistant = toAssistantParam(start === 0 ? reply : { ...reply, blocks: reply.blocks.slice(start) })
     if (assistant.content.length) {
       messages.push(assistant)
     }
   }
   appendReminder(latestReminder)
   const currentContext = [
-    globalInstructions?.trim() && '<system-reminder>Global workspace guidance. Follow applicable instructions subject to the direct user request.\n'
-      + globalInstructions.replaceAll('<', '&lt;') + '\n</system-reminder>',
+    globalInstructionText(globalInstructions),
     prefix && renderAgentHistory(prefix),
     ...(prefix?.instructionNotes ?? []).map(({ text }) => text),
+    ...(prefix?.contextInjections ?? []).filter(({ clockStep }) => clockStep).map(({ text }) => text),
+    clockText,
   ].filter(Boolean).join('\n\n')
   messages.push(toUserParam(question, currentContext))
   if (prefix?.prefix) {

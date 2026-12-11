@@ -2,9 +2,10 @@ import { useState } from 'react'
 import { useTranslate } from '../../i18n/index.js'
 import { isAndroidApp } from '../../services/android/bridge.js'
 import { chooseInstructionHome, clearInstructionHome, getMcpToken, instructionHomeIds, maxMcpServers,
-  removeMcpServer, saveGlobalInstructions, saveInstructionDirectory, saveMcpServer,
+  removeMcpServer, saveGlobalInstructions, saveInstructionDirectory, saveMcpServer, saveTimeContext,
   useAgentSettings, type McpServer } from '../../services/agentSettings.js'
 import { useWorkspaceSettings } from '../../services/workspaceSettings.js'
+import { resolveTimeZone } from '../../services/chat/timeContext.js'
 import { showToast } from '../base/toastState.js'
 import styles from './ModelsSettings.module.css'
 
@@ -17,6 +18,7 @@ export const AgentSettings = () => {
   const workspaces = useWorkspaceSettings((state) => state.custom)
   return (
     <section className={styles.section}>
+      <TimeContextSettings />
       <form className={styles.editor} onSubmit={(event) => {
         event.preventDefault()
         try {
@@ -85,6 +87,50 @@ export const AgentSettings = () => {
         </>
       ) : null}
     </section>
+  )
+}
+
+const TimeContextSettings = () => {
+  const t = useTranslate()
+  const saved = useAgentSettings((state) => state.timeContext)
+  const [enabled, setEnabled] = useState(saved.enabled)
+  const [interval, setIntervalDraft] = useState(String(saved.refreshIntervalMs))
+  const [zone, setZone] = useState(saved.timeZone ?? '')
+  return (
+    <form className={styles.editor} onSubmit={(event) => {
+      event.preventDefault()
+      try {
+        const refreshIntervalMs = Number(interval)
+        const timeZone = zone.trim() ? resolveTimeZone(zone.trim()) : undefined
+        if (!interval || !Number.isSafeInteger(refreshIntervalMs) || refreshIntervalMs < 0) {
+          throw new Error('Invalid refresh interval')
+        }
+        saveTimeContext({ enabled, refreshIntervalMs, timeZone })
+        setZone(timeZone ?? '')
+      } catch {
+        showToast({ type: 'error', key: 'agentTimeContextInvalid' })
+      }
+    }}>
+      <label className={styles.presetChoice}>
+        <input type="checkbox" checked={enabled} onChange={(event) => setEnabled(event.target.checked)} />
+        {t('agentTimeContext')}
+      </label>
+      <label className={styles.field}>
+        <span>{t('agentTimeContextInterval')}</span>
+        <input type="number" min={0} step={1} value={interval} required
+          onChange={(event) => setIntervalDraft(event.target.value)} />
+      </label>
+      <label className={styles.field}>
+        <span>{t('agentTimeContextZone')}</span>
+        <input value={zone} maxLength={100} placeholder="Asia/Shanghai"
+          onChange={(event) => setZone(event.target.value)} />
+      </label>
+      <div className={styles.rowActions}>
+        <button type="submit" className={styles.primaryButton} disabled={
+          saved.enabled === enabled && String(saved.refreshIntervalMs) === interval && (saved.timeZone ?? '') === zone
+        }>{t('presetSave')}</button>
+      </div>
+    </form>
   )
 }
 

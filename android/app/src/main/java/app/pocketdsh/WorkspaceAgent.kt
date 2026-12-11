@@ -85,6 +85,7 @@ internal class WorkspaceAgent(
             request.remove("tools")
         }
         val context = WorkspaceCompaction(request, openAI, options.optJSONObject("compaction"), ensureActive, stream)
+        val clock = options.optJSONObject("clock")?.let(::WorkspaceTimeContext)
         val priorNotes = options.optJSONArray("instructionNotes")
         val requiredNotes = mutableListOf<String>()
         for (index in 0 until (priorNotes?.length() ?: 0)) {
@@ -106,9 +107,21 @@ internal class WorkspaceAgent(
 
         var blockOffset = 0
         val usage = JSONObject()
+        fun publishInstructions(always: Boolean = false) {
+            if (instructionEnabled && (always || pendingNote != null)) {
+                emitInstructions(instructions, pendingNote, emit)
+                pendingNote = null
+            }
+        }
         repeat(12) { step ->
             context.prepare()
             restoreCompactedInstructions()
+            ensureActive()
+            publishInstructions(always = step == 0)
+            clock?.sample(clock.firstStep + step)?.let { reading ->
+                context.appendClock(reading.text)
+                emit(reading.event().toString())
+            }
             var turn = WorkspaceTurn(openAI, blockOffset, emit)
             val error = try {
                 stream(request.toString(), turn::accept)
@@ -118,6 +131,7 @@ internal class WorkspaceAgent(
                     throw error
                 }
                 restoreCompactedInstructions()
+                publishInstructions()
                 turn = WorkspaceTurn(openAI, blockOffset, emit)
                 stream(request.toString(), turn::accept)?.let { return it }
                 null
@@ -127,14 +141,11 @@ internal class WorkspaceAgent(
                     return error
                 }
                 restoreCompactedInstructions()
+                publishInstructions()
                 turn = WorkspaceTurn(openAI, blockOffset, emit)
                 stream(request.toString(), turn::accept)?.let { return it }
             }
             val message = turn.assistant()
-            if (instructionEnabled && (step == 0 || pendingNote != null)) {
-                emitInstructions(instructions, pendingNote, emit)
-                pendingNote = null
-            }
             turn.publishMetrics(if (existing.length() == 0) 0 else WorkspaceCompaction.tokens(existing))
             for (key in turn.usage.keys()) {
                 usage.put(key, usage.optLong(key) + turn.usage.getLong(key))
@@ -239,9 +250,14 @@ internal class WorkspaceAgent(
         return AgentResponse(422, "application/json", JSONObject().put("error", JSONObject().put("message", "The workspace task reached its model-step limit.")).toString())
     }
 
-    private fun emitInstructions(instructions: WorkspaceInstructions, note: WorkspaceInstructions.Note?, emit: (String) -> Unit) =
+    private fun emitInstructions(instructions: WorkspaceInstructions, note: WorkspaceInstructions.Note?, emit: (String) -> Unit) {
         emit(JSONObject().put("type", "pocketdsh_instructions").put("state", instructions.state())
             .put("note", note?.json()).toString())
+        if (note != null && note.text.isNotBlank()) {
+            emit(JSONObject().put("type", "pocketdsh_context").put("context", note.json()
+                .put("at", System.currentTimeMillis()).put("source", note.source)).toString())
+        }
+    }
 
     private fun textBlock(text: String) = JSONObject().put("type", "text").put("text", text)
 
