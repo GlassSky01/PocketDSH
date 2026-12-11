@@ -3,6 +3,7 @@ import type {
   ContextInjection,
   ServerToolKind,
   LocalToolEvent,
+  RecordedTool,
   TextCitation,
   WebFetchToolResultBlock,
   WebSearchResult,
@@ -67,7 +68,9 @@ export type ThinkingStep = { type: 'thinking'; key: string; text: string; runnin
 
 export type TextStep = { type: 'text'; key: string; markdown: string; final: boolean }
 
-export type Step = SearchStep | OpenStep | FindStep | ReadLinkStep | ThinkingStep | TextStep | LocalToolEvent |
+export type LocalToolStep = LocalToolEvent & { result?: RecordedTool }
+
+export type Step = SearchStep | OpenStep | FindStep | ReadLinkStep | ThinkingStep | TextStep | LocalToolStep |
   { type: 'context'; injection: ContextInjection }
 
 export type ReplyView = {
@@ -197,6 +200,10 @@ const reasoningDisplayText = (text: string) => {
 
 export const buildReplyView = (reply: AssistantMessage, streaming: boolean): ReplyView => {
   const results = new Map<string, WebSearchToolResultBlock | WebFetchToolResultBlock>()
+  const toolResults = reply.toolResults ?? []
+  const activityResults = new Map(toolResults.flatMap((result) =>
+    result.activityId ? [[result.activityId, result] as const] : []))
+  const legacyResults = toolResults.filter(({ activityId }) => !activityId)
   for (const block of reply.blocks) {
     if (block.type === 'web_search_tool_result' || block.type === 'web_fetch_tool_result') {
       results.set(block.tool_use_id, block)
@@ -207,8 +214,8 @@ export const buildReplyView = (reply: AssistantMessage, streaming: boolean): Rep
   const searchResults: Source[] = []
   const steps: Step[] = []
   const archivedStarts = reply.assistantStepStarts
-  const lastStepStart = archivedStarts?.at(-1) ??
-    reply.blocks.findLastIndex((block) => block.type === 'pocketdsh_tool') + 1
+  const lastToolIndex = reply.blocks.findLastIndex((block) => block.type === 'pocketdsh_tool')
+  const lastStepStart = archivedStarts?.at(-1) ?? lastToolIndex + 1
   // DSH identifies the final reply by the assistant step, regardless of the number of text blocks.
   const hasFinalStep = !streaming && reply.status === 'done' && reply.stopReason !== 'tool_use'
   const currentText: string[] = []
@@ -287,7 +294,23 @@ export const buildReplyView = (reply: AssistantMessage, streaming: boolean): Rep
     firstResponseIndex = undefined
     group.forEach((injection) => steps.push({ type: 'context', injection }))
   }
+  // Older DSH imports and backups kept generic results without their timeline positions.
+  const appendImportedTools = (index: number) => {
+    if (lastToolIndex >= 0 || index !== lastStepStart || !legacyResults.length) {
+      return
+    }
+    flushText()
+    firstResponseIndex = undefined
+    for (const [position, result] of legacyResults.entries()) {
+      if (result.name === 'web_search' || result.name === 'web_fetch') {
+        continue
+      }
+      steps.push({ type: 'pocketdsh_tool', id: `imported-tool-${position}`, name: result.name,
+        status: result.isError ? 'failed' : 'done', result })
+    }
+  }
   reply.blocks.forEach((block, index) => {
+    appendImportedTools(index)
     appendContexts(index)
     if (archivedBoundaries.has(index)) {
       flushText()
@@ -325,7 +348,15 @@ export const buildReplyView = (reply: AssistantMessage, streaming: boolean): Rep
     if (block.type === 'pocketdsh_tool') {
       flushText()
       firstResponseIndex = undefined
-      steps.push(block)
+      // Older Android logs use a step-prefixed ID for the row and a provider ID for the result.
+      const resultId = block.id.replace(/^\d+:/, '')
+      const activityResult = activityResults.get(block.id)
+      const legacyIndex = !activityResult && block.status !== 'wip'
+        ? legacyResults.findIndex((result) => result.id === resultId && result.name === block.name &&
+          result.isError === (block.status === 'failed'))
+        : -1
+      const result = activityResult ?? (legacyIndex < 0 ? undefined : legacyResults.splice(legacyIndex, 1)[0])
+      steps.push({ ...block, status: result ? (result.isError ? 'failed' : 'done') : block.status, result })
       return
     }
     if (block.type !== 'server_tool_use') {
@@ -410,6 +441,7 @@ export const buildReplyView = (reply: AssistantMessage, streaming: boolean): Rep
     }
   })
 
+  appendImportedTools(reply.blocks.length)
   appendContexts(reply.blocks.length)
   flushText()
   return {

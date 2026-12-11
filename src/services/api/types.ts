@@ -200,13 +200,14 @@ export type MessageUsage = {
   server_tool_use?: { web_search_requests: number; tool_search: number }
 }
 
-/** Android 本地工具的展示事件，只传工具名称和状态。 */
+/** 本地工具的展示事件，结果通过 RecordedTool 保存。 */
 export type LocalToolEvent = {
   type: 'pocketdsh_tool'
   id: string
   name: string
   status: 'wip' | 'done' | 'failed'
   durationMs?: number
+  input?: string
 }
 
 export type StepMetrics = {
@@ -222,6 +223,7 @@ export type LocalStepEvent = { type: 'pocketdsh_step'; metrics: StepMetrics }
 
 export type RecordedTool = {
   id: string
+  activityId?: string
   name: string
   input: string
   output: string

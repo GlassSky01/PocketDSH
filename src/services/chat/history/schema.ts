@@ -1,5 +1,5 @@
 import { BackupError, fail } from './errors.js'
-import { readContextInjection, readLocalAgentEvent, readRecordedTool } from '../../api/parseEvent.js'
+import { readContextInjection, readLocalAgentEvent, readLocalToolEvent, readRecordedTool } from '../../api/parseEvent.js'
 import {
   EXPORT_FORMAT_VERSION,
   type ChatMessage,
@@ -150,6 +150,10 @@ const readFragment: Read<Fragment> = (value) => {
         ...('pattern' in item ? { pattern: string(item.pattern) } : {}),
         ...toolMetadata(item),
       }
+    case 'POCKETDSH_TOOL': {
+      const activity = readLocalToolEvent(item.activity)
+      return activity ? { type, activity } : invalid()
+    }
     case 'READ_LINK':
       return {
         type,

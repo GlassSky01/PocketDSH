@@ -207,6 +207,7 @@ export const readLocalToolEvent = (value: unknown): LocalToolEvent | null => {
     name: value.name,
     status: value.status as LocalToolEvent['status'],
     durationMs: isIndex(value.durationMs) ? value.durationMs as number : undefined,
+    input: isString(value.input) ? value.input : undefined,
   }
 }
 
@@ -232,6 +233,7 @@ export const readRecordedTool = (value: unknown) => {
     return null
   }
   return { id: value.id, name: value.name, input: value.input, output: value.output, isError: value.isError,
+    activityId: isString(value.activityId) ? value.activityId : undefined,
     outputRef: isString(value.outputRef) ? value.outputRef : undefined }
 }
 

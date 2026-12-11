@@ -175,8 +175,10 @@ internal class WorkspaceAgent(
             var touched = false
             for (call in calls) {
                 ensureActive()
+                val activityId = "$step:${call.id}"
+                val input = utf8Prefix(call.args?.toString() ?: "{}", 4096)
                 val activity = JSONObject().put("type", "pocketdsh_tool")
-                    .put("id", "$step:${call.id}").put("name", call.name)
+                    .put("id", activityId).put("name", call.name).put("input", input)
                 emit(activity.put("status", "wip").toString())
                 val toolStartedAt = SystemClock.elapsedRealtime()
                 val result = runCatching {
@@ -220,8 +222,8 @@ internal class WorkspaceAgent(
                     }
                 }
                 emit(JSONObject().put("type", "pocketdsh_result").put("result", JSONObject()
-                    .put("id", call.id).put("name", call.name)
-                    .put("input", utf8Prefix(call.args?.toString() ?: "{}", 4096))
+                    .put("id", call.id).put("activityId", activityId).put("name", call.name)
+                    .put("input", input)
                     .put("output", preview.text).put("isError", toolOutput.isError)
                     .put("outputRef", preview.ref)).toString())
                 val trace = JSONObject().put("step", step + 1).put("tool", call.name).put("ok", !toolOutput.isError)

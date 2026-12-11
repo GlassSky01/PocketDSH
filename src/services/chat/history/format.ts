@@ -196,6 +196,7 @@ export type ToolImageSearchFragment = {
 }
 
 export type Fragment =
+  | { type: 'POCKETDSH_TOOL'; activity: import('../../api/types.js').LocalToolEvent }
   | RequestFragment
   | ResponseFragment
   | ThinkFragment

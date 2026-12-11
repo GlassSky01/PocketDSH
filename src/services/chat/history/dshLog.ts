@@ -90,6 +90,8 @@ const toolOutput = (message: ObjectValue) => {
       ? { type: block.type, omitted: 'Binary data' } : block))
 }
 
+const resultCallId = (message: ObjectValue) => text(object(message.source).callId) || text(message.toolCallId)
+
 const webBlocks = (call: ToolCall, result: ObjectValue): ReplyBlock[] => {
   const id = 'dsh-web-' + call.index
   const meta = object(result.meta)
@@ -425,7 +427,7 @@ export const readDshLog = (jsonl: string) => {
     } else if (user && event.type === 'tool/result' && event.surfaceOp === 'append') {
       contextEventAt = event.time
       const message = object(data.message)
-      const id = text(message.toolCallId)
+      const id = resultCallId(message)
       const started = toolStarts.get(id)
       if (started !== undefined) {
         turnToolMs += Math.max(0, event.time - started)
@@ -433,18 +435,28 @@ export const readDshLog = (jsonl: string) => {
       }
       const call = calls.get(id)
       if (call) {
-        const result = { id, name: call.name, input: JSON.stringify(call.args), output: toolOutput(message),
-          isError: message.isError === true }
+        const web = webBlocks(call, data)
+        const activityId = reply && !web.length ? 'dsh-tool-' + call.index : undefined
+        const result = { id, activityId, name: call.name, input: JSON.stringify(call.args),
+          output: toolOutput(message), isError: message.isError === true }
         toolResults.push(result)
         resultNodes.set(seq, result)
-        if (reply) {reply.blocks.push(...webBlocks(call, data))}
+        if (reply) {
+          if (activityId) {
+            reply.blocks.push({ type: 'pocketdsh_tool', id: activityId, name: call.name,
+              status: result.isError ? 'failed' : 'done',
+              durationMs: started === undefined ? undefined : Math.max(0, event.time - started) })
+          } else {
+            reply.blocks.push(...web)
+          }
+        }
         calls.delete(id)
       }
     } else if (event.type === 'tool/result' && object(event.surfaceOp).op === 'replace') {
       const { startSeq, endSeq } = object(event.surfaceOp)
       const result = startSeq === endSeq ? resultNodes.get(Number(startSeq)) : undefined
       const message = object(data.message)
-      if (result && result.id === text(message.toolCallId)) {
+      if (result && result.id === resultCallId(message)) {
         result.output = toolOutput(message)
         resultNodes.delete(Number(startSeq))
         resultNodes.set(seq, result)

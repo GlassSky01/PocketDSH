@@ -107,6 +107,8 @@ const toBlocks = (fragments: Fragment[], messageId: string, offsets: number[]): 
   const convert = (item: Fragment, index: number): ReplyBlock[] => {
     const id = `history-${messageId}-${index}`
     switch (item.type) {
+      case 'POCKETDSH_TOOL':
+        return [item.activity]
       case 'RESPONSE':
         return [{ type: 'text', text: item.content }]
       case 'TEMPLATE_RESPONSE':

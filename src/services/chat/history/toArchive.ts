@@ -163,7 +163,9 @@ const assistantFragments = (message: AssistantMessage) => {
               },
             ]
           : []
-        : block.type === 'server_tool_use'
+        : block.type === 'pocketdsh_tool'
+          ? [{ type: 'POCKETDSH_TOOL', activity: block }]
+          : block.type === 'server_tool_use'
           ? toolFragment(block, results.get(block.id))
           : []
     if (converted.length > 0) {

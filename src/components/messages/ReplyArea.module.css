@@ -214,6 +214,66 @@
   overflow: hidden;
 }
 
+.toolToggle {
+  display: flex;
+  align-items: center;
+  max-width: 100%;
+  min-height: 28px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+
+  > svg {
+    flex: none;
+    margin-left: 6px;
+  }
+
+  &[aria-expanded='true'] > svg {
+    transform: rotate(180deg);
+  }
+}
+
+.toolName {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.toolDetails {
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  margin: 0 0 4px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--dsw-alias-markdown-code-block, var(--dsw-alias-bg-base));
+  font: var(--dsw-font-xs-13);
+
+  dt {
+    color: var(--dsw-alias-label-tertiary);
+  }
+
+  dd {
+    margin: 4px 0 0;
+  }
+
+  dd + dt {
+    margin-top: 8px;
+  }
+
+  pre {
+    max-height: 160px;
+    margin: 0;
+    overflow: auto;
+    font: 400 11px/16px var(--ds-font-family-code, monospace);
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
+}
+
 .intro {
   display: inline-block;
   margin-right: 6px;

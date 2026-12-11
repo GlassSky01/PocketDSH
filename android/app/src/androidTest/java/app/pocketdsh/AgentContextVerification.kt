@@ -131,6 +131,12 @@ internal fun verifyAgentContext(cache: File) {
         verifyRuntimeSnapshots(storage)
         val results = events.filter { it.optString("type") == "pocketdsh_result" }.map { it.getJSONObject("result") }
         check(results.size == 2 && results.last().getBoolean("isError"))
+        val activities = events.filter { it.optString("type") == "pocketdsh_tool" && it.optString("status") == "wip" }
+        check(activities.size == results.size)
+        for ((activity, result) in activities.zip(results)) {
+            check(activity.getString("id") == result.getString("activityId"))
+            check(activity.getString("input") == result.getString("input"))
+        }
         val ref = results.first().getString("outputRef")
         val output = WorkspaceToolOutputs(File(root, "outputs"), JSONArray().put(ref))
         val page = JSONObject(output.read(JSONObject().put("reference", ref).put("offset", "0")))

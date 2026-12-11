@@ -1,6 +1,6 @@
 import { useTranslate, type TranslationKey } from '../../i18n/index.js'
 import clsx from 'clsx'
-import { memo, useEffect, useState, type ReactNode } from 'react'
+import { memo, useEffect, useId, useState, type ReactNode } from 'react'
 import {
   IconBrowseOutline16,
   IconBrowseWarningOutline16,
@@ -17,6 +17,7 @@ import {
   isDeepSearchKind,
   isImageSearchKind,
   type FindStep,
+  type LocalToolStep,
   type OpenStep,
   type PageItem,
   type ReadLinkStep,
@@ -181,7 +182,6 @@ const StepItem = ({
   textLoading: boolean
   nextStep?: Step
 }) => {
-  const t = useTranslate()
   const endOfTools = !nextStep || nextStep.type === 'text' || nextStep.type === 'thinking' || nextStep.type === 'context'
   switch (step.type) {
     case 'context':
@@ -207,28 +207,69 @@ const StepItem = ({
       return <FindRow step={step} isLast={endOfTools} />
     case 'read_link':
       return <ReadLinkRow step={step} isLast={endOfTools} />
-    case 'pocketdsh_tool': {
-      const running = step.status === 'wip' && streaming
-      const status = step.status === 'done' ? 'processToolDone'
-        : step.status === 'failed' ? 'processToolFailed'
-        : running ? 'processToolRunning' : 'processToolStopped'
-      const label = Object.hasOwn(toolLabels, step.name)
-        ? t(toolLabels[step.name])
-        : step.name.replaceAll('_', ' ')
-      return (
-        <ToolRow
-          icon={step.status === 'done' ? <IconCheckedOutline14 />
-            : step.status === 'failed' ? <IconCloseFill14 /> : <IconBrowseOutline16 />}
-          isLast={endOfTools}
-        >
-          <span className={clsx(styles.intro, running && styles.shimmer)}>{t(status)}</span>
-          <span>{label}</span>
-        </ToolRow>
-      )
-    }
+    case 'pocketdsh_tool':
+      return <LocalToolRow step={step} streaming={streaming} isLast={endOfTools} />
     default:
       return null
   }
+}
+
+const displayToolText = (value: string) => {
+  if (value.length > 16_384) {
+    return value.slice(0, 16_384) + '\n…'
+  }
+  try {
+    const data: unknown = JSON.parse(value)
+    if (data !== null && typeof data === 'object') {
+      return JSON.stringify(data, null, 2)
+    }
+  } catch {
+    // Plain text and partial arguments are displayed as received.
+  }
+  return value
+}
+
+const LocalToolRow = ({ step, streaming, isLast }: { step: LocalToolStep; streaming: boolean; isLast: boolean }) => {
+  const t = useTranslate()
+  const [open, setOpen] = useState(false)
+  const id = useId()
+  const input = step.result?.input ?? step.input
+  const running = step.status === 'wip' && streaming
+  const status = step.status === 'done' ? 'processToolDone'
+    : step.status === 'failed' ? 'processToolFailed'
+    : running ? 'processToolRunning' : 'processToolStopped'
+  const label = Object.hasOwn(toolLabels, step.name) ? t(toolLabels[step.name]) : step.name.replaceAll('_', ' ')
+  const heading = <>
+    <span className={clsx(styles.intro, running && styles.shimmer)}>{t(status)}</span>
+    <span className={styles.toolName} title={step.name}>{label}</span>
+  </>
+  return (
+    <ToolRow
+      icon={step.status === 'done' ? <IconCheckedOutline14 />
+        : step.status === 'failed' ? <IconCloseFill14 /> : <IconBrowseOutline16 />}
+      isLast={isLast}
+    >
+      {input !== undefined || step.result ? (
+        <button className={styles.toolToggle} type="button" aria-expanded={open} aria-controls={id}
+          onClick={() => setOpen((value) => !value)}>
+          {heading}
+          <IconChevronDownOutline14 />
+        </button>
+      ) : heading}
+      {open ? (
+        <dl id={id} className={styles.toolDetails}>
+          {input === undefined ? null : <>
+            <dt>{t('processToolInput')}</dt>
+            <dd><pre tabIndex={0}>{displayToolText(input)}</pre></dd>
+          </>}
+          {step.result ? <>
+            <dt>{t('processToolOutput')}</dt>
+            <dd><pre tabIndex={0}>{displayToolText(step.result.output) || t('processToolEmptyOutput')}</pre></dd>
+          </> : null}
+        </dl>
+      ) : null}
+    </ToolRow>
+  )
 }
 
 /** 搜索：普通搜索为「已阅读 N 个网页」，边想边搜为「搜索到 N 个网页」，点击打开搜索结果 */

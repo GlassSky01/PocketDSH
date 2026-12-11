@@ -29,7 +29,9 @@ export const ContextInjectionRow = memo(function ContextInjectionRow({ injection
   const producer = toolChange ? '' : (recall ? names(source.references, 'label').join(', ')
     : source.kind === 'agent-instructions' ? names(changes, 'path').join(', ')
     : source.kind === 'skill-invocation' ? label(source.name) : '') || source.kind
-  const summary = source.form === 'notice' ? label(source.summary) : ''
+  const cleared = source.kind === 'runtime-context' && source.form === 'snapshot' &&
+    Array.isArray(source.sections) && source.sections.length === 0
+  const summary = cleared ? t('contextRuntimeCleared') : source.form === 'notice' ? label(source.summary) : ''
   const title = single ? t(single.type === 'tool-addition' ? 'contextToolAdded' : 'contextToolRemoved', {
     name: label(single.toolName),
   }) : t(toolChange ? 'contextToolsUpdated' : recall ? 'contextRecall' : 'contextInjection')
