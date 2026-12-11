@@ -185,6 +185,7 @@ const Input = ({ sessionId, draftId }: { sessionId: string | null; draftId: stri
           className={styles.textarea}
           placeholder={t('chatInputPlaceholderChat')}
           rows={2}
+          enterKeyHint="enter"
           // 移动端不自动聚焦，避免一打开就弹出键盘
           autoFocus={!isMobile}
           disabled={importingHistory}
@@ -195,12 +196,6 @@ const Input = ({ sessionId, draftId }: { sessionId: string | null; draftId: stri
             if (isMobile && event.button === 0 && document.activeElement !== event.currentTarget) {
               event.preventDefault()
               event.currentTarget.focus({ preventScroll: true })
-            }
-          }}
-          onKeyDown={(event) => {
-            if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
-              event.preventDefault()
-              send()
             }
           }}
           onPaste={(event) => {
