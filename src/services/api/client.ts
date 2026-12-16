@@ -151,7 +151,8 @@ export async function* streamMessage(
   endpoint = `${ANTHROPIC_BASE_URL}/messages`,
   generic = false,
   maxTokens?: number,
-  fileTools?: AndroidFileTools
+  fileTools?: AndroidFileTools,
+  auxiliary = false
 ): AsyncGenerator<MessageStreamEvent> {
   const response = await request(endpoint, {
     method: 'POST',
@@ -174,6 +175,7 @@ export async function* streamMessage(
         : { ...body, ...(maxTokens !== undefined ? { max_tokens: maxTokens } : {}), stream: true }
     ),
     signal,
+    auxiliary,
     workspace: fileTools ? { ...fileTools, openAI: false } : undefined,
   })
   const contentType = response.headers.get('Content-Type') ?? ''

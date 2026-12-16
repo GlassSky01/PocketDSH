@@ -65,7 +65,8 @@ export async function* streamProviderMessage(
   apiKey: string,
   body: CreateMessageRequest,
   signal: AbortSignal,
-  fileTools?: AndroidFileTools
+  fileTools?: AndroidFileTools,
+  auxiliary = false
 ): AsyncGenerator<MessageStreamEvent> {
   const base = provider.baseURL || defaultBaseURL(provider)
   if (provider.protocol !== 'openai-completions') {
@@ -76,7 +77,8 @@ export async function* streamProviderMessage(
       anthropicEndpoint(base, 'messages'),
       provider.protocol === 'anthropic-messages',
       modelMaxTokens,
-      fileTools
+      fileTools,
+      auxiliary
     )
     return
   }
@@ -109,6 +111,7 @@ export async function* streamProviderMessage(
       ...(new URL(endpoint).hostname === 'api.openai.com' ? { stream_options: { include_usage: true } } : {}),
     }),
     signal,
+    auxiliary,
     workspace: fileTools ? { ...fileTools, openAI: true } : undefined,
   })
   if (!response.body || !response.headers.get('Content-Type')?.includes('text/event-stream')) {

@@ -54,37 +54,6 @@ export const setDraftPolicy = (draftId: string, filePolicy: FilePolicy) =>
 export const setDraftText = (draftId: string, text: string) =>
   updateDraft(draftId, (draft) => ({ ...draft, text }))
 
-/** Moving an unsent conversation keeps its upload tasks attached to the same file IDs. */
-export const moveWorkspaceDraft = (fromWorkspace: string, toWorkspace: string) => {
-  if (fromWorkspace === toWorkspace) {
-    return null
-  }
-  const from = getDraftId(null, fromWorkspace)
-  const to = getDraftId(null, toWorkspace)
-  const source = getDraft(from)
-  if (source === EMPTY_DRAFT) {
-    return null
-  }
-  const destination = getDraft(to)
-  const error = source.attachments.length
-    ? validateFiles(source.attachments.map(({ file }) => file), destination.attachments.length)
-    : null
-  if (error) {
-    return error
-  }
-  useDrafts.setState(({ drafts }) => {
-    const updated = new Map(drafts)
-    updated.set(to, {
-      filePolicy: source.filePolicy ?? destination.filePolicy,
-      text: [destination.text, source.text].filter(Boolean).join('\n\n'),
-      attachments: [...destination.attachments, ...source.attachments],
-    })
-    updated.delete(from)
-    return { drafts: updated }
-  })
-  return null
-}
-
 const upload = (attachment: DraftAttachment, apiKey: string) => {
   // 上传任务负责记录错误，输入框的附件卡片展示失败及重试入口。
   void uploadAttachment(

@@ -2,7 +2,6 @@ import { useState } from 'react'
 import { useTranslate } from '../../i18n/index.js'
 import { isAndroidApp } from '../../services/android/bridge.js'
 import { pickWorkspaceFolder } from '../../services/android/workspace.js'
-import { moveWorkspaceDraft } from '../../services/chat/drafts.js'
 import { useChatStore } from '../../services/chat/store.js'
 import { DEFAULT_WORKSPACE_ID, selectWorkspace, useWorkspaceSettings } from '../../services/workspaceSettings.js'
 import { Button } from '../base/Button.js'
@@ -26,16 +25,6 @@ export const WorkspacePicker = () => {
   const name = (activeId === DEFAULT_WORKSPACE_ID ? defaultName : custom.find(({ id }) => id === activeId)?.name)
     || t('workspaceDefault')
 
-  const carryDraft = () => {
-    if (useChatStore.getState().activeId !== null) {
-      return
-    }
-    const error = moveWorkspaceDraft(activeId, useWorkspaceSettings.getState().activeId)
-    if (error) {
-      showToast(error)
-    }
-  }
-
   const add = async () => {
     if (adding || useChatStore.getState().importingHistory) {
       return
@@ -48,9 +37,7 @@ export const WorkspacePicker = () => {
     setAdding(true)
     try {
       const result = await pickWorkspaceFolder()
-      if (result === 'added') {
-        carryDraft()
-      } else if (result !== 'cancelled') {
+      if (result !== 'added' && result !== 'cancelled') {
         setError(result)
       }
     } finally {
@@ -67,9 +54,7 @@ export const WorkspacePicker = () => {
     onSelect: () => {
       if (!useChatStore.getState().importingHistory) {
         try {
-          if (selectWorkspace(workspace.id)) {
-            carryDraft()
-          }
+          selectWorkspace(workspace.id)
         } catch {
           showToast({ key: 'workspaceSaveFailed', type: 'error' })
         }
@@ -108,7 +93,6 @@ export const WorkspacePicker = () => {
         <WorkspaceNameDialog
           onClose={() => setNaming(false)}
           onSaved={() => {
-            carryDraft()
             setNaming(false)
           }}
         />

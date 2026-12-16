@@ -1,3 +1,4 @@
+import item from './SessionItem.module.css'
 import clsx from 'clsx'
 import { useEffect, useId, useMemo, useRef, useState } from 'react'
 import { useTranslate } from '../../i18n/index.js'
@@ -42,8 +43,12 @@ export const Sider = ({ mobile = false }: { mobile?: boolean }) => {
   const activeId = useChatStore((state) => state.activeId)
   const importingHistory = useChatStore((state) => state.importingHistory)
   const { custom: workspaces, activeId: workspaceId } = useWorkspaceSettings()
+  // Browsing folders must not switch the workspace that owns the unsent draft.
+  const [browsing, setBrowsing] = useState<string | null>(null)
+  const currentFolder = workspaces.find(({ id }) => id === browsing)?.id ?? workspaceId
+  useEffect(() => {setBrowsing(null)}, [activeId, workspaceId])
   const [expanded, setExpanded] = useState(() => new Set([workspaceId]))
-  const activeSessionWorkspace = sessions.find(({ id }) => id === activeId)?.workspaceId
+  const activeSessionWorkspace = activeId === null ? workspaceId : sessions.find(({ id }) => id === activeId)?.workspaceId
   useEffect(() => {
     if (activeSessionWorkspace) {
       setExpanded((previous) => previous.has(activeSessionWorkspace)
@@ -109,6 +114,7 @@ export const Sider = ({ mobile = false }: { mobile?: boolean }) => {
     }
     try {
       selectWorkspace(id)
+      setBrowsing(null)
       return true
     } catch {
       showToast({ key: 'workspaceSaveFailed', type: 'error' })
@@ -126,6 +132,8 @@ export const Sider = ({ mobile = false }: { mobile?: boolean }) => {
 
   const startWorkspaceChat = (id: string) => {
     if (activateWorkspace(id)) {
+      closeSearch()
+      setExpanded((previous) => new Set([...previous, id]))
       setArchivedView(false)
       newChat()
       closeMobileSider()
@@ -183,6 +191,14 @@ export const Sider = ({ mobile = false }: { mobile?: boolean }) => {
       },
     ]
 
+  const placeholder = (indented: boolean) => activeId === null && !query && !archivedView && (
+    <div className={clsx(item.item, item.active, indented && item.indented)}>
+      <button type="button" className={item.openSession} aria-current="page" onClick={() => startWorkspaceChat(workspaceId)}>
+        <span className={item.title}>{t('workspaceNewChat')}</span>
+      </button>
+    </div>
+  )
+
   const renderSession = (session: SessionSummary, owner: string, indented: boolean) => (
     <SessionItem
       key={session.id}
@@ -238,7 +254,7 @@ export const Sider = ({ mobile = false }: { mobile?: boolean }) => {
       <button
         type="button"
         className={styles.newChat}
-        onClick={() => startWorkspaceChat(workspaceId)}
+        onClick={() => startWorkspaceChat(currentFolder)}
       >
         <span className={styles.newChatIcon}>
           <NewChatIcon />
@@ -345,12 +361,16 @@ export const Sider = ({ mobile = false }: { mobile?: boolean }) => {
           {archivedView && !query && !results.length ? (
             <p className={styles.noResults}>{t('workspaceNoArchived')}</p>
           ) : null}
+          {!groupByWorkspace && placeholder(false)}
           {groupByWorkspace && !archivedView
             ? groups.map((group) => {
                 if (isAndroidApp && group.id === DEFAULT_WORKSPACE_ID) {
-                  return group.sessions.map((session) => renderSession(session, group.id, false))
+                  return <div key={group.id}>
+                    {workspaceId === group.id && placeholder(false)}
+                    {group.sessions.map((session) => renderSession(session, group.id, false))}
+                  </div>
                 }
-                const active = workspaceId === group.id
+                const active = currentFolder === group.id
                 const open = Boolean(query) || expanded.has(group.id)
                 const options = workspaceOptions(group)
                 return (
@@ -364,9 +384,7 @@ export const Sider = ({ mobile = false }: { mobile?: boolean }) => {
                         disabled={importingHistory}
                         title={group.name}
                         onClick={() => {
-                          if (!activateWorkspace(group.id)) {
-                            return
-                          }
+                          setBrowsing(group.id)
                           closeSearch()
                           setExpanded((previous) => {
                             const next = new Set(previous)
@@ -405,6 +423,7 @@ export const Sider = ({ mobile = false }: { mobile?: boolean }) => {
                         />
                       </div>
                     </div>
+                    {open && workspaceId === group.id && placeholder(true)}
                     {open
                       ? group.sessions.map((session) => renderSession(session, group.id, true))
                       : null}

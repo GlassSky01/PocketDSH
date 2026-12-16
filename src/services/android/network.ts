@@ -45,6 +45,7 @@ export type AndroidFileTools = {
   runtimeContext?: { text: string; sections: unknown; retained: boolean }
 }
 export type AndroidRequestInit = RequestInit & {
+  auxiliary?: boolean
   workspace?: AndroidFileTools & { openAI: boolean }
 }
 
@@ -97,7 +98,7 @@ export const fetchWithAndroid = async (
         method: init.method ?? 'GET',
         headers: Object.fromEntries(headers),
         body: init.body ?? '',
-        foreground: headers.get('Accept')?.includes('text/event-stream') ?? false,
+        foreground: !init.auxiliary && !!headers.get('Accept')?.includes('text/event-stream'),
         workspace: init.workspace,
       })
     }
