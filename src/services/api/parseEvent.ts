@@ -281,6 +281,11 @@ export const readRecordedTool = (value: unknown) => {
     return null
   }
   return { id: value.id, name: value.name, input: value.input, output: value.output, isError: value.isError,
+    imageRef: value.name === 'read_image' && !value.isError && isString(value.imageRef) ? value.imageRef : undefined,
+    presented: value.name === 'present' && !value.isError && Array.isArray(value.presented)
+      ? value.presented.slice(0, 4).flatMap((file: unknown) => isRecord(file) && isString(file.path) &&
+        isString(file.description) && isString(file.binding)
+        ? [{ path: file.path, description: file.description, binding: file.binding }] : []) : undefined,
     errorCode: isString(value.errorCode) ? value.errorCode : undefined,
     activityId: isString(value.activityId) ? value.activityId : undefined,
     outputRef: isString(value.outputRef) ? value.outputRef : undefined,

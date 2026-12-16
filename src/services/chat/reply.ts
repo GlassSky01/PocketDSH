@@ -376,6 +376,7 @@ export const toRequestMessages = (
   clockText?: string,
   runtimeText?: string,
   nativeTools = false,
+  imageRefs?: { id: string; ref: string }[],
 ): MessageParam[] => {
   const messages: MessageParam[] = []
   const usedCalls = new Set<string>()
@@ -436,6 +437,11 @@ export const toRequestMessages = (
       }
       if (!assistant.content.length) {messages.push(assistant)}
       assistant.content.push(...batch.map(({ call }) => call))
+      for (const { result } of batch) {
+        if (result.name === 'read_image' && result.imageRef && !result.isError) {
+          imageRefs?.push({ id: result.id, ref: result.imageRef })
+        }
+      }
       messages.push({ role: 'user', content: batch.map(({ result }) => ({
         type: 'tool_result' as const, tool_use_id: result.id, content: result.output, is_error: result.isError,
       })) })

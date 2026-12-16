@@ -62,3 +62,19 @@ test('truncated inputs, legacy results and text-only routes fall back without du
   assert.equal(JSON.stringify(messages).split('c result').length, 2)
   assert.match(replay(reply, false)[0].content, /agent-history/)
 })
+
+test('only paired image references travel on the native side channel', () => {
+  const image = { ...tool('pic', 0, 'read_image'), imageRef: 'private-ref' }
+  const turn = { ...reply, contextInjections: [], toolResults: [image],
+    blocks: [{ type: 'pocketdsh_tool', id: image.activityId, name: image.name, status: 'done' }] }
+  const refs = []
+  const messages = toRequestMessages([user, turn], user, undefined, false, undefined, undefined,
+    undefined, undefined, true, refs)
+  assert.deepEqual(refs, [{ id: 'pic', ref: 'private-ref' }])
+  assert.doesNotMatch(JSON.stringify(messages), /private-ref/)
+  assert.doesNotMatch(JSON.stringify(replay(turn, false)), /private-ref/)
+  const unmatched = []
+  toRequestMessages([user, { ...turn, blocks: [] }], user, undefined, false, undefined, undefined,
+    undefined, undefined, true, unmatched)
+  assert.deepEqual(unmatched, [])
+})

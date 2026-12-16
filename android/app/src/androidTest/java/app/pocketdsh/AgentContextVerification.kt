@@ -54,6 +54,8 @@ private fun verifyUserQuestions() {
 
 internal fun verifyAgentContext(cache: File) {
     verifyUserQuestions()
+    verifySkills(cache)
+    verifyDeliverables(cache)
     for (openAI in listOf(true, false)) {
         val messages = JSONArray().put(JSONObject().put("role", "user").put("content", "old".repeat(300)))
         if (openAI) {

@@ -269,7 +269,7 @@ export const toSessionFile = (original: Session, exportImage: ExportImage): Sess
         message.workspaceInstructions || archived?.contextInjections?.length || message.contextEventAt !== undefined ||
         message.contextTimeZones?.length)
         ? { pocketdsh_agent: {
-            agentContext: message.agentContext, toolResults: message.toolResults,
+            agentContext: message.agentContext, toolResults: message.toolResults?.map((tool) => ({ ...tool, imageRef: undefined })),
             workspaceInstructions: message.workspaceInstructions, instructionNotes: message.instructionNotes,
             contextInjections: archived?.contextInjections, contextEventAt: message.contextEventAt,
             contextTimeZones: message.contextTimeZones,

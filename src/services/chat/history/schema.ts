@@ -213,7 +213,8 @@ const message: Read<ChatMessage> = (value) => {
     }
     return [{ source: entry.source, text: entry.text }]
   }) : []
-  const tools = Array.isArray(agent.toolResults) ? agent.toolResults.map(readRecordedTool).filter((tool) => tool !== null) : []
+  const tools = Array.isArray(agent.toolResults) ? agent.toolResults.map(readRecordedTool).filter((tool) => tool !== null)
+    .map((tool) => ({ ...tool, imageRef: undefined })) : []
   const state = readLocalAgentEvent({ type: 'pocketdsh_instructions', state: agent.workspaceInstructions })
   const injections = Array.isArray(agent.contextInjections)
     ? agent.contextInjections.map(readContextInjection).filter((value) => value !== null) : []

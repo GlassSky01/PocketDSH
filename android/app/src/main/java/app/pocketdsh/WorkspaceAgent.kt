@@ -36,6 +36,8 @@ internal class WorkspaceAgent(
     private fun run(input: String, emit: (String) -> Unit, mcp: WorkspaceMcpTools): AgentResponse? {
         val request = JSONObject(input).put("stream", true)
         ensureActive()
+        val images = ToolImageStore(File(journal.parentFile, "images"))
+        if (options.optBoolean("imageInput")) images.restore(request, openAI, options.optJSONArray("imageRefs"))
         val diffDirectory = File(journal.parentFile, "diffs")
         DiffPages.trim(diffDirectory)
         val changes = WorkspaceChanges(diffDirectory)
@@ -72,8 +74,17 @@ internal class WorkspaceAgent(
         val textTools = TextTools(storage, home, options.optLong("searchTimeoutMs", 30_000).coerceIn(1, 300_000),
             options.optJSONObject("fileObservation"), ensureActive)
         if (storage != null || home != null) textTools.declarations(openAI).forEach(existing::put)
+        val skills = WorkspaceSkills(storage, home, ensureActive, options.optString("skillCatalog"), options.optString("skillUserText"))
+        val imageEnabled = options.optBoolean("imageInput") && (storage != null || home != null)
+        if (storage != null || home != null) existing.put(Deliverables.declaration(openAI))
         val available = buildList {
+            if (imageEnabled) add(Tool("read_image",
+                "Read a PNG/JPEG/WebP/GIF file and return the image itself. Large images are downscaled automatically; do not install image libraries or create thumbnails to inspect an image.",
+                mapOf("file_path" to "Workspace-relative file path or ~/.dsh/ path.")))
             if (storage != null || home != null) {
+                add(Tool("skill",
+                    "Load the full instructions for a skill. Call it before acting on a task that names or clearly matches a skill in the session skill catalog.",
+                    mapOf("name" to "The exact skill name from the available skills list.")))
                 addAll(tools.filter { storage != null || it.name !in workspaceOnly })
             }
             if (storage?.canWriteWorkspace() == true || home?.canWriteWorkspace() == true) {
@@ -127,6 +138,10 @@ internal class WorkspaceAgent(
                 pendingNote = null
             }
         }
+        fun refreshContext() {
+            runtime.refresh(context, emit)
+            skills.refresh(context, emit)
+        }
         val repeats = ToolRepeats()
         var step = 0
         while (true) {
@@ -135,7 +150,7 @@ internal class WorkspaceAgent(
             restoreCompactedInstructions()
             ensureActive()
             publishInstructions(always = step == 0)
-            runtime.refresh(context, emit)
+            refreshContext()
             clock?.sample(clock.firstStep + step)?.let { reading ->
                 context.appendStepContext(reading.text)
                 emit(reading.event().toString())
@@ -150,7 +165,7 @@ internal class WorkspaceAgent(
                 }
                 restoreCompactedInstructions()
                 publishInstructions()
-                runtime.refresh(context, emit)
+                refreshContext()
                 turn = WorkspaceTurn(openAI, blockOffset, emit)
                 stream(request.toString(), turn::accept)?.let { return it }
                 null
@@ -161,7 +176,7 @@ internal class WorkspaceAgent(
                 }
                 restoreCompactedInstructions()
                 publishInstructions()
-                runtime.refresh(context, emit)
+                refreshContext()
                 turn = WorkspaceTurn(openAI, blockOffset, emit)
                 stream(request.toString(), turn::accept)?.let { return it }
             }
@@ -187,6 +202,7 @@ internal class WorkspaceAgent(
                 stepMessages.add(JSONObject().put("role", "assistant").put("content", message.getJSONArray("content")))
             }
             val results = JSONArray()
+            val chatImages = JSONArray()
             var touched = false
             val reminders = mutableListOf<String>()
             fun begin(call: ToolCall): JSONObject {
@@ -201,6 +217,8 @@ internal class WorkspaceAgent(
             fun execute(call: ToolCall): ToolOutcome {
                 val paths = mutableListOf<String>()
                 val fileChanges = JSONArray()
+                var image: ToolImage? = null
+                var presented: JSONArray? = null
                 fun record(path: String, before: WorkspaceChanges.Version, after: WorkspaceChanges.Version) {
                     fileChanges.put(changes.record(path, before, after))
                 }
@@ -210,6 +228,17 @@ internal class WorkspaceAgent(
                         textTools.call(call.name, checkNotNull(call.args), { paths.add(it) }, ::record))
                     else WorkspaceMcp.Result(when (call.name) {
                         UserQuestions.NAME -> checkNotNull(questions).ask(checkNotNull(call.args))
+                        "present" -> {
+                            val files = Deliverables.present(storage, home, checkNotNull(call.args))
+                            presented = files
+                            files.objects().joinToString("\n") { "Presented ${it.getString("path")}" }
+                        }
+                        "read_image" -> {
+                            check(imageEnabled) { "Image input is unavailable for this model." }
+                            val file = ToolFile.resolve(storage, home, checkNotNull(call.args).getString("file_path"))
+                            ToolImage.read(file).also { image = it; paths.add(file.display) }.summary
+                        }
+                        "skill" -> skills.load(checkNotNull(call.args).getString("name"))
                         TodoWrite.NAME -> TodoWrite.execute(checkNotNull(call.args))
                         WorkspaceWeb.SEARCH -> {
                             check(call.name in webTools) { "Web search is unavailable for this request." }
@@ -227,7 +256,7 @@ internal class WorkspaceAgent(
                         else -> toolResult(call, textTools, ::record)
                     })
                 }
-                return ToolOutcome(result, fileChanges, paths, SystemClock.elapsedRealtime())
+                return ToolOutcome(result, fileChanges, paths, SystemClock.elapsedRealtime(), image, presented)
             }
             runToolBatches(calls, { call ->
                 call.name in setOf("read", "glob", "grep") && !mcp.contains(call.name)
@@ -244,6 +273,13 @@ internal class WorkspaceAgent(
                 paths.forEach(::touch)
                 repeats.observe(call.name, call.args)?.let { reminders.add(it) }
                 ensureActive()
+                if (call.name in setOf("rename_workspace_folder", "move_workspace_folder", deleteFolderDefinition.name) ||
+                    fileChanges.objects().any { change ->
+                        val path = change.optString("path")
+                        path.startsWith(".dsh/skills/") || path.startsWith("~/.dsh/skills/")
+                    }) {
+                    skills.invalidate()
+                }
                 val timeout = result.exceptionOrNull() as? ToolTimeoutError
                 val toolOutput = result.getOrElse { WorkspaceMcp.Result("Error: ${it.message ?: "The tool operation failed."}", true) }
                 emit(activity.put("status", if (toolOutput.isError) "failed" else "done")
@@ -263,6 +299,8 @@ internal class WorkspaceAgent(
                 emit(JSONObject().put("type", "pocketdsh_result").put("result", JSONObject()
                     .put("id", call.id).put("activityId", activityId).put("name", call.name)
                     .put("input", if ((call.name == TodoWrite.NAME || call.name == UserQuestions.NAME) && !toolOutput.isError) call.args.toString() else input)
+                    .put("imageRef", outcome.image?.let(images::save))
+                    .put("presented", outcome.presented)
                     .put("errorCode", timeout?.code)
                     .put("output", preview.text).put("isError", toolOutput.isError)
                     .put("patchDiagnostics", (result.exceptionOrNull() as? PatchFailure)?.diagnostics)
@@ -275,13 +313,18 @@ internal class WorkspaceAgent(
                 }
                 journal.appendText(trace.toString() + "\n")
                 if (openAI) {
+                    outcome.image?.let { image ->
+                        chatImages.put(textBlock("Image for tool call ${call.id}:"))
+                        chatImages.put(image.chatContent())
+                    }
                     val reported = if (toolOutput.isError) "Tool reported an error:\n$content" else content
                     stepMessages.add(JSONObject().put("role", "tool").put("tool_call_id", call.id).put("content", reported))
                 } else {
                     results.put(JSONObject().put("type", "tool_result").put("tool_use_id", call.id)
-                        .put("content", content).put("is_error", toolOutput.isError))
+                        .put("content", outcome.image?.messagesContent() ?: content).put("is_error", toolOutput.isError))
                 }
             }
+            if (chatImages.length() > 0) stepMessages.add(JSONObject().put("role", "user").put("content", chatImages))
             for (notice in reminders) {
                 if (openAI) stepMessages.add(JSONObject().put("role", "user").put("content", notice))
                 else results.put(textBlock(notice))
@@ -305,7 +348,7 @@ internal class WorkspaceAgent(
     }
 
     private data class ToolOutcome(val result: Result<WorkspaceMcp.Result>, val changes: JSONArray,
-                                   val paths: List<String>, val finished: Long)
+                                   val paths: List<String>, val finished: Long, val image: ToolImage?, val presented: JSONArray?)
 
     private fun emitInstructions(instructions: WorkspaceInstructions, note: WorkspaceInstructions.Note?, emit: (String) -> Unit) {
         emit(JSONObject().put("type", "pocketdsh_instructions").put("state", instructions.state())

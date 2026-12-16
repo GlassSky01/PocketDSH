@@ -173,6 +173,7 @@ export const MessageList = ({
                 />
               ) : (
                 <AssistantMessage
+                  workspaceId={session.workspaceId}
                   key={message.id}
                   sessionId={session.id}
                   message={message}

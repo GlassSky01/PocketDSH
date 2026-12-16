@@ -27,6 +27,10 @@ export type AndroidFileTools = {
   instructionDirectory?: string
   outputRefs?: string[]
   fileObservation?: { session: string; reply: string; parent?: string }
+  imageInput?: boolean
+  imageRefs?: { id: string; ref: string }[]
+  skillCatalog?: string
+  skillUserText?: string
   searchTimeoutMs?: number
   sampleOverCapGlobResults?: boolean
   mcpServers?: { name: string; url: string; token?: string }[]

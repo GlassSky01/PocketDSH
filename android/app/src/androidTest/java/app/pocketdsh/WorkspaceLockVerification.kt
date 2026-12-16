@@ -53,6 +53,7 @@ class WorkspaceLockVerification : Instrumentation() {
             val mode = sharedStorageMode
             if (agentContextMode) {
                 verifyAgentContext(targetContext.cacheDir)
+                verifyAndroidImages(targetContext.cacheDir)
                 report.putString("stream", "PASS: Runtime and time context, workspace instructions, MCP, and saved tool output.\n")
             } else if (mode == null) {
                 if (!workspaceOnly) verifyAppStorage()

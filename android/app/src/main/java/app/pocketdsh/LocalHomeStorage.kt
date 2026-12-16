@@ -25,6 +25,7 @@ internal class LocalHomeStorage(directory: File) : WorkspaceStorage {
     override fun canWriteWorkspace() = root.canWrite()
     override fun exists(path: String) = file(path).exists()
     override fun modifiedAt(path: String) = file(path).lastModified()
+    fun deliverable(path: String) = file(path).also { require(it.isFile) { "Not a regular file." } }
     override fun open(path: String) = file(path).inputStream()
     override fun write(path: String, writer: (OutputStream) -> Unit) {
         val target = file(path)

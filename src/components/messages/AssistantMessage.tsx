@@ -16,6 +16,7 @@ import { CopyButton } from './CopyButton.js'
 import { ReadAloudButton } from './ReadAloudButton.js'
 import { ReplyArea } from './ReplyArea.js'
 import { ReplyToolbar } from './ReplyToolbar.js'
+import { PresentedFiles } from './PresentedFiles.js'
 import { ChangedFiles } from './ChangedFiles.js'
 import { useReplyView } from './useReplyView.js'
 import {
@@ -29,6 +30,7 @@ const TOP_UP_URL = 'https://platform.deepseek.com/top_up'
 
 export const AssistantMessage = memo(function AssistantMessage({
   sessionId,
+  workspaceId,
   message,
   isLast,
   streaming,
@@ -38,6 +40,7 @@ export const AssistantMessage = memo(function AssistantMessage({
   onSelectVersion,
 }: {
   sessionId: string
+  workspaceId?: string
   message: AssistantMessageType
   isLast: boolean
   streaming: boolean
@@ -126,7 +129,10 @@ export const AssistantMessage = memo(function AssistantMessage({
         </div>
       ) : null}
       {!streaming && !refused && message.toolResults?.length ? (
-        <ChangedFiles key={message.id} tools={message.toolResults} />
+        <>
+          <ChangedFiles key={message.id} tools={message.toolResults} />
+          <PresentedFiles key={'files-' + message.id} workspaceId={workspaceId} tools={message.toolResults} />
+        </>
       ) : null}
       {!streaming && (versions.ids.length > 1 || showTurn || copyText || canContinue) ? (
         <div className={styles.footer}>

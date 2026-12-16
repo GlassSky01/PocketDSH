@@ -30,6 +30,7 @@ kotlin {
 }
 
 dependencies {
+    implementation 'org.yaml:snakeyaml:2.4'
     implementation 'androidx.webkit:webkit:1.12.1'
 }
 

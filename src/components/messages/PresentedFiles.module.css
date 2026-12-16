@@ -1,0 +1,39 @@
+.list {
+  display: grid;
+  gap: 8px;
+  margin: 12px 0;
+}
+
+.list button {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 14px;
+  min-width: 0;
+  border-radius: 14px;
+  border: 1px solid var(--dsw-alias-border-l2);
+  background: var(--dsw-alias-bg-base);
+  color: var(--dsw-alias-label-primary);
+  font: var(--dsw-font-xs-13);
+  text-align: left;
+}
+
+.list button:active {
+  background: var(--dsw-alias-interactive-bg-hover);
+}
+
+.list button > span:first-of-type {
+  flex: 1;
+  overflow-wrap: anywhere;
+}
+
+.list small {
+  display: block;
+  margin-top: 3px;
+  color: var(--dsw-alias-label-tertiary);
+  font: inherit;
+}
+
+.list [role='alert'] {
+  color: var(--dsw-alias-state-error-primary);
+}

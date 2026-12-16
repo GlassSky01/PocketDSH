@@ -46,7 +46,7 @@ import {
 } from './drafts.js'
 import { createLatestReminder } from './latestReminder.js'
 import { requestClock, sampleClock } from './timeContext.js'
-import { clearedRuntimeSnapshot, isRuntimeSnapshot, unavailableHomeSnapshot } from './agentContext.js'
+import { clearedRuntimeSnapshot, isRuntimeSnapshot, isSkillCatalog, unavailableHomeSnapshot } from './agentContext.js'
 import {
   applyEvent,
   canContinueReply,
@@ -1196,6 +1196,10 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
   ) ?? []).slice(-128)
   const fileTools = isAndroidApp
       ? { id: workspaceId, sharedStorage, compaction: contextPolicy(model), mcpServers,
+          imageInput: model.image ?? supportsFiles,
+          skillUserText: request.prefix ? undefined : request.question.content,
+          skillCatalog: previousReplies.findLast((reply) => reply.contextInjections?.some(isSkillCatalog))
+            ?.contextInjections?.findLast(isSkillCatalog)?.text,
           fileObservation: { session: sessionId, reply: initial.id, parent: previousReplies.at(-1)?.id },
           instructions, outputRefs, clock, instructionDirectory: workspaceId ? instructionDirectories[workspaceId] : undefined }
       : undefined
@@ -1322,6 +1326,7 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
             persist(sessionId)
           }
         }
+        const imageRefs: { id: string; ref: string }[] = []
         const messages = toRequestMessages(
           supportsFiles
             ? prepared.history
@@ -1336,6 +1341,7 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
           directSample?.text,
           directRuntime?.text,
           !!fileTools,
+          fileTools?.imageInput ? imageRefs : undefined,
         )
         const events = streamProviderMessage(
           provider,
@@ -1359,6 +1365,7 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
           controller.signal,
           fileTools ? {
             ...fileTools,
+            imageRefs,
             ...instructionReplay(prepared.history, prepared.prefix, instructions),
             runtimeContext: runtime,
           } : undefined

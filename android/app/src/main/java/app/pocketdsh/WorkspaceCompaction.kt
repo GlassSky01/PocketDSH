@@ -42,6 +42,26 @@ internal class WorkspaceCompaction(
 
     fun addExchange(messages: List<JSONObject>) {
         exchanges.add(messages)
+        // Bound inline image memory across a long tool loop. Keep the text and call IDs.
+        var retained = 0
+        for (exchange in exchanges.asReversed().asSequence() + history.asReversed().asSequence()) {
+            for (message in exchange) {
+                if (message.optString("role") != "user") continue
+                val parts = message.optJSONArray("content") ?: continue
+                for (i in 0 until parts.length()) {
+                    val part = parts.optJSONObject(i) ?: continue
+                    val image = if (openAI && part.optString("type") == "image_url") part.optJSONObject("image_url")?.optString("url")
+                        else if (!openAI && part.optString("type") == "tool_result") {
+                            part.optJSONArray("content")?.optJSONObject(1)?.optJSONObject("source")?.optString("data")
+                        } else null
+                    if (image == null) continue
+                    if (exchange !== messages && retained + image.length > ToolImageStore.INLINE_LIMIT) {
+                        val note = JSONObject().put("type", "text").put("text", "[Earlier image omitted. Use read_image to inspect it again.]")
+                        if (openAI) parts.put(i, note) else part.getJSONArray("content").put(1, note)
+                    } else retained += image.length
+                }
+            }
+        }
         publish()
     }
 
@@ -211,6 +231,15 @@ internal class WorkspaceCompaction(
     companion object {
         // The native loop measures the wire request, including schemas, results and reasoning.
         fun tokens(value: Any): Int {
+            // Count vision blocks as image inputs, not millions of base64 text tokens.
+            if (value is JSONObject) {
+                if (value.optString("type") == "image_url" && value.has("image_url") ||
+                    value.optString("type") == "image" && value.optJSONObject("source")?.optString("type") == "base64") return 2048
+                if (value.has("messages") || value.opt("content") is JSONArray) {
+                    return value.keys().asSequence().sumOf { key -> tokens(value.get(key)) + key.length / 3 + 2 }
+                }
+            }
+            if (value is JSONArray) return (0 until value.length()).sumOf { tokens(value.get(it)) + 1 }
             val text = value.toString()
             return (text.sumOf { if (it.code > 127) 3L else 1L } / 3).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
         }

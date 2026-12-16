@@ -20,8 +20,8 @@ PocketDSH 是在 Android 手机上独立执行任务的 Agent。界面用 Web �
 - [ ] P0 真机验证。检查 SAF 提供方阻塞和网络超时后取消、继续执行及资源释放。
 - [x] P1 todo_write 整表更新与会话分支进度展示。
 - [x] P1 任务交互。实现 ask_user_question，展示并保存回答。
-- [ ] P1 技能。发现 SKILL.md，注入技能目录，按需加载技能。
-- [ ] P1 图片与交付。实现 read_image 和 present。
+- [x] P1 技能。发现工作区与全局 .dsh 技能，注入目录、按需加载并支持用户斜杠调用。
+- [x] P1 图片与交付。实现 read_image 和 present。
 - [ ] P2 执行环境。评估 Android Shell、持久终端、脚本依赖和后台任务管理。
 - [ ] P2 协作。支持目标管理、子 Agent、团队和工作流。
 - [ ] P3 扩展。插件注册与运行时、定时任务、跨会话查询和通信。

@@ -249,7 +249,11 @@ export type PatchDiagnostic = {
   destinationWritten?: boolean
 }
 
+export type PresentedFile = { path: string; description: string; binding: string }
+
 export type RecordedTool = {
+  imageRef?: string
+  presented?: PresentedFile[]
   errorCode?: string
   patchDiagnostics?: PatchDiagnostic[]
   id: string

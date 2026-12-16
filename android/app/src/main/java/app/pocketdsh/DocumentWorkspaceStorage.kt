@@ -227,10 +227,11 @@ internal class DocumentWorkspaceStorage(
         return found
     }
 
-    override fun open(path: String): InputStream {
-        val entry = resolve(workspacePath(path))?.takeUnless { it.isDirectory } ?: error("The file does not exist.")
-        return resolver.openInputStream(uri(entry.id)) ?: error("Could not read the selected file.")
-    }
+    fun documentUri(path: String) = uri(resolve(workspacePath(path))?.takeUnless { it.isDirectory }?.id
+        ?: error("The file does not exist."))
+
+    override fun open(path: String): InputStream =
+        resolver.openInputStream(documentUri(path)) ?: error("Could not read the selected file.")
 
     fun checkOutsideOtherRoot(path: String, other: DocumentWorkspaceStorage) {
         if (tree.authority != other.tree.authority) return
