@@ -11,7 +11,10 @@ import java.nio.file.StandardOpenOption.READ
 
 /** Read-only tools for primary shared storage, independent of the selected workspaces. */
 internal class SharedStorageFiles(private val ensureActive: () -> Unit) {
-    fun search(query: String, directory: String, mode: String): String {
+    fun search(query: String, directory: String, mode: String): String =
+        boundedSearch(ensureActive) { checkActive -> search(query, directory, mode, checkActive) }
+
+    private fun search(query: String, directory: String, mode: String, checkActive: () -> Unit): String {
         val name = query.trim()
         require(name.isNotEmpty() && name.length <= 256) { "Enter a search term of up to 256 characters." }
         require(mode == "name" || mode == "text") { "Search mode must be name or text." }
@@ -20,7 +23,7 @@ internal class SharedStorageFiles(private val ensureActive: () -> Unit) {
         check(Files.isDirectory(start.toPath(), NOFOLLOW_LINKS)) { "Shared folder is unavailable." }
         val matches = mutableListOf<Pair<Long, String>>()
         var textsRead = 0
-        val complete = scanSharedFiles(root.toPath(), start.toPath(), ensureActive) { path ->
+        val complete = scanSharedFiles(root.toPath(), start.toPath(), checkActive) { path ->
             val relative = root.toPath().relativize(path).toString()
             if (relative.length > 1024) return@scanSharedFiles true
             if (mode == "name") {

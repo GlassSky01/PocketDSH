@@ -1,0 +1,17 @@
+[package]
+name = "pdsh_search"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+grep-regex = "0.1"
+grep-searcher = "0.1"
+ignore = "0.4"
+jni = "0.21"
+
+[profile.release]
+strip = true

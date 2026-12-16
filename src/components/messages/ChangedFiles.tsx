@@ -7,15 +7,14 @@ import styles from './ChangedFiles.module.css'
 const visibleRows = 4
 const sortedChanges = (tools: RecordedTool[]) => {
   const files = new Map<string, WorkspaceFileChange>()
-  for (const { workspaceChange, isError } of tools) {
-    if (!workspaceChange || isError) {
-      continue
-    }
-    const { path, state } = workspaceChange
-    if (state === 'unchanged') {
-      files.delete(path)
-    } else {
-      files.set(path, workspaceChange)
+  for (const tool of tools) {
+    const changes = tool.workspaceChanges ?? (tool.workspaceChange && !tool.isError ? [tool.workspaceChange] : [])
+    for (const change of changes) {
+      if (change.state === 'unchanged') {
+        files.delete(change.path)
+      } else {
+        files.set(change.path, change)
+      }
     }
   }
   return [...files.values()].sort((left, right) => left.path < right.path ? -1 : Number(left.path > right.path))

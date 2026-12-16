@@ -234,6 +234,7 @@ export type RecordedTool = {
   output: string
   isError: boolean
   outputRef?: string
+  workspaceChanges?: WorkspaceFileChange[]
   workspaceChange?: WorkspaceFileChange
 }
 

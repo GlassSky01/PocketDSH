@@ -61,10 +61,10 @@ internal object WorkspaceFiles {
     }
 
     @Synchronized
-    fun writeText(storage: WorkspaceStorage, path: String, text: String, onPrevious: ((WorkspaceChanges.Version) -> Unit)? = null): String {
+    fun writeText(storage: WorkspaceStorage, path: String, text: String, maxBytes: Int = MAX_TEXT_BYTES, onPrevious: ((WorkspaceChanges.Version) -> Unit)? = null): String {
         val bytes = text.toByteArray(Charsets.UTF_8)
-        require(bytes.size <= MAX_TEXT_BYTES) { "Text output cannot exceed 256 KiB." }
-        val previous = if (storage.exists(path)) readText(storage, path) else null
+        require(bytes.size <= maxBytes) { "Text output exceeds the size limit." }
+        val previous = if (storage.exists(path)) storage.open(path).use { readText(it, maxBytes) } else null
         try {
             storage.write(path) { it.write(bytes) }
         } catch (error: Exception) {
@@ -83,15 +83,5 @@ internal object WorkspaceFiles {
         storage.deleteFile(path)
         if (previous != null) onPrevious?.invoke(previous)
         return "Deleted $path."
-    }
-
-    fun searchText(storage: WorkspaceStorage, query: String): String {
-        require(query.isNotBlank()) { "A search query is required." }
-        return storage.list().asSequence().take(200).flatMap { path ->
-            val text = runCatching { readText(storage, path) }.getOrNull().orEmpty()
-            text.lineSequence().mapIndexedNotNull { index, line ->
-                if (line.contains(query, ignoreCase = true)) "$path:${index + 1}: ${line.take(300)}" else null
-            }
-        }.take(60).joinToString("\n").ifEmpty { "No matching lines." }
     }
 }

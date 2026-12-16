@@ -38,9 +38,9 @@ internal class FileRoute(val root: WorkspaceStorage, private val global: Boolean
                 if (tool == "delete_workspace_folder" && other != null) {
                     // The workspace and the global directory can be nested in either direction.
                     val path = args.getString(field)
-                    val base = root.homePath()
-                    val otherPath = other.homePath()
-                    if (base.startsWith("/") && otherPath.startsWith("/")) {
+                    val base = root.homePath().replace(java.io.File.separatorChar, '/')
+                    val otherPath = other.homePath().replace(java.io.File.separatorChar, '/')
+                    if (base != HOME && otherPath != HOME) {
                         require(!"$otherPath/".startsWith("$base/$path/", ignoreCase = true)) {
                             "Cannot delete an active root or its parent."
                         }

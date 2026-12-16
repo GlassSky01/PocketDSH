@@ -26,7 +26,15 @@ internal class LocalHomeStorage(directory: File) : WorkspaceStorage {
     override fun exists(path: String) = file(path).exists()
     override fun open(path: String) = file(path).inputStream()
     override fun write(path: String, writer: (OutputStream) -> Unit) {
-        file(path).outputStream().use(writer)
+        val target = file(path)
+        val temp = File.createTempFile(".incoming-", ".tmp", target.parentFile)
+        try {
+            temp.outputStream().use(writer)
+            Files.move(temp.toPath(), target.toPath(), java.nio.file.StandardCopyOption.ATOMIC_MOVE,
+                java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+        } finally {
+            temp.delete()
+        }
     }
     override fun deleteFolder(path: String, recursive: Boolean) {
         val target = file(path)
@@ -56,7 +64,7 @@ internal class LocalHomeStorage(directory: File) : WorkspaceStorage {
     override fun listFolder(path: String): List<String> {
         val dir = resolve(path)
         return checkNotNull(dir.listFiles()).asSequence().filter { validPathPart(it.name) && it.canonicalFile == it }
-            .map { it.name + if (it.isDirectory) "/" else "" }.sorted().take(201).toList()
+            .map { it.name + if (it.isDirectory) "/" else "" }.sorted().take(5001).toList()
     }
     override fun createFolder(path: String): String {
         check(file(path).mkdir()) { "Could not create folder." }

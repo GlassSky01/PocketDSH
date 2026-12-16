@@ -43,6 +43,14 @@ APK 位于 `android/app/build/outputs/apk/debug/app-debug.apk`。安装后在「
 
 会话菜单和移动端聊天顶栏都可用「在文件夹显示」打开所属工作区。支持联网搜索的模型默认使用搜索，关联工作区且支持工具调用的模型默认获得文件工具。文件工具可查看目录位置及列表，创建、重命名和移动子文件夹，以及读取、搜索和修改文本文件。可执行的操作由 Android 授权和文件提供方决定。
 
+模型可通过 `read` 按行读取 UTF-8 文件（行号从 1 开始，默认 2000 行，单行最多 2000 个字符，正文窗口约 50 KiB）。`glob` 匹配文件路径。工作区、全局目录及共享存储搜索均设 10 秒超时，超时会提示缩小范围。搜索不会建立写入所需的文件版本记录。
+
+`grep` 在可直接读取的本地目录使用 Rust JNI 调用 ripgrep 的 grep-regex、grep-searcher 和 ignore 库。系统主存储工作区需同时拥有目录读取授权和共享存储管理权限。默认跳过隐藏文件，处理目录内的 .ignore 和 Git 仓库中的 .gitignore，不跟随符号链接。最多返回 250 条匹配，单行预览最多 2000 字节。仅有 SAF 权限、原生库缺失或直接读取失败时回退到 Kotlin 搜索，使用 Android 正则，最多并发读取 6 个文件、遍历 5000 项，忽略规则与原生模式有差异。
+
+原生搜索构建使用 NDK 28.2.13676358（也可设置 ANDROID_NDK_HOME）及 Rust 1.90 或更高版本。先运行 `rustup target add aarch64-linux-android armv7-linux-androideabi i686-linux-android x86_64-linux-android`。Gradle 检测到 NDK 和 Cargo 后会自动编译并打包四种 ABI。可在 android/local.properties 中指定 search.ndk、search.cargo 和 search.rustup，分别对应 NDK、CARGO_HOME 和 RUSTUP_HOME 目录。无工具链或指定 `-PskipNativeSearch` 时仅打包 Kotlin 实现。
+
+`write` 创建或覆盖文件，`edit` 局部替换，`apply_patch` 可在同一授权根下新增、修改、移动和删除多个文件。修改已有文件前需在本轮先读取，写入后会更新版本记录。文本修改上限为每个文件 8 MiB，父目录需已存在。补丁先验证再依次执行，执行中发生 I/O 错误时已完成的修改会保留。直接访问公共存储的全局目录使用临时文件原子替换，SAF 写入失败时尝试恢复旧内容。
+
 Android 工作区对话中的 DeepSeek 联网搜索和网页阅读由应用单独向同一模型服务发起请求。主对话将搜索、阅读和文件操作作为客户端工具调用，用户所选的推理等级照常生效。辅助联网请求使用 DeepSeek Flash，可能额外消耗模型用量。
 
 Android 11 及以上可在「设置 → 通用 → 共享存储」打开系统授权页并开启「管理所有文件」。授权后，无论会话是否关联工作区，支持工具调用的模型都能在手机主共享存储中按文件名或文本内容搜索，并读取 UTF-8 文本文件。例如可以问「帮我在下载目录找最近的报错日志并读一下」。共享存储工具只开放搜索与读取，工作区与全局目录另行控制写入。其他应用的私有目录继续由 Android 保护。

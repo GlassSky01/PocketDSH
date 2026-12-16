@@ -8,7 +8,7 @@ import android.webkit.MimeTypeMap
 import java.io.InputStream
 import java.io.OutputStream
 
-/** Uses only document IDs enumerated below the Android tree grant. */
+/** Provider access is rooted at the Android tree grant. Direct search requires both grants. */
 internal class DocumentWorkspaceStorage(
     private val resolver: ContentResolver,
     private val tree: Uri,
@@ -76,12 +76,54 @@ internal class DocumentWorkspaceStorage(
 
     private fun folderPath(path: String): List<String> = if (path == ".") emptyList() else workspacePath(path)
 
-    override fun listFolder(path: String): List<String> =
-        children(folder(folderPath(path)).id)
-            .filter { validPathPart(it.name) }
+    private fun listed(id: String): List<Entry> =
+        children(id).filter { validPathPart(it.name) }
             .sortedWith(compareByDescending<Entry> { it.isDirectory }.thenBy(String.CASE_INSENSITIVE_ORDER) { it.name })
-            .take(201)
-            .map { it.name + if (it.isDirectory) "/" else "" }
+            .take(5001)
+
+    private fun Entry.displayName() = name + if (isDirectory) "/" else ""
+
+    override fun listFolder(path: String): List<String> =
+        listed(folder(folderPath(path)).id).map { it.displayName() }
+
+    fun searchDirectory() = localDirectory()?.takeIf {
+        val grantedId = DocumentsContract.getTreeDocumentId(tree)
+        (rootId == grantedId || rootId.startsWith("$grantedId/")) &&
+            SharedStorageFiles.isGranted() &&
+            resolver.persistedUriPermissions.any { grant -> grant.uri == tree && grant.isReadPermission }
+    }
+
+    /** Reuse IDs only during this read-only traversal. Mutations still resolve fresh paths. */
+    fun searchView(): WorkspaceStorage = object : WorkspaceStorage by this {
+        private val found = java.util.concurrent.ConcurrentHashMap<String, Entry>()
+        private val local = searchDirectory()
+        override fun listFolder(path: String): List<String> {
+            val parent = found[path] ?: folder(folderPath(path))
+            check(parent.isDirectory) { "Not a directory." }
+            val prefix = if (path == ".") "" else "$path/"
+            return listed(parent.id).map { entry ->
+                val key = prefix + entry.name
+                check(found.put(key, entry) == null) { "Ambiguous document path: $key" }
+                entry.displayName()
+            }
+        }
+
+        override fun open(path: String): InputStream {
+            val entry = found[path] ?: return this@DocumentWorkspaceStorage.open(path)
+            check(!entry.isDirectory)
+            if (local != null && entry.id == "$rootId/$path") {
+                val file = java.io.File(local, path)
+                try {
+                    if (file.absoluteFile == file.canonicalFile && file.isFile) return file.inputStream()
+                } catch (_: java.io.IOException) {
+                    // Scoped storage may still require the provider for individual files.
+                } catch (_: SecurityException) {
+                    // Retry through the original tree grant.
+                }
+            }
+            return resolver.openInputStream(uri(entry.id)) ?: throw java.io.IOException("Could not read $path")
+        }
+    }
 
     override fun createFolder(path: String): String {
         requireWritable()

@@ -251,6 +251,8 @@ export const readRecordedTool = (value: unknown) => {
   return { id: value.id, name: value.name, input: value.input, output: value.output, isError: value.isError,
     activityId: isString(value.activityId) ? value.activityId : undefined,
     outputRef: isString(value.outputRef) ? value.outputRef : undefined,
+    workspaceChanges: Array.isArray(value.workspaceChanges)
+      ? value.workspaceChanges.map(readWorkspaceFileChange).filter((change) => change !== undefined) : undefined,
     workspaceChange: value.isError ? undefined : readWorkspaceFileChange(value.workspaceChange) }
 }
 

@@ -54,3 +54,47 @@ def bundleWeb = tasks.register('bundleWeb', Sync) {
 
 android.sourceSets.main.assets.srcDir layout.buildDirectory.dir('generated/assets/pocketdsh')
 tasks.named('preBuild').configure { dependsOn bundleWeb }
+
+// Keep provider-only builds available on machines without a Rust toolchain.
+def local = new Properties()
+def settingsFile = rootProject.file('local.properties')
+if (settingsFile.exists()) settingsFile.withInputStream { local.load(it) }
+def ndk = local['search.ndk'] ?: System.getenv('ANDROID_NDK_HOME') ?: new File(android.sdkDirectory, 'ndk/28.2.13676358').path
+def cargoHome = local['search.cargo'] ?: System.getenv('CARGO_HOME') ?: new File(System.getProperty('user.home'), '.cargo')
+def windows = System.getProperty('os.name').toLowerCase(Locale.ROOT).contains('windows')
+def cargoExe = file("$cargoHome/bin/cargo" + (windows ? '.exe' : ''))
+if (cargoExe.exists() && file("$ndk/source.properties").exists() && !project.hasProperty('skipNativeSearch')) {
+    def targets = ['arm64-v8a':'aarch64-linux-android', 'armeabi-v7a':'armv7-linux-androideabi',
+                   'x86':'i686-linux-android', 'x86_64':'x86_64-linux-android']
+    def rustDir = rootProject.file('search')
+    def libs = layout.buildDirectory.dir('generated/search/jniLibs')
+    def compileSearch = tasks.register('compileSearch', Exec) {
+        workingDir rustDir
+        inputs.files(fileTree(rustDir) { include 'src/**', 'Cargo.toml', 'Cargo.lock' })
+        def system = System.getProperty('os.name').toLowerCase(Locale.ROOT)
+        def host = system.contains('windows') ? 'windows' : system.contains('mac') ? 'darwin' : 'linux'
+        def bin = "$ndk/toolchains/llvm/prebuilt/${host}-x86_64/bin"
+        commandLine cargoExe.absolutePath, 'build', '--locked', '--release'
+        environment 'CARGO_HOME', cargoHome
+        if (local['search.rustup']) environment 'RUSTUP_HOME', local['search.rustup']
+        environment 'PATH', cargoExe.parent + File.pathSeparator + System.getenv('PATH')
+        environment 'CARGO_TARGET_DIR', new File(rustDir, 'target').absolutePath
+        targets.values().each { target ->
+            args '--target', target
+            def clang = target.replace('armv7-', 'armv7a-') + '26-clang' + (host == 'windows' ? '.cmd' : '')
+            environment "CARGO_TARGET_${target.replace('-', '_').toUpperCase(Locale.ROOT)}_LINKER", "$bin/$clang"
+            outputs.file new File(rustDir, "target/$target/release/libpdsh_search.so")
+        }
+    }
+    def packSearch = tasks.register('packSearch', Sync) {
+        dependsOn compileSearch
+        targets.each { abi, target ->
+            from(new File(rustDir, "target/$target/release/libpdsh_search.so")) { into abi }
+        }
+        into libs
+    }
+    android.sourceSets.main.jniLibs.srcDir libs
+    tasks.named('preBuild').configure { dependsOn packSearch }
+} else {
+    logger.lifecycle('Native grep disabled. Using Kotlin search.')
+}

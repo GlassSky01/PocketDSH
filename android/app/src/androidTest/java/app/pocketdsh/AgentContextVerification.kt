@@ -15,7 +15,7 @@ internal fun verifyAgentContext(cache: File) {
         "AGENTS.md" to "root-guidance",
         "CLAUDE.md" to "root-guidance",
         "sub/AGENTS.local.md" to "nested-guidance",
-        "sub/test.txt" to ("fixture-result\n" + "x".repeat(12_000)),
+        "sub/test.txt" to ("fixture-result\n" + "xxxxxxxxx\n".repeat(1200)),
         "obsolete.txt" to "disposable fixture",
     )
     val storage = object : WorkspaceStorage {
@@ -79,6 +79,7 @@ internal fun verifyAgentContext(cache: File) {
     try {
         val source = LocalHomeStorage(File(root, ".dsh").apply { check(mkdir()) })
         WorkspaceFiles.writeText(source, "AGENTS.md", "global-guidance")
+        verifyTextTools(root)
         verifyHomeTools(source)
         verifyHomeOnlyAgent(root, source)
         val options = JSONObject("""{"openAI":false,"id":"fixture","clock":{"turn":1,"firstStep":1,"refreshIntervalMs":0,"browserTimeZones":["Asia/Shanghai"]},"mcpServers":[{"name":"test","url":"https://fixture.pocketdsh.test/mcp","token":"fixture-mcp-token"}]}""")
@@ -98,7 +99,7 @@ internal fun verifyAgentContext(cache: File) {
                         check(messages.getJSONObject(0).getString("content").contains("turn 1, step 1:"))
                         val tools = request.getJSONArray("tools").objects().map { it.getString("name") }
                         check(tools.containsAll(listOf("mcp__test__lookup", "read_mcp_resource")))
-                        tool("read_workspace_file", """{"name":"sub/test.txt"}""")
+                        tool("read", """{"file_path":"sub/test.txt"}""")
                     }
                     1 -> {
                         val result = messages.getJSONObject(messages.length() - 1).getJSONArray("content")
@@ -151,7 +152,7 @@ internal fun verifyAgentContext(cache: File) {
         val ref = results.first().getString("outputRef")
         val output = WorkspaceToolOutputs(File(root, "outputs"), JSONArray().put(ref))
         val page = JSONObject(output.read(JSONObject().put("reference", ref).put("offset", "0")))
-        check(page.getString("text").startsWith("fixture-result") && page.getInt("nextOffset") == 4096)
+        check(page.getString("text").contains("1: fixture-result") && page.getInt("nextOffset") == 4096)
         check(runCatching { WorkspaceToolOutputs(File(root, "outputs"), null)
             .read(JSONObject().put("reference", ref).put("offset", "0")) }.isFailure)
         val state = events.last { it.optString("type") == "pocketdsh_instructions" }.getJSONObject("state")
@@ -347,10 +348,10 @@ private fun verifyHomeOnlyAgent(root: File, home: WorkspaceStorage) {
             val message = when (step++) {
                 0 -> {
                     val first = messages.getJSONObject(0).getString("content")
-                    check(first.contains(home.location()) && first.contains("global-guidance")) { first }
+                    check(first.contains(JSONObject.quote(home.location()).replace("\\/", "/")) && first.contains("global-guidance")) { first }
                     val names = request.getJSONArray("tools").objects().map { it.getString("name") }
-                    check("delete_workspace_folder" in names && "read_workspace_file" in names && "get_workspace_location" !in names)
-                    tool("read_workspace_file", """{"name":"~/.dsh/approved.txt"}""")
+                    check("delete_workspace_folder" in names && "read" in names && "get_workspace_location" !in names)
+                    tool("read", """{"file_path":"~/.dsh/approved.txt"}""")
                 }
                 1 -> {
                     check(messages.toString().contains("updated"))
@@ -362,6 +363,11 @@ private fun verifyHomeOnlyAgent(root: File, home: WorkspaceStorage) {
                 }
                 3 -> {
                     check(!home.exists("remove") && home.exists("AGENTS.md"))
+                    val patch = "*** Begin Patch\n*** Add File: ~/.dsh/a.txt\n+A\n*** Add File: ~/.dsh/b.txt\n+B\n*** End Patch"
+                    tool("apply_patch", JSONObject().put("input", patch).toString())
+                }
+                4 -> {
+                    check(home.exists("a.txt") && home.exists("b.txt"))
                     JSONObject().put("type", "text").put("text", "Finished")
                 }
                 else -> error("Unexpected model step")
@@ -372,6 +378,10 @@ private fun verifyHomeOnlyAgent(root: File, home: WorkspaceStorage) {
             consume("""{"type":"message_stop"}""")
             null
         }, home)
-    check(agent.run("""{"system":"Fixture","messages":[{"role":"user","content":"Read global file."}]}""") {} == null)
-    check(step == 4)
+    val events = mutableListOf<String>()
+    check(agent.run("""{"system":"Fixture","messages":[{"role":"user","content":"Read global file."}]}""") { events.add(it) } == null)
+    check(step == 5)
+    val changes = events.filter { it.startsWith("{") }.map(::JSONObject)
+        .mapNotNull { it.optJSONObject("result")?.optJSONArray("workspaceChanges") }.single()
+    check(changes.objects().map { it.getString("path") } == listOf("~/.dsh/a.txt", "~/.dsh/b.txt"))
 }

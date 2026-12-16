@@ -317,7 +317,10 @@ class WorkspaceLockVerification : Instrumentation() {
             check(WorkspaceFiles.readText(storage, "nested/source.txt").isEmpty())
             WorkspaceFiles.writeText(storage, "nested/source.txt", "updated fixture")
             WorkspaceFiles.writeText(storage, "nested/result.txt", "new fixture")
-            check(WorkspaceFiles.searchText(storage, "updated").startsWith("nested/source.txt:1:"))
+            check(searchFiles(storage, ".", false, "grep", JSONObject().put("pattern", "updated fixture"), {})
+                .contains("nested/source.txt\nLine 1: updated fixture"))
+            check(searchFiles(storage, ".", false, "grep", JSONObject().put("pattern", "missing text"), {}) ==
+                "No matches found")
             check(shell("cat $publicPath/nested/source.txt") == "updated fixture")
             check(shell("cat $publicPath/nested/result.txt") == "new fixture")
             val grant = WorkspaceFolderBindings(targetContext).get(id)
@@ -378,8 +381,9 @@ class WorkspaceLockVerification : Instrumentation() {
         }
         val context = targetContext
         val requestId = UUID.randomUUID().toString()
+        storage.deleteFile("nested/result.txt")
         WorkspaceFiles.writeText(storage, "nested/source.txt", "original fixture content\n" +
-            "discard this middle ".repeat(1000) + "\nend of fixture")
+            "discard this middle\n".repeat(900) + "\nend of fixture")
         val power = context.getSystemService(PowerManager::class.java)
         try {
             check(power.isInteractive) { "Start verification with the emulator screen on." }
@@ -403,7 +407,7 @@ class WorkspaceLockVerification : Instrumentation() {
             check(!power.isInteractive) { "The request unexpectedly turned the screen on." }
             check(WorkspaceFiles.readText(storage, "nested/result.txt") == "Workspace agent result")
             val steps = File(context.filesDir, "workspace-runs/$requestId.jsonl").readLines().map(::JSONObject)
-            check(steps.map { it.getString("tool") } == listOf("web_search", "web_fetch", "list_workspace_files", "read_workspace_file", "search_workspace_files", "write_workspace_file"))
+            check(steps.map { it.getString("tool") } == listOf("web_search", "web_fetch", "glob", "read", "grep", "write"))
             check(steps.all { it.getBoolean("ok") })
             verifyToolEvents(events, steps.map { it.getString("tool") })
             verifyCompletion(activity, workspace)
@@ -545,7 +549,7 @@ class WorkspaceLockVerification : Instrumentation() {
             check(input.getBoolean("stream") && contentType == "text/event-stream")
             val tools = (0 until definitions.length()).map(definitions::getJSONObject)
             check(tools.none { it.has("type") })
-            check(tools.map { it.getString("name") }.containsAll(listOf("web_search", "web_fetch", "list_workspace_files")))
+            check(tools.map { it.getString("name") }.containsAll(listOf("web_search", "web_fetch", "glob")))
             val results = (0 until messages.length()).map(messages::getJSONObject).mapNotNull { message ->
                 message.optJSONArray("content")?.optJSONObject(0)?.takeIf { it.optString("type") == "tool_result" }
             }.map { result ->
@@ -555,7 +559,7 @@ class WorkspaceLockVerification : Instrumentation() {
             val question = messages.getJSONObject(0).getString("content")
             if (messages.optJSONObject(messages.length() - 1)?.optString("content")
                     ?.startsWith("Condense the preceding conversation") == true) {
-                check(question == "Read the local source and check the public reference")
+                check(question.contains("Read the local source and check the public reference"))
                 check(results.size == 5 && results[3].contains("tool result middle pruned"))
                 check(!targetContext.getSystemService(PowerManager::class.java).isInteractive)
                 return ByteArrayInputStream((
@@ -565,7 +569,7 @@ class WorkspaceLockVerification : Instrumentation() {
                 ).toByteArray())
             }
             if ("private test checkpoint" in question) {
-                check(question.contains("Read the local source") && results.single().contains("Saved nested/result.txt"))
+                check(question.contains("Read the local source") && results.single().contains("Created file"))
                 check(messages.getJSONObject(1).getJSONArray("content").getJSONObject(0).getString("id") ==
                     messages.getJSONObject(2).getJSONArray("content").getJSONObject(0).getString("tool_use_id"))
                 return messagesStream(JSONObject().put("type", "text").put("text", "Workspace agent finished"))
@@ -583,23 +587,23 @@ class WorkspaceLockVerification : Instrumentation() {
                 }
                 2 -> {
                     check(results[1].contains("Reference summary"))
-                    tool("list_workspace_files", JSONObject())
+                    tool("glob", JSONObject().put("pattern", "**/*"))
                 }
                 3 -> {
                     check(results[2].contains("source.txt"))
-                    tool("read_workspace_file", JSONObject().put("name", "nested/source.txt"))
+                    tool("read", JSONObject().put("file_path", "nested/source.txt"))
                 }
                 4 -> {
-                    check(results[3].startsWith("original fixture content") && results[3].endsWith("end of fixture"))
+                    check(results[3].contains("original fixture content") && results[3].contains("end of fixture"))
                     check(results[3].contains("tool result middle pruned") && results[3].length < 5300)
-                    tool("search_workspace_files", JSONObject().put("query", "fixture"))
+                    tool("grep", JSONObject().put("pattern", "fixture"))
                 }
                 5 -> {
-                    check(results[4].contains("source.txt:1:"))
-                    tool("write_workspace_file", JSONObject().put("name", "nested/result.txt").put("content", "Workspace agent result"))
+                    check(results[4].contains("source.txt\nLine 1:"))
+                    tool("write", JSONObject().put("file_path", "nested/result.txt").put("content", "Workspace agent result"))
                 }
                 6 -> {
-                    check(results[5].contains("Saved nested/result.txt"))
+                    check(results[5].contains("Created file"))
                     return ByteArrayInputStream(frame(JSONObject(
                         """{"error":{"code":"context_length_exceeded","message":"Context window exceeded"}}"""
                     )).toByteArray())
