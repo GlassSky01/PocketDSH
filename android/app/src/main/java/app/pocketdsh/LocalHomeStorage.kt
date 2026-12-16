@@ -84,7 +84,7 @@ internal class LocalHomeStorage(directory: File) : WorkspaceStorage {
     override fun moveFolder(path: String, destination: String): String =
         relocate(path, (if (destination == ".") "" else "$destination/") + workspacePath(path).last())
 
-    override fun list(): List<String> = resolve(".").walkTopDown().maxDepth(13)
+    override fun list(): List<String> = resolve(".").walkTopDown()
         .onEnter { it.canonicalFile == it }.filter { it.isFile && it.canonicalFile == it }
         .map { it.relativeTo(root).invariantSeparatorsPath }.take(200).toList()
 }

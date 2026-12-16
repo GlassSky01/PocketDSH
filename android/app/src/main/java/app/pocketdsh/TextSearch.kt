@@ -26,7 +26,7 @@ internal fun vcsNames(glob: Boolean) = if (glob) setOf(".git", ".hg", ".svn", ".
     else setOf(".git", ".hg", ".svn")
 
 internal fun searchFiles(root: WorkspaceStorage, base: String, global: Boolean, tool: String,
-                         args: JSONObject, active: () -> Unit, timeoutMs: Long = 10_000): String {
+                         args: JSONObject, active: () -> Unit, timeoutMs: Long = 30_000): String {
     return boundedSearch(active, timeoutMs) { checkActive ->
         NativeSearch.run(root, base, global, args, tool == "glob")?.let { return@boundedSearch it }
         checkActive()
@@ -140,6 +140,12 @@ private fun scanFiles(root: WorkspaceStorage, base: String, global: Boolean, too
         }
     }
     val output = StringBuilder()
+    val remaining = java.util.concurrent.atomic.AtomicInteger(20_000_000)
+    fun account(text: String) {
+        check(remaining.addAndGet(-text.toByteArray().size - 1) >= 0) {
+            "SEARCH_RAW_OUTPUT_OVERFLOW: narrow the search path or pattern."
+        }
+    }
     var visited = 0
     var limited = false
     var skipped = 0
@@ -164,26 +170,27 @@ private fun scanFiles(root: WorkspaceStorage, base: String, global: Boolean, too
                 else probe.matchingInput(root.open(path), { root.open(path) }, ::checkWorker) ?: return Hits()
             InputStreamReader(stream, Charsets.UTF_8.newDecoder()).buffered().use { input ->
                 var number = 0
-                while (lines.length < 128 * 1024) {
+                while (true) {
                     checkWorker()
                     val line = input.readLine() ?: break
                     number++
                     if ('\u0000' in line) break
                     if (regex?.containsMatchIn(line) ?: line.contains(pattern)) {
-                        if (count++ == 0) lines.appendLine(label)
-                        lines.appendLine("Line $number: ${line.take(2000)}")
+                        if (count++ == 0) { account(label); lines.appendLine(label) }
+                        val preview = "Line $number: " + utf8Prefix(line.take(2000), 2000)
+                        account(preview)
+                        lines.appendLine(preview)
                     }
                 }
             }
         } catch (_: java.io.IOException) { return Hits(skipped = true) }
-        return Hits(lines.toString(), count, limited = lines.length >= 128 * 1024)
+        return Hits(lines.toString(), count)
     }
     fun collect() {
         val hits = try { pending.removeFirst().get() } catch (error: ExecutionException) {
             throw error.cause ?: error
         }
         if (hits.skipped) skipped++
-        if (hits.limited) limited = true
         if (hits.count == 0) return
         if (output.isNotEmpty()) output.appendLine()
         output.append(hits.text)
@@ -198,6 +205,7 @@ private fun scanFiles(root: WorkspaceStorage, base: String, global: Boolean, too
         }
         val label = if (global) "~/.dsh/$path" else path
         if (!grep) {
+            account(label)
             globPaths.add((root.modifiedAt(path) ?: Long.MAX_VALUE) to label)
             return
         }
@@ -209,20 +217,24 @@ private fun scanFiles(root: WorkspaceStorage, base: String, global: Boolean, too
         if (pending.size >= 12) collect()
     }
     fun visit(dir: String, entries: List<String>) {
-        if (entries.size > 5000) limited = true
-        for (entry in entries.take(5000)) {
+        val stack = java.util.ArrayDeque<Pair<String, Iterator<String>>>()
+        stack.push(dir to entries.iterator())
+        while (stack.isNotEmpty()) {
             active()
-            if (++visited > 5000 || output.length >= 128 * 1024) {
+            val (parent, iterator) = stack.peek()
+            if (!iterator.hasNext()) {
+                stack.pop()
+                continue
+            }
+            if (++visited > 5000) {
                 limited = true
                 return
             }
+            val entry = iterator.next()
             val name = entry.removeSuffix("/")
             if (!validPathPart(name) || name in vcs) continue
-            val path = if (dir == ".") name else "$dir/$name"
-            if (entry.endsWith("/")) {
-                if (path.count { it == '/' } >= 12) limited = true
-                else visit(path, root.listFolder(path))
-            } else inspect(path)
+            val path = if (parent == ".") name else "$parent/$name"
+            if (entry.endsWith("/")) stack.push(path to root.listFolder(path).iterator()) else inspect(path)
         }
     }
     try {
@@ -233,16 +245,14 @@ private fun scanFiles(root: WorkspaceStorage, base: String, global: Boolean, too
             }
             if (entries == null) inspect(base) else visit(base, entries)
         }
-        while (pending.isNotEmpty() && output.length < 128 * 1024) collect()
+        while (pending.isNotEmpty()) collect()
         if (pending.isNotEmpty()) limited = true
     } finally {
         pool.shutdownNow()
     }
     if (!grep) {
         globPaths.sortWith(compareBy({ it.first }, { it.second }))
-        globPaths.take(100).forEach { output.appendLine(it.second) }
-        if (globPaths.size > 100 && !limited)
-            output.appendLine("\n(Showing 100 of ${globPaths.size} paths. Narrow pattern or path to see more.)")
+        globPaths.forEach { output.appendLine(it.second) }
     }
     if (limited) output.appendLine("[Results limited. Narrow the search path.]")
     if (skipped > 0) output.appendLine("[Skipped $skipped unreadable files.]")

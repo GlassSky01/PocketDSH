@@ -7,7 +7,7 @@ import java.security.DigestInputStream
 import java.security.MessageDigest
 
 internal class TextTools(private val workspace: WorkspaceStorage?, private val home: WorkspaceStorage?,
-                         private val active: () -> Unit) {
+                         private val searchTimeoutMs: Long = 30_000, private val active: () -> Unit) {
     private val observed = mutableMapOf<String, ByteArray>()
     private val specs = mapOf(
         "read" to ("file_path offset? limit?" to "Read numbered UTF-8 lines. offset is 1-based, limit defaults to 2000."),
@@ -118,7 +118,7 @@ internal class TextTools(private val workspace: WorkspaceStorage?, private val h
         }
         if (name == "glob" || name == "grep") {
             val base = target(args.optString("path", if (workspace == null) "~/.dsh" else "."), true)
-            return searchFiles(base.root, base.path, base.label.startsWith("~/.dsh/"), name, args, active)
+            return searchFiles(base.root, base.path, base.label.startsWith("~/.dsh/"), name, args, active, searchTimeoutMs)
         }
         if (name == "read") {
             val file = target(args.getString("file_path"))

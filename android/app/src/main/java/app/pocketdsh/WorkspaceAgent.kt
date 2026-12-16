@@ -65,7 +65,7 @@ internal class WorkspaceAgent(
             }
         }
         val web = WorkspaceWeb(exchange, request.optJSONObject("safety_check"))
-        val textTools = TextTools(storage, home, ensureActive)
+        val textTools = TextTools(storage, home, options.optLong("searchTimeoutMs", 30_000).coerceIn(1, 300_000), ensureActive)
         if (storage != null || home != null) textTools.declarations(openAI).forEach(existing::put)
         val available = buildList {
             if (storage != null || home != null) {
@@ -222,7 +222,10 @@ internal class WorkspaceAgent(
                 emit(activity.put("status", if (toolOutput.isError) "failed" else "done")
                     .put("durationMs", SystemClock.elapsedRealtime() - toolStartedAt).toString())
                 val preview = if (call.name == "read_tool_output") WorkspaceToolOutputs.Preview(toolOutput.content)
-                    else outputs.keep(toolOutput.content, 8_192)
+                    else if (!toolOutput.isError && call.name in setOf("glob", "grep")) {
+                        outputs.search(call.name, toolOutput.content, call.args?.optString("path").orEmpty(),
+                            options.optBoolean("sampleOverCapGlobResults", false))
+                    } else outputs.keep(toolOutput.content, 8_192)
                 if (!outputToolDeclared && outputs.available) {
                     outputToolDeclared = true
                     existing.put(outputDefinition.declaration(openAI))

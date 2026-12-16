@@ -3,11 +3,11 @@ use grep_searcher::{sinks::Bytes, BinaryDetection, SearcherBuilder};
 use ignore::{overrides::OverrideBuilder, WalkBuilder, WalkState};
 use jni::{
     objects::{JObject, JString},
-    sys::jstring,
+    sys::jbyteArray,
     JNIEnv,
 };
 use std::{
-    collections::{BTreeMap, BinaryHeap},
+    collections::BTreeMap,
     fmt::Write,
     path::Path,
     sync::{
@@ -18,6 +18,8 @@ use std::{
     time::Duration,
 };
 
+const MAX_BYTES: usize = 20_000_000;
+const OVERFLOW: &str = "SEARCH_RAW_OUTPUT_OVERFLOW: narrow the search path or pattern.";
 type Output = Result<String, String>;
 
 fn search(
@@ -34,11 +36,18 @@ fn search(
     } else {
         root.join(base)
     };
-    let mut walk = WalkBuilder::new(&start);
+    // Walk from the grant root so ignore files along the requested path are
+    // evaluated in their own directories. Never descend into sibling trees.
+    let nested = !glob && start != root && start.is_dir();
+    let selected = start.clone();
+    let mut walk = WalkBuilder::new(if nested { root } else { &start });
     walk.parents(false)
         .git_global(false)
         .follow_links(false)
         .filter_entry(move |e| {
+            if nested && !e.path().starts_with(&selected) && !selected.starts_with(e.path()) {
+                return false;
+            }
             e.depth() == 0
                 || e.file_name().to_str().is_some_and(|s| {
                     !matches!(s, ".git" | ".hg" | ".svn")
@@ -122,10 +131,9 @@ fn files(
     prefix: &str,
     mut cancelled: impl FnMut() -> bool,
 ) -> Output {
-    // Keep just the oldest 100 paths, equivalent to the head of rg --sort=modified.
-    let mut page = BinaryHeap::new();
-    let mut seen = 0;
-    let mut deep = false;
+    let mut page = Vec::new();
+    let mut bytes = 0;
+
     for (i, item) in walk.build().enumerate() {
         if i % 32 == 0 && cancelled() {
             return Err("Search cancelled".into());
@@ -135,35 +143,26 @@ fn files(
             continue;
         }
         let relative = entry.path().strip_prefix(root).map_err(|_| String::new())?;
-        if relative.components().count() > 13 {
-            deep = true;
-            continue;
+        bytes += relative.as_os_str().len() + prefix.len() + 1;
+        if bytes > MAX_BYTES {
+            return Err(OVERFLOW.into());
         }
         let modified = entry
             .metadata()
             .ok()
             .and_then(|m| m.modified().ok())
             .ok_or_else(String::new)?;
-        seen += 1;
+
         page.push((modified, relative.to_string_lossy().replace('\\', "/")));
-        if page.len() > 100 {
-            page.pop();
+    }
+    page.sort_unstable();
+    let mut body = String::with_capacity(bytes);
+    for (_, path) in page {
+        if !body.is_empty() {
+            body.push('\n');
         }
-    }
-    let mut body = page
-        .into_sorted_vec()
-        .into_iter()
-        .map(|(_, path)| format!("{prefix}{path}"))
-        .collect::<Vec<_>>()
-        .join("\n");
-    if seen > 100 {
-        let _ = write!(
-            body,
-            "\n\n(Showing 100 of {seen} paths. Narrow pattern or path to see more.)"
-        );
-    }
-    if deep {
-        body.push_str("\n[Results limited by path depth.]");
+        body.push_str(prefix);
+        body.push_str(&path);
     }
     Ok(if body.is_empty() {
         "No files found".into()
@@ -213,10 +212,6 @@ fn grep(
                 shared.lock().unwrap().failed = true;
                 return WalkState::Quit;
             };
-            if relative.components().count() > 13 {
-                shared.lock().unwrap().limited = true;
-                return WalkState::Continue;
-            }
             let mut label = None;
             let result = searcher.search_path(
                 &matcher,
@@ -235,7 +230,7 @@ fn grep(
                         format!("{prefix}{}", relative.to_string_lossy().replace('\\', "/"))
                     });
                     let mut hits = shared.lock().unwrap();
-                    if hits.count >= 250 || hits.bytes + line.len() > 128 * 1024 {
+                    if hits.bytes + line.len() + key.len() + 2 > MAX_BYTES {
                         hits.limited = true;
                         stop.store(true, Ordering::Relaxed);
                         return Ok(false);
@@ -271,16 +266,11 @@ fn grep(
     for (name, lines) in hits.files {
         let _ = writeln!(body, "{name}\n{lines}");
     }
-    let limited = hits.limited;
-    if limited {
-        body.push_str("[Results limited. Narrow the search path.]");
+    if hits.limited {
+        return Err(OVERFLOW.into());
     }
     if count == 0 {
-        return Ok(if limited {
-            format!("Search incomplete.\n{body}")
-        } else {
-            "No matches found".into()
-        });
+        return Ok("No matches found".into());
     }
     let noun = if count == 1 { "match" } else { "matches" };
     Ok(format!("Found {count} {noun}\n\n{}", body.trim_end()))
@@ -298,7 +288,7 @@ pub extern "system" fn Java_app_pocketdsh_NativeSearch_search(
     prefix: JString,
     thread: JObject,
     glob: jni::sys::jboolean,
-) -> jstring {
+) -> jbyteArray {
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         let mut decode = |s: &JString| {
             env.get_string(s)
@@ -321,7 +311,7 @@ pub extern "system" fn Java_app_pocketdsh_NativeSearch_search(
     }));
     match result {
         Ok(Ok(s)) => env
-            .new_string(s)
+            .byte_array_from_slice(s.as_bytes())
             .map(|s| s.into_raw())
             .unwrap_or(std::ptr::null_mut()),
         Ok(Err(e)) if !e.is_empty() => {

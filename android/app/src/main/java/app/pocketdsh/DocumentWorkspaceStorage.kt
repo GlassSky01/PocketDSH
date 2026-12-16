@@ -202,7 +202,7 @@ internal class DocumentWorkspaceStorage(
     }
 
     fun hasInstructionDirectory(path: String): Boolean = path == "." ||
-        resolve(workspacePath(path).also { require(it.size <= 12) })?.isDirectory == true
+        resolve(workspacePath(path))?.isDirectory == true
 
     override fun readInstruction(path: String): String? {
         val entry = resolve(workspacePath(path))?.takeUnless { it.isDirectory } ?: return null
@@ -214,16 +214,16 @@ internal class DocumentWorkspaceStorage(
     override fun list(): List<String> {
         val found = mutableListOf<String>()
         val visited = mutableSetOf<String>()
-        fun walk(parent: String, prefix: String, depth: Int) {
-            if (depth > 12 || found.size >= 1000 || visited.size >= 300 || !visited.add(parent)) return
+        fun walk(parent: String, prefix: String) {
+            if (found.size >= 1000 || visited.size >= 300 || !visited.add(parent)) return
             for (entry in children(parent).sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER) { it.name })) {
                 if (found.size >= 1000) break
                 if (!validPathPart(entry.name)) continue
                 val path = prefix + entry.name
-                if (entry.isDirectory) walk(entry.id, "$path/", depth + 1) else found.add(path)
+                if (entry.isDirectory) walk(entry.id, "$path/") else found.add(path)
             }
         }
-        walk(rootId, "", 0)
+        walk(rootId, "")
         return found
     }
 

@@ -63,11 +63,47 @@ internal fun verifyTextTools(cache: File) {
         File(metadata, "skip.txt").writeText("ignored")
         repeat(105) { File(sample, "$it.txt").writeText("match\nmatch\nmatch") }
         val page = nativeGlob("**/*.txt", "sample")
-        check(page.substringBefore("\n\n").lines().size == 100 && page.contains("Showing 100 of 105 paths"))
-        check(searchFiles(fallback, "sample", false, "glob", JSONObject().put("pattern", "*.txt"), {})
-            .contains("Showing 100 of 105 paths"))
+        val saved = WorkspaceToolOutputs(File(cache, "search-results"), null)
+        fun verifySaved(tool: String, full: String): String {
+            val preview = saved.search(tool, full, "sample", false)
+            val ref = checkNotNull(preview.ref)
+            check(preview.inline(full).contains(ref))
+            var offset = 0
+            val recovered = StringBuilder()
+            while (true) {
+                val result = JSONObject(saved.read(JSONObject().put("reference", ref).put("offset", offset.toString())))
+                recovered.append(result.getString("text"))
+                if (result.isNull("nextOffset")) break
+                offset = result.getInt("nextOffset")
+            }
+            check(recovered.toString() == full)
+            return preview.text
+        }
+        check(page.lines().size == 105)
+        check(verifySaved("glob", page).contains("Showing 100 of 105 paths"))
+        val sampled = saved.search("glob", page + "\nother/new.txt", ".", true)
+        check(sampled.text.contains("other/new.txt"))
+        val fallbackPage = searchFiles(fallback, "sample", false, "glob", JSONObject().put("pattern", "*.txt"), {})
+        check(verifySaved("glob", fallbackPage).contains("Showing 100 of 105 paths"))
         val many = checkNotNull(NativeSearch.run(root, "sample", false, JSONObject().put("pattern", "match")))
-        check(many.startsWith("Found 250 matches") && many.lines().count { it.startsWith("Line ") } == 250)
+        check(many.startsWith("Found 315 matches") && many.lines().count { it.startsWith("Line ") } == 315)
+        val shown = verifySaved("grep", many)
+        check(shown.startsWith("Found 250 of 315 matches") && shown.lines().count { it.startsWith("Line ") } == 250)
+        val nested = File(sample, "deep").apply { check(mkdir()) }
+        File(sample, ".ignore").writeText("deep/ignored.txt\n")
+        File(nested, "ignored.txt").writeText(sentence)
+        val deep = File(nested, "x/".repeat(16) + "found.txt")
+        check(deep.parentFile!!.mkdirs())
+        deep.writeText(sentence)
+        val result = checkNotNull(NativeSearch.run(root, "sample/deep", false, nativeArgs))
+        check(result.contains("found.txt") && !result.contains("ignored.txt")) { result }
+        check(read(deep.relativeTo(directory).invariantSeparatorsPath).contains(sentence))
+        val large = File(sample, "large.txt")
+        large.writeText(("测试😀".repeat(80) + "\n").repeat(300))
+        val largeArgs = JSONObject().put("pattern", "测试")
+        val largeFull = searchFiles(fallback, "sample/large.txt", false, "grep", largeArgs, {})
+        check(largeFull.startsWith("Found 300 matches"))
+        verifySaved("grep", largeFull)
         check(sample.deleteRecursively())
         check(NativeSearch.run(root, ".", false, nativeArgs) == "No matches found")
         check(NativeSearch.run(root, "excluded.md", true, nativeArgs)

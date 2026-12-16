@@ -14,7 +14,7 @@ internal object NativeSearch {
     }
 
     private external fun search(root: String, base: String, pattern: String, include: String,
-                                prefix: String, thread: Thread, glob: Boolean): String?
+                                prefix: String, thread: Thread, glob: Boolean): ByteArray?
 
     fun run(storage: WorkspaceStorage, base: String, global: Boolean, args: JSONObject, glob: Boolean = false): String? {
         val path = when (storage) {
@@ -37,6 +37,6 @@ internal object NativeSearch {
         }
         if (glob && !start.isDirectory) return null
         return search(path, base, pattern, args.optString("include"), if (global) "~/.dsh/" else "",
-            Thread.currentThread(), glob)
+            Thread.currentThread(), glob)?.toString(Charsets.UTF_8)
     }
 }

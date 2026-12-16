@@ -35,7 +35,7 @@ internal fun validPathPart(part: String): Boolean =
         part.none { it == '/' || it == '\\' || it.isISOControl() }
 
 internal fun workspacePath(path: String): List<String> =
-    path.split('/').also { require(it.size <= 13 && it.all(::validPathPart)) { "Provide a relative file path inside this workspace." } }
+    path.split('/').also { require(path.length <= 4096 && it.all(::validPathPart)) { "Provide a relative file path inside this workspace." } }
 
 internal object WorkspaceFiles {
     private const val MAX_TEXT_BYTES = 262_144

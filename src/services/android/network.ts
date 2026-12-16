@@ -24,6 +24,8 @@ export type AndroidFileTools = {
   instructionNotes?: string[]
   instructionDirectory?: string
   outputRefs?: string[]
+  searchTimeoutMs?: number
+  sampleOverCapGlobResults?: boolean
   mcpServers?: { name: string; url: string; token?: string }[]
   clock?: RequestClock
   runtimeContext?: { text: string; sections: unknown; retained: boolean }
