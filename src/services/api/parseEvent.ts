@@ -9,6 +9,7 @@ import type {
   OutputBlockStart,
   TextCitation,
   WorkspaceFileChange,
+  WorkspaceDiffHunk,
 } from './types.js'
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
@@ -228,6 +229,15 @@ export const readLocalStepEvent = (value: unknown): LocalStepEvent | null => {
   }
 }
 
+export const validHunk = (h: unknown): h is WorkspaceDiffHunk => {
+  if (!isRecord(h) || !isIndex(h.oldStart) || !isIndex(h.newStart) || !h.oldStart || !h.newStart ||
+      !Array.isArray(h.lines) || !h.lines.length || !h.lines.every((line) => isString(line) && /^[ +-]/.test(line))) {
+    return false
+  }
+  return h.lines.filter((line: string) => line[0] !== '+').length === h.oldLines &&
+    h.lines.filter((line: string) => line[0] !== '-').length === h.newLines
+}
+
 const readWorkspaceFileChange = (value: unknown): WorkspaceFileChange | undefined => {
   if (!isRecord(value) || !isString(value.path) || !value.path) {
     return undefined
@@ -238,7 +248,12 @@ const readWorkspaceFileChange = (value: unknown): WorkspaceFileChange | undefine
   }
   if (state === 'text' && typeof value.added === 'number' && typeof value.deleted === 'number' &&
     isIndex(value.added) && isIndex(value.deleted)) {
-    return { path, state, added: value.added, deleted: value.deleted, coarse: value.coarse === true || undefined }
+    return { path, state, added: value.added, deleted: value.deleted, coarse: value.coarse === true || undefined,
+      hunks: Array.isArray(value.hunks) && value.hunks.every(validHunk) ? value.hunks : undefined,
+      diffRef: isString(value.diffRef) && /^[a-f0-9-]{36}$/.test(value.diffRef) ? value.diffRef : undefined,
+      diffPages: typeof value.diffPages === 'number' && isIndex(value.diffPages) ? value.diffPages : undefined,
+      diffClipped: value.diffClipped === true || undefined,
+      diffOmitted: value.diffOmitted === true || undefined }
   }
   return undefined
 }

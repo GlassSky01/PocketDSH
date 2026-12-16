@@ -35,7 +35,9 @@ internal class WorkspaceAgent(
     private fun run(input: String, emit: (String) -> Unit, mcp: WorkspaceMcpTools): AgentResponse? {
         val request = JSONObject(input).put("stream", true)
         ensureActive()
-        val changes = WorkspaceChanges()
+        val diffDirectory = File(journal.parentFile, "diffs")
+        DiffPages.trim(diffDirectory)
+        val changes = WorkspaceChanges(diffDirectory)
         val outputs = WorkspaceToolOutputs(File(journal.parentFile, "outputs"), options.optJSONArray("outputRefs"))
         outputs.expire()
         val pluginPrompt = mcp.prompt()
@@ -123,7 +125,10 @@ internal class WorkspaceAgent(
                 pendingNote = null
             }
         }
-        repeat(12) { step ->
+        val repeats = ToolRepeats()
+        var step = 0
+        while (true) {
+            ensureActive()
             context.prepare()
             restoreCompactedInstructions()
             ensureActive()
@@ -181,26 +186,26 @@ internal class WorkspaceAgent(
             }
             val results = JSONArray()
             var touched = false
-            for (call in calls) {
+            val reminders = mutableListOf<String>()
+            fun begin(call: ToolCall): JSONObject {
                 ensureActive()
                 val activityId = "$step:${call.id}"
                 val input = utf8Prefix(call.args?.toString() ?: "{}", 4096)
                 val activity = JSONObject().put("type", "pocketdsh_tool")
                     .put("id", activityId).put("name", call.name).put("input", input)
                 emit(activity.put("status", "wip").toString())
-                val toolStartedAt = SystemClock.elapsedRealtime()
+                return activity.put("started", SystemClock.elapsedRealtime())
+            }
+            fun execute(call: ToolCall): ToolOutcome {
+                val paths = mutableListOf<String>()
                 val fileChanges = JSONArray()
                 fun record(path: String, before: WorkspaceChanges.Version, after: WorkspaceChanges.Version) {
                     fileChanges.put(changes.record(path, before, after))
                 }
-                fun touch(path: String) {
-                    if (!path.startsWith("~/.dsh/")) instructions.touch(path.removePrefix("./"))
-                    touched = true
-                }
                 val result = runCatching {
                     if (mcp.contains(call.name)) mcp.call(call.name, checkNotNull(call.args))
                     else if (textTools.handles(call.name)) WorkspaceMcp.Result(
-                        textTools.call(call.name, checkNotNull(call.args), ::touch, ::record))
+                        textTools.call(call.name, checkNotNull(call.args), { paths.add(it) }, ::record))
                     else WorkspaceMcp.Result(when (call.name) {
                         WorkspaceWeb.SEARCH -> {
                             check(call.name in webTools) { "Web search is unavailable for this request." }
@@ -218,10 +223,26 @@ internal class WorkspaceAgent(
                         else -> toolResult(call, textTools, ::record)
                     })
                 }
+                return ToolOutcome(result, fileChanges, paths, SystemClock.elapsedRealtime())
+            }
+            runToolBatches(calls, { call ->
+                call.name in setOf("read", "glob", "grep") && !mcp.contains(call.name)
+            }, ::begin, ::execute, ensureActive) { call, activity, outcome ->
+                val (result, fileChanges, paths, finished) = outcome
+                val activityId = activity.getString("id")
+                val input = activity.getString("input")
+                val toolStartedAt = activity.getLong("started")
+                activity.remove("started")
+                fun touch(path: String) {
+                    if (!path.startsWith("~/.dsh/")) instructions.touch(path.removePrefix("./"))
+                    touched = true
+                }
+                paths.forEach(::touch)
+                repeats.observe(call.name, call.args)?.let { reminders.add(it) }
                 ensureActive()
                 val toolOutput = result.getOrElse { WorkspaceMcp.Result("Error: ${it.message ?: "The tool operation failed."}", true) }
                 emit(activity.put("status", if (toolOutput.isError) "failed" else "done")
-                    .put("durationMs", SystemClock.elapsedRealtime() - toolStartedAt).toString())
+                    .put("durationMs", finished - toolStartedAt).toString())
                 val preview = if (call.name == "read_tool_output") WorkspaceToolOutputs.Preview(toolOutput.content)
                     else if (!toolOutput.isError && call.name in setOf("glob", "grep")) {
                         outputs.search(call.name, toolOutput.content, call.args?.optString("path").orEmpty(),
@@ -254,6 +275,10 @@ internal class WorkspaceAgent(
                         .put("content", content).put("is_error", toolOutput.isError))
                 }
             }
+            for (notice in reminders) {
+                if (openAI) stepMessages.add(JSONObject().put("role", "user").put("content", notice))
+                else results.put(textBlock(notice))
+            }
             if (touched) {
                 emitInstructions(instructions, null, emit)
             }
@@ -268,9 +293,12 @@ internal class WorkspaceAgent(
             }
             if (!openAI) stepMessages.add(JSONObject().put("role", "user").put("content", results))
             context.addExchange(stepMessages)
+            step++
         }
-        return AgentResponse(422, "application/json", JSONObject().put("error", JSONObject().put("message", "The workspace task reached its model-step limit.")).toString())
     }
+
+    private data class ToolOutcome(val result: Result<WorkspaceMcp.Result>, val changes: JSONArray,
+                                   val paths: List<String>, val finished: Long)
 
     private fun emitInstructions(instructions: WorkspaceInstructions, note: WorkspaceInstructions.Note?, emit: (String) -> Unit) {
         emit(JSONObject().put("type", "pocketdsh_instructions").put("state", instructions.state())

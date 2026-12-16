@@ -80,6 +80,7 @@ internal fun verifyAgentContext(cache: File) {
         val source = LocalHomeStorage(File(root, ".dsh").apply { check(mkdir()) })
         WorkspaceFiles.writeText(source, "AGENTS.md", "global-guidance")
         verifyTextTools(root)
+        verifyToolLoop(root, source)
         verifyHomeTools(source)
         verifyHomeOnlyAgent(root, source)
         val options = JSONObject("""{"openAI":false,"id":"fixture","clock":{"turn":1,"firstStep":1,"refreshIntervalMs":0,"browserTimeZones":["Asia/Shanghai"]},"mcpServers":[{"name":"test","url":"https://fixture.pocketdsh.test/mcp","token":"fixture-mcp-token"}]}""")
@@ -139,7 +140,7 @@ internal fun verifyAgentContext(cache: File) {
         check(checkNotNull(clock.sample(2, earlier)).text.endsWith("0s."))
         verifyCompletionClock(root, storage)
         check(!storage.exists("obsolete.txt"))
-        verifyWorkspaceChanges()
+        verifyWorkspaceChanges(File(root, "diff-test"))
         verifyRuntimeSnapshots(storage)
         val results = events.filter { it.optString("type") == "pocketdsh_result" }.map { it.getJSONObject("result") }
         check(results.size == 2 && results.last().getBoolean("isError"))
@@ -235,8 +236,9 @@ private fun verifyCompletionClock(root: File, storage: WorkspaceStorage) {
     check(change.getString("path") == "obsolete.txt" && change.getInt("deleted") == 1 && change.getInt("added") == 0)
 }
 
-private fun verifyWorkspaceChanges() {
-    val changes = WorkspaceChanges()
+private fun verifyWorkspaceChanges(dir: File) {
+    fun JSONObject.hunks(page: Int = 0) = DiffPages.read(dir, getString("diffRef"), page)
+    val changes = WorkspaceChanges(dir)
     fun text(content: String) = WorkspaceChanges.Version.Text(content)
     val start = text("same\nold\nanchor\nkeep\n")
     val intermediate = text("same\nfirst\nanchor\nkeep\n")
@@ -245,6 +247,54 @@ private fun verifyWorkspaceChanges() {
     val latest = changes.record("notes.txt", intermediate, final)
     check(first.getInt("added") == 1 && first.getInt("deleted") == 1)
     check(latest.getInt("added") == 2 && latest.getInt("deleted") == 1)
+    val hunk = latest.hunks().getJSONObject(0)
+    check(hunk.getInt("oldStart") == 1 && hunk.getInt("newStart") == 1)
+    check(hunk.getInt("oldLines") == 4 && hunk.getInt("newLines") == 5)
+    check(hunk.getJSONArray("lines").toString() == """[" same","-old","+second"," anchor","+extra"," keep"]""")
+    val original = (1..30).map { "line$it" }
+    val modified = original.toMutableList().apply { set(4, "A"); set(24, "B") }
+    val separated = changes.record("long", text(original.joinToString("\n")), text(modified.joinToString("\n")))
+        .hunks()
+    check(separated.length() == 2 && separated.getJSONObject(0).getInt("oldStart") == 2)
+    check(separated.getJSONObject(1).getInt("newStart") == 22)
+    check(changes.record("huge", text(""), text("x".repeat(70000))).getBoolean("diffClipped"))
+    val big = changes.record("many", text(""), text((1..1001).joinToString("\n") { "line$it" }))
+    check(!big.has("hunks") && big.getInt("diffPages") == 5)
+    check(big.hunks(4).getJSONObject(0).getInt("newStart") == 961)
+    check(big.hunks(4).getJSONObject(0).getJSONArray("lines").getString(40) == "+line1001")
+    check(big.hunks().getJSONObject(0).getJSONArray("lines").length() == 240)
+    check(runCatching { big.hunks(5) }.isFailure && runCatching { big.hunks(-1) }.isFailure)
+    check(runCatching { DiffPages.read(dir, "../invalid", 0) }.isFailure)
+    check(File(dir, big.getString("diffRef")).delete())
+    check(runCatching { big.hunks() }.isFailure)
+    val random = kotlin.random.Random(2026)
+    repeat(200) {
+        fun sample() = List(random.nextInt(32)) { random.nextInt(5).toString() }
+        val old = sample()
+        val new = sample()
+        if (old == new) return@repeat
+        val result = WorkspaceChanges(dir).record("random", text(old.joinToString("\n")), text(new.joinToString("\n")))
+        val chunks = result.hunks()
+        val rebuilt = old.toMutableList()
+        var added = 0
+        var removed = 0
+        for (index in chunks.length() - 1 downTo 0) {
+            val chunk = chunks.getJSONObject(index)
+            val rows = chunk.getJSONArray("lines")
+            val body = List(rows.length()) { rows.getString(it) }
+            added += body.count { it.startsWith("+") }
+            removed += body.count { it.startsWith("-") }
+            val x = chunk.getInt("oldStart") - 1
+            val y = chunk.getInt("newStart") - 1
+            val segment = rebuilt.subList(x, x + chunk.getInt("oldLines"))
+            check(segment == body.filterNot { it.startsWith("+") }.map { it.drop(1) })
+            val replacement = body.filterNot { it.startsWith("-") }.map { it.drop(1) }
+            check(replacement == new.subList(y, y + chunk.getInt("newLines")))
+            segment.clear()
+            rebuilt.addAll(x, replacement)
+        }
+        check(rebuilt == new && added == result.getInt("added") && removed == result.getInt("deleted"))
+    }
     check(changes.record("notes.txt", final, start).getString("state") == "unchanged")
     val missing = WorkspaceChanges.Version.Missing
     check(changes.record("new.txt", missing, text("one\ntwo\n")).getInt("added") == 2)
@@ -384,4 +434,66 @@ private fun verifyHomeOnlyAgent(root: File, home: WorkspaceStorage) {
     val changes = events.filter { it.startsWith("{") }.map(::JSONObject)
         .mapNotNull { it.optJSONObject("result")?.optJSONArray("workspaceChanges") }.single()
     check(changes.objects().map { it.getString("path") } == listOf("~/.dsh/a.txt", "~/.dsh/b.txt"))
+}
+
+private fun verifyToolLoop(root: File, storage: WorkspaceStorage) {
+    val gate = java.util.concurrent.CountDownLatch(2)
+    val order = mutableListOf<String>()
+    val calls = listOf("first", "second", "write", "third")
+    runToolBatches(calls, { it != "write" }, { it }, { name ->
+        when (name) {
+            "first", "second" -> {
+                gate.countDown()
+                check(gate.await(3, java.util.concurrent.TimeUnit.SECONDS))
+            }
+            "write" -> check(order == calls.take(2))
+            "third" -> check(order == calls.take(3))
+        }
+        name
+    }, {}) { _, _, result -> order.add(result) }
+    check(order == calls)
+
+    val reminder = ToolRepeats()
+    for (n in 1..10) {
+        val input = if (n % 2 == 0) """{"a":1,"b":2}""" else """{"b":2,"a":1}"""
+        check((reminder.observe("read", JSONObject(input)) != null) == (n in setOf(3, 5, 8)))
+    }
+    check(reminder.observe("read", JSONObject().put("a", 2)) == null)
+    val checks = java.util.concurrent.atomic.AtomicInteger()
+    val cancelled = runCatching {
+        runToolBatches(calls, { it != "write" }, { it }, {
+            Thread.sleep(2500)
+        }, { check(checks.incrementAndGet() < 5) { "cancelled" } }) { _, _, _ -> error("Published after cancel") }
+    }
+    check(cancelled.exceptionOrNull()?.message == "cancelled")
+
+    var step = 0
+    val events = mutableListOf<JSONObject>()
+    val agent = WorkspaceAgent(storage, null, File(root, "long.jsonl"), JSONObject().put("openAI", false),
+        {}, { error("Unexpected request") }, { body, consume ->
+            step++
+            check(step <= 14)
+            if (step == 14) {
+                check("consecutive_calls: 5" in body && "consecutive_calls: 8" in body)
+            }
+            val blocks = when (step) {
+                1 -> listOf(tool("read", """{"file_path":"AGENTS.md"}"""), tool("glob", """{"pattern":"*.md"}"""))
+                14 -> listOf(JSONObject().put("type", "text").put("text", "Finished"))
+                else -> listOf(tool("read", """{"file_path":"AGENTS.md"}""").put("id", "read-$step"))
+            }
+            blocks.forEachIndexed { index, block ->
+                consume(JSONObject().put("type", "content_block_start").put("index", index).put("content_block", block).toString())
+            }
+            consume(JSONObject().put("type", "message_delta").put("delta", JSONObject()
+                .put("stop_reason", if (step == 14) "end_turn" else "tool_use")).toString())
+            consume("""{"type":"message_stop"}""")
+            null
+        })
+    check(agent.run("""{"system":"Fixture","messages":[{"role":"user","content":"Run."}]}""") {
+        events.add(JSONObject(it))
+    } == null)
+    check(step == 14)
+    val states = events.filter { it.optString("type") == "pocketdsh_tool" }.take(4)
+    check(states.map { it.getString("status") } == listOf("wip", "wip", "done", "done"))
+    check(states.map { it.getString("name") } == listOf("read", "glob", "read", "glob"))
 }

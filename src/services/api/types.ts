@@ -221,8 +221,16 @@ export type StepMetrics = {
 
 export type LocalStepEvent = { type: 'pocketdsh_step'; metrics: StepMetrics }
 
+export type WorkspaceDiffHunk = {
+  oldStart: number
+  newStart: number
+  oldLines: number
+  newLines: number
+  lines: string[]
+}
+
 export type WorkspaceFileChange = { path: string } & (
-  { state: 'text'; added: number; deleted: number; coarse?: boolean } |
+  { state: 'text'; added: number; deleted: number; coarse?: boolean; hunks?: WorkspaceDiffHunk[]; diffOmitted?: boolean; diffRef?: string; diffPages?: number; diffClipped?: boolean } |
   { state: 'unchanged' | 'binary' | 'oversized' | 'unavailable' }
 )
 

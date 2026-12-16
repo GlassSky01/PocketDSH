@@ -100,6 +100,8 @@ internal class AndroidBridge(private val activity: MainActivity, private val web
                             "network.start" -> StreamRequests.start(activity, args)
                             "network.poll" -> StreamRequests.poll(args.getString("id"), args.getLong("offset"))
                             "network.release" -> StreamRequests.release(args.getString("id"))
+                            "workspace.diffPage" -> DiffPages.read(java.io.File(activity.filesDir, "workspace-runs/diffs"),
+                                args.getString("ref"), args.getInt("page"))
                             "sharedStorage.status" -> sharedStorageStatus()
                             "globalHome.readInstructions" -> GlobalHome(activity).instructions()
                             "globalHome.saveInstructions" -> GlobalHome(activity).instructions(args)
