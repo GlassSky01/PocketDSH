@@ -64,6 +64,12 @@ internal object StreamRequests {
         return JSONObject()
     }
 
+    fun answer(args: JSONObject): JSONObject {
+        val job = jobs[args.getString("id")] ?: error("Request has ended")
+        job.questions.answer(args.getString("token"), args.getJSONArray("answers"))
+        return JSONObject()
+    }
+
     fun poll(id: String, offset: Long): JSONObject =
         jobs[id]?.poll(offset) ?: error("Request has ended")
 
@@ -87,6 +93,7 @@ internal object StreamRequests {
         val file: File,
         val workspace: WorkspaceRun?,
     ) {
+        val questions = UserQuestions()
         @Volatile private var connection: HttpURLConnection? = null
         @Volatile private var response: JSONObject? = null
         @Volatile private var received = 0L
@@ -165,7 +172,7 @@ internal object StreamRequests {
 
         private fun runWorkspace(run: WorkspaceRun): Boolean {
             val shared = if (run.sharedStorage) SharedStorageFiles(::ensureActive) else null
-            val agent = WorkspaceAgent(run.storage, shared, run.journal, run.options, ::ensureActive, ::exchange, ::streamTurn, run.home)
+            val agent = WorkspaceAgent(run.storage, shared, run.journal, run.options, ::ensureActive, ::exchange, ::streamTurn, run.home, questions)
             val error = agent.run(body, ::emitFrame) ?: return !closed
             if (response == null) {
                 append(error.body)
@@ -265,6 +272,7 @@ internal object StreamRequests {
             }
             return JSONObject().apply {
                 put("response", response)
+                put("question", questions.snapshot())
                 put("chunk", Base64.encodeToString(bytes, Base64.NO_WRAP))
                 put("done", finished && offset + count == received)
             }
@@ -273,12 +281,14 @@ internal object StreamRequests {
         @Synchronized
         fun close() {
             closed = true
+            questions.close()
             connection?.disconnect()
             file.delete()
         }
 
         fun fail(message: String) {
             failure = message
+            questions.close()
             connection?.disconnect()
             finished = true
         }

@@ -15,6 +15,7 @@ internal class WorkspaceAgent(
     private val exchange: (String) -> AgentResponse,
     private val stream: (String, (String) -> Boolean) -> AgentResponse?,
     private val home: WorkspaceStorage? = null,
+    private val questions: UserQuestions? = null,
 ) {
     private val openAI = options.getBoolean("openAI")
     data class AgentResponse(val status: Int, val contentType: String, val body: String) {
@@ -57,7 +58,8 @@ internal class WorkspaceAgent(
         val instructions = WorkspaceInstructions(storage, workspace, home, prior, options.optBoolean("baselineVisible"),
             options.optString("instructionDirectory", "."))
         var pendingNote = if (instructionEnabled) instructions.start() else null
-        val existing = JSONArray()
+        val existing = JSONArray().put(TodoWrite.declaration(openAI))
+        if (questions != null) existing.put(UserQuestions.declaration(openAI))
         val webTools = mutableSetOf<String>()
         request.optJSONArray("tools")?.let { declared ->
             for (index in 0 until declared.length()) {
@@ -207,6 +209,8 @@ internal class WorkspaceAgent(
                     else if (textTools.handles(call.name)) WorkspaceMcp.Result(
                         textTools.call(call.name, checkNotNull(call.args), { paths.add(it) }, ::record))
                     else WorkspaceMcp.Result(when (call.name) {
+                        UserQuestions.NAME -> checkNotNull(questions).ask(checkNotNull(call.args))
+                        TodoWrite.NAME -> TodoWrite.execute(checkNotNull(call.args))
                         WorkspaceWeb.SEARCH -> {
                             check(call.name in webTools) { "Web search is unavailable for this request." }
                             web.search(call.args?.getString("query") ?: error("A search query is required."))
@@ -243,7 +247,7 @@ internal class WorkspaceAgent(
                 val toolOutput = result.getOrElse { WorkspaceMcp.Result("Error: ${it.message ?: "The tool operation failed."}", true) }
                 emit(activity.put("status", if (toolOutput.isError) "failed" else "done")
                     .put("durationMs", finished - toolStartedAt).toString())
-                val preview = if (call.name == "read_tool_output") WorkspaceToolOutputs.Preview(toolOutput.content)
+                val preview = if (call.name == "read_tool_output" || call.name == UserQuestions.NAME) WorkspaceToolOutputs.Preview(toolOutput.content)
                     else if (!toolOutput.isError && call.name in setOf("glob", "grep")) {
                         outputs.search(call.name, toolOutput.content, call.args?.optString("path").orEmpty(),
                             options.optBoolean("sampleOverCapGlobResults", false))
@@ -257,7 +261,7 @@ internal class WorkspaceAgent(
                 if (!toolOutput.isError && call.name == deleteDefinition.name) touch(checkNotNull(call.args).getString("name"))
                 emit(JSONObject().put("type", "pocketdsh_result").put("result", JSONObject()
                     .put("id", call.id).put("activityId", activityId).put("name", call.name)
-                    .put("input", input)
+                    .put("input", if ((call.name == TodoWrite.NAME || call.name == UserQuestions.NAME) && !toolOutput.isError) call.args.toString() else input)
                     .put("output", preview.text).put("isError", toolOutput.isError)
                     .put("patchDiagnostics", (result.exceptionOrNull() as? PatchFailure)?.diagnostics)
                     .put("outputRef", preview.ref).put("workspaceChange", fileChanges.optJSONObject(0))

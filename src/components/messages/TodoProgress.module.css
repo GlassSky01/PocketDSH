@@ -1,0 +1,45 @@
+.card {
+  margin: 12px 0;
+  padding: 12px 16px;
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: 16px;
+  font: var(--dsw-font-xs-13);
+  color: var(--dsw-alias-label-primary);
+}
+
+.card summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+
+.card ul {
+  margin: 8px 0 0;
+  padding: 0;
+}
+
+.card li {
+  display: flex;
+  gap: 10px;
+  padding: 4px 0;
+  color: var(--dsw-alias-label-tertiary);
+  overflow-wrap: anywhere;
+}
+
+.card li[data-status='in_progress'] {
+  color: var(--dsw-alias-label-primary);
+  font-weight: 600;
+}
+
+.card li span {
+  flex: none;
+  width: 14px;
+  text-align: center;
+}
+
+.card li[data-status='in_progress'] span {
+  color: light-dark(#3168dc, #8aafff);
+}
+
+.card li[data-status='completed'] span {
+  color: light-dark(#087d39, var(--dsw-static-green-400));
+}

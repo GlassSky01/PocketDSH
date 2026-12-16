@@ -10,7 +10,59 @@ import java.net.URL
 import java.net.URLStreamHandler
 import java.util.UUID
 
+private fun verifyUserQuestions() {
+    val questions = UserQuestions()
+    val args = JSONObject("""{"questions":[
+        {"id":"a","question":"Pick","options":[{"label":"A"},{"label":"B"}]},
+        {"id":"b","question":"Why?"},
+        {"id":"c","question":"Multiple","multi_select":true,"options":[{"label":"A"},{"label":"B"}]},
+        {"id":"d","question":"Skip?"}
+    ]}""")
+    check(runCatching { questions.ask(JSONObject("""{"questions":[]}""")) }.isFailure)
+    val worker = java.util.concurrent.Executors.newSingleThreadExecutor()
+    fun token(): String {
+        repeat(200) {
+            questions.snapshot()?.let { return it.getString("token") }
+            Thread.sleep(5)
+        }
+        error("Question did not appear")
+    }
+    try {
+        val waiting = worker.submit<String> { questions.ask(args) }
+        val id = token()
+        val answers = JSONArray("""[{"id":"a","selected":["A"]},{"id":"b","selected":[],"custom":" text "},
+            {"id":"c","selected":["A","B"]},{"id":"d","selected":[]}]""")
+        check(runCatching { questions.answer("stale", answers) }.isFailure)
+        val invalid = JSONArray(answers.toString())
+        invalid.getJSONObject(0).getJSONArray("selected").put("B")
+        check(runCatching { questions.answer(id, invalid) }.isFailure)
+        questions.answer(id, answers)
+        val result = JSONObject(waiting.get(2, java.util.concurrent.TimeUnit.SECONDS)).getJSONArray("answers")
+        check(result.getJSONObject(1).getString("custom") == "text")
+        check(result.getJSONObject(2).getJSONArray("selected").length() == 2)
+        check(!result.getJSONObject(3).has("custom"))
+        check(questions.snapshot() == null)
+        val next = worker.submit<String> { questions.ask(args) }
+        check(token() != id)
+        questions.close()
+        check(runCatching { next.get(2, java.util.concurrent.TimeUnit.SECONDS) }.exceptionOrNull() is java.util.concurrent.ExecutionException)
+    } finally {
+        questions.close()
+        worker.shutdownNow()
+    }
+}
+
 internal fun verifyAgentContext(cache: File) {
+    verifyUserQuestions()
+    fun update(vararg items: String) = TodoWrite.execute(JSONObject().put("todos", JSONArray(items.toList().map {
+        JSONObject().put("content", it.substringBefore(":")).put("status", it.substringAfter(":"))
+    })))
+    check(update() == "Updated todo list: 0 pending, 0 in progress, 0 completed.")
+    check(update("a:in_progress", "b:in_progress", "c:completed", "d:pending") ==
+        "Updated todo list: 1 pending, 2 in progress, 1 completed.")
+    check(runCatching { update(" a:pending", "a:completed") }.isFailure)
+    check(runCatching { update(" :pending") }.isFailure)
+    check(runCatching { update("x:invalid") }.isFailure)
     val files = mutableMapOf(
         "AGENTS.md" to "root-guidance",
         "CLAUDE.md" to "root-guidance",
@@ -99,7 +151,7 @@ internal fun verifyAgentContext(cache: File) {
                         check(!request.getString("system").contains("Time sampled"))
                         check(messages.getJSONObject(0).getString("content").contains("turn 1, step 1:"))
                         val tools = request.getJSONArray("tools").objects().map { it.getString("name") }
-                        check(tools.containsAll(listOf("mcp__test__lookup", "read_mcp_resource")))
+                        check(tools.containsAll(listOf("mcp__test__lookup", "read_mcp_resource", "todo_write")))
                         tool("read", """{"file_path":"sub/test.txt"}""")
                     }
                     1 -> {

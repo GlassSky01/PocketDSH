@@ -10,6 +10,7 @@ import type { Session } from '../../services/chat/types.js'
 import { closeSearchPanel } from '../search/searchPanelState.js'
 import { AssistantMessage } from './AssistantMessage.js'
 import { ScrollToBottomContext } from './scrollContext.js'
+import { TodoProgress } from './TodoProgress.js'
 import { UserMessage } from './UserMessage.js'
 import type { Message } from '../../services/chat/types.js'
 
@@ -184,6 +185,7 @@ export const MessageList = ({
                 />
               )
             )}
+            <TodoProgress messages={messages} />
           </div>
         </div>
         {footer}

@@ -17,7 +17,8 @@ PocketDSH 是在 Android 手机上独立执行任务的 Agent。界面用 Web �
 - [ ] P0 文件兼容性。验证 SAF 提供方写入失败恢复，对齐 ripgrep 语义及复杂补丁的错误格式，补充 Android 真机回归。
 - [x] P0 工具循环。移除固定 12 步限制，支持重复调用提醒、只读文件工具并行、按序返回和取消。
 - [ ] P0 工具超时。统一各工具声明的超时预算与错误报告，验证阻塞 SAF 提供方的恢复。
-- [ ] P1 任务交互。实现 todo_write、ask_user_question，展示并保存任务进度和回答。
+- [x] P1 todo_write 整表更新与会话分支进度展示。
+- [x] P1 任务交互。实现 ask_user_question，展示并保存回答。
 - [ ] P1 技能。发现 SKILL.md，注入技能目录，按需加载技能。
 - [ ] P1 图片与交付。实现 read_image 和 present。
 - [ ] P2 执行环境。评估 Android Shell、持久终端、脚本依赖和后台任务管理。

@@ -49,6 +49,8 @@ const toolLabels: Readonly<Record<string, TranslationKey>> = {
   edit: 'processEditFile',
   apply_patch: 'processPatch',
   glob: 'processListFiles',
+  ask_user_question: 'askUser',
+  todo_write: 'processTodoWrite',
   grep: 'processSearchFiles',
   read_workspace_file: 'processReadFile',
   read_shared_file: 'processReadSharedFile',

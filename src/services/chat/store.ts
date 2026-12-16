@@ -1194,8 +1194,7 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
   const outputRefs = previousReplies.flatMap((reply) => reply.toolResults?.flatMap(
     (result) => result.outputRef ? [result.outputRef] : []
   ) ?? []).slice(-128)
-  const fileTools = isAndroidApp && (!access || workspaceId || sharedStorage || access.homeLinked ||
-    instructions || mcpServers.length || outputRefs.length)
+  const fileTools = isAndroidApp
       ? { id: workspaceId, sharedStorage, compaction: contextPolicy(model), mcpServers,
           fileObservation: { session: sessionId, reply: initial.id, parent: previousReplies.at(-1)?.id },
           instructions, outputRefs, clock, instructionDirectory: workspaceId ? instructionDirectories[workspaceId] : undefined }

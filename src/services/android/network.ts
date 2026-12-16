@@ -1,8 +1,10 @@
+import { syncQuestions, type QuestionBatch } from './questions.js'
 import { callAndroid, isAndroidApp } from './bridge.js'
 import type { WorkspaceInstructionState } from '../api/types.js'
 import type { RequestClock } from '../chat/timeContext.js'
 
 type Packet = {
+  question?: QuestionBatch
   response?: { status: number; contentType: string }
   chunk: string
   done: boolean
@@ -49,11 +51,13 @@ export const fetchWithAndroid = async (
   signal?.throwIfAborted()
   const id = crypto.randomUUID()
   const headers = new Headers(init.headers)
+  const session = init.workspace?.fileObservation?.session
   let released = false
   let started = false
   const release = () => {
     if (!released && started) {
       released = true
+      if (session) {syncQuestions(session, id)}
       signal?.removeEventListener('abort', release)
       void callAndroid('network.release', { id }).catch(() => {})
     }
@@ -63,7 +67,9 @@ export const fetchWithAndroid = async (
   let offset = 0
   const poll = async () => {
     signal?.throwIfAborted()
-    return callAndroid<Packet>('network.poll', { id, offset })
+    const packet = await callAndroid<Packet>('network.poll', { id, offset })
+    if (session && !released) {syncQuestions(session, id, packet.question)}
+    return packet
   }
   try {
     // Mark it pending before invoking the bridge so AbortSignal can cancel a scheduled request.
