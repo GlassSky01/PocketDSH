@@ -6,3 +6,24 @@ dist/
 /android/.gradle/
 /android/**/build/
 /android/local.properties
+/android/.kotlin/
+
+# Local signing credentials and private keys
+*.jks
+*.keystore
+*.p12
+*.pfx
+*.pem
+*.key
+*.pk8
+key.properties
+keystore.properties
+signing.properties
+secrets.properties
+id_rsa
+id_ed25519
+
+# Local credentials and repository backups
+credentials.json
+service-account*.json
+*.bundle
