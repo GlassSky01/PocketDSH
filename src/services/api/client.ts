@@ -180,7 +180,11 @@ export async function* streamMessage(
   if (!response.body || !contentType.includes('text/event-stream')) {
     throw await readErrorResponse(response, 'protocol', '')
   }
-  for await (const { event: eventName, data } of readServerSentEvents(response.body, signal)) {
+  yield* messageEvents(response.body, signal)
+}
+
+export async function* messageEvents(body: ReadableStream<Uint8Array>, signal: AbortSignal): AsyncGenerator<MessageStreamEvent> {
+  for await (const { event: eventName, data } of readServerSentEvents(body, signal)) {
     let payload: unknown
     try {
       payload = JSON.parse(data)

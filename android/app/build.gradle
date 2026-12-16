@@ -49,6 +49,7 @@ def buildWeb = tasks.register('buildWeb', Exec) {
 // Sync removes obsolete hashed chunks when the Web build changes.
 def bundleWeb = tasks.register('bundleWeb', Sync) {
     dependsOn buildWeb
+    from(new File(webRoot, 'README.md')) { into 'skills/pocketdsh-doc' }
     from(new File(webRoot, 'dist')) { into 'web' }
     into layout.buildDirectory.dir('generated/assets/pocketdsh')
 }

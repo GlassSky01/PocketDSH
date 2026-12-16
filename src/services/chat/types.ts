@@ -44,6 +44,7 @@ type MessageBranch = {
 export type UserMessage = MessageBranch & {
   id: string
   role: 'user'
+  origin?: 'recovery' | 'goal'
   content: string
   files: FileAttachment[]
   createdAt: number
@@ -83,6 +84,7 @@ export type ReplyStatus = 'pending' | 'streaming' | 'done' | 'stopped' | 'error'
 export type AssistantMessage = MessageBranch & {
   id: string
   role: 'assistant'
+  recovery?: { unknown: string[]; at: number }
   createdAt: number
   /** 未记录模型时为 null，续写使用当前默认模型。 */
   model: ChatModel | null
@@ -146,6 +148,17 @@ export type ContextSummary = {
   covered: { replyId: string; blocks: number }[]
 }
 
+export type Goal = {
+  id: string
+  revision: number
+  objective: string
+  phase: 'active' | 'paused' | 'blocked' | 'complete'
+  roundsStarted: number
+  maxGoalRounds: number
+  blockedReason?: { code: string; message: string }
+  activation: 'armed' | 'disarmed'
+}
+
 export type Session = {
   id: string
   title: string
@@ -153,6 +166,8 @@ export type Session = {
   updatedAt: number
   /** 包含所有分支的消息，按创建顺序存储。 */
   messages: Message[]
+  filePolicy?: 'workspace-write' | 'ask' | 'request-write' | 'read-only'
+  goal?: Goal
   contextSummary?: ContextSummary
   modelSelection?: ModelSelection
   /** 缺省的旧会话和导入会话属于默认工作区。 */

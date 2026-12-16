@@ -21,6 +21,8 @@ internal fun verifySkills(cache: File) {
         put("home/skills/bad.md", "---\nname: bad\ndescription: [\n---\ninvalid")
         put("home/skills/legacy.md", "---\nname: legacy\ndescription: Test\nuserInvocable: true\n---\ninvalid")
         put("home/skills/.system/SKILL.md", "---\nname: system\ndescription: Internal\n---\ninvalid")
+        val bundled = WorkspaceSkills(null, null, {}, "", "") { "offline manual" }
+        check(bundled.userCatalog().length() == 1 && "offline manual" in bundled.load("pocketdsh-doc"))
         val skills = WorkspaceSkills(LocalHomeStorage(project), LocalHomeStorage(home), {}, "",
             "/manual /manual /auto /build/path 5/8")
         val request = JSONObject("""{"messages":[{"role":"user","content":"test"}]}""")

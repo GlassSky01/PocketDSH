@@ -35,11 +35,27 @@ internal object StreamRequests {
             val sharedStorage = it.optBoolean("sharedStorage") && SharedStorageFiles.isGranted()
             val home = runCatching { GlobalHome(context.applicationContext).storage() }.getOrNull()
             val logs = File(context.filesDir, "workspace-runs").apply { mkdirs() }
-            WorkspaceRun(storage, sharedStorage, File(logs, "$id.jsonl"), it, home)
+            val assets = context.applicationContext.assets
+            WorkspaceRun(storage, sharedStorage, File(logs, "$id.jsonl"), it, home) {
+                assets.open("skills/pocketdsh-doc/README.md").bufferedReader().use { reader -> reader.readText() }
+            }
         }
         val directory = File(context.cacheDir, "model-streams").apply { mkdirs() }
-        val file = File.createTempFile("stream-", ".bin", directory)
-        val job = Job(uri, method, request.getJSONObject("headers"), request.optString("body"), file, workspace)
+        val identity = workspace?.options?.optJSONObject("fileObservation")
+        val file = if (identity != null && workspace.options.optBoolean("checkpoint")) {
+            val root = File(context.noBackupFilesDir, "run-checkpoints")
+            check(root.isDirectory || root.mkdirs() || root.isDirectory)
+            RunCheckpoint.file(root, identity.getString("session"), identity.getString("reply"),
+                workspace.options.getBoolean("openAI")).also {
+                check(it.createNewFile()) { "An earlier request still needs recovery." }
+                RunCheckpoint.sync(it)
+            }
+        } else File.createTempFile("stream-", ".bin", directory)
+        val app = context.applicationContext
+        val job = Job(uri, method, request.getJSONObject("headers"), request.optString("body"), file, workspace,
+            UserQuestions { waiting ->
+                if (workspace != null) runCatching { WaitingNotification.update(app, id, waiting) }
+            })
         if (jobs.putIfAbsent(id, job) != null) {
             job.close()
             error("Request already exists")
@@ -64,14 +80,44 @@ internal object StreamRequests {
         return JSONObject()
     }
 
+    fun checkpoint(context: Context, action: String, args: JSONObject): Any {
+        val root = File(context.noBackupFilesDir, "run-checkpoints")
+        if (action == "checkpoint.list") {
+            val list = RunCheckpoint.list(root)
+            val active = jobs.entries.associate { (id, job) -> job.file to id }
+            for (entry in list.objects()) {
+                val file = RunCheckpoint.file(root, entry.getString("session"), entry.getString("reply"), entry.getBoolean("openAI"))
+                entry.put("request", active[file])
+            }
+            return list
+        }
+        val file = RunCheckpoint.file(root, args.getString("session"), args.getString("reply"), args.getBoolean("openAI"))
+        check(jobs.values.none { it.file == file && !it.finished }) { "Request is still active." }
+        if (action == "checkpoint.read") return RunCheckpoint.read(file, args.getLong("offset"))
+        check(!file.exists() || file.delete())
+        return JSONObject()
+    }
+
+    fun waitingSession(id: String): String? {
+        val job = jobs[id] ?: return null
+        if (job.questions.snapshot() == null) return null
+        return job.workspace?.options?.optJSONObject("fileObservation")?.optString("session")
+    }
+
+    fun decide(args: JSONObject): JSONObject {
+        val job = jobs[args.getString("id")] ?: error("Request has ended")
+        job.questions.decide(args.getString("token"), args.get("allow") as Boolean)
+        return JSONObject()
+    }
+
     fun answer(args: JSONObject): JSONObject {
         val job = jobs[args.getString("id")] ?: error("Request has ended")
         job.questions.answer(args.getString("token"), args.getJSONArray("answers"))
         return JSONObject()
     }
 
-    fun poll(id: String, offset: Long): JSONObject =
-        jobs[id]?.poll(offset) ?: error("Request has ended")
+    fun poll(id: String, offset: Long, knownToken: String = ""): JSONObject =
+        jobs[id]?.poll(offset, knownToken) ?: error("Request has ended")
 
     fun fail(id: String, message: String) {
         jobs[id]?.fail(message)
@@ -83,6 +129,7 @@ internal object StreamRequests {
         val journal: File,
         val options: JSONObject,
         val home: WorkspaceStorage?,
+        val documentation: () -> String,
     )
 
     private class Job(
@@ -92,12 +139,14 @@ internal object StreamRequests {
         val body: String,
         val file: File,
         val workspace: WorkspaceRun?,
+        val questions: UserQuestions,
     ) {
-        val questions = UserQuestions()
         @Volatile private var connection: HttpURLConnection? = null
         @Volatile private var response: JSONObject? = null
         @Volatile private var received = 0L
-        @Volatile private var finished = false
+        @Volatile var finished = false
+            private set
+        private val durable = file.parentFile?.name == "run-checkpoints"
         @Volatile private var failure: String? = null
         @Volatile private var closed = false
 
@@ -139,7 +188,7 @@ internal object StreamRequests {
                 connection?.disconnect()
                 connection = null
                 finished = true
-                if (closed) file.delete()
+                if (closed && !durable) file.delete()
             }
         }
 
@@ -172,8 +221,14 @@ internal object StreamRequests {
 
         private fun runWorkspace(run: WorkspaceRun): Boolean {
             val shared = if (run.sharedStorage) SharedStorageFiles(::ensureActive) else null
-            val agent = WorkspaceAgent(run.storage, shared, run.journal, run.options, ::ensureActive, ::exchange, ::streamTurn, run.home, questions)
-            val error = agent.run(body, ::emitFrame) ?: return !closed
+            val agent = WorkspaceAgent(run.storage, shared, run.journal, run.options, ::ensureActive, ::exchange, ::streamTurn, run.home, questions, run.documentation)
+            val observers = listOfNotNull(run.storage, run.home).filterIsInstance<DocumentWorkspaceStorage>()
+                .mapNotNull { runCatching { it.watchChanges(agent::invalidateSkills) }.getOrNull() }
+            val error = try {
+                agent.run(body, ::emitFrame)
+            } finally {
+                observers.forEach { runCatching { it.close() } }
+            } ?: return !closed
             if (response == null) {
                 append(error.body)
                 response = responseInfo(error.status, error.contentType)
@@ -186,6 +241,8 @@ internal object StreamRequests {
 
         private fun emitFrame(data: String) {
             append("data: $data\n\n")
+            if (durable && (data.startsWith("{\"type\":\"pocketdsh_") || data == "[DONE]" ||
+                    data.startsWith("{\"type\":\"message_stop\""))) RunCheckpoint.sync(file)
             if (response == null) response = responseInfo(200, "text/event-stream")
         }
 
@@ -197,6 +254,7 @@ internal object StreamRequests {
         }
 
         private fun streamTurn(payload: String, onFrame: (String) -> Boolean): WorkspaceAgent.AgentResponse? {
+            if (durable) RunCheckpoint.sync(file)
             val current = connect(payload, "text/event-stream")
             try {
                 val status = current.responseCode
@@ -258,7 +316,7 @@ internal object StreamRequests {
         }
 
         @Synchronized
-        fun poll(offset: Long): JSONObject {
+        fun poll(offset: Long, knownToken: String): JSONObject {
             require(offset in 0..received) { "Invalid stream offset" }
             failure?.let { error(it) }
             val count = minOf(32_768L, received - offset).toInt()
@@ -271,7 +329,12 @@ internal object StreamRequests {
             }
             return JSONObject().apply {
                 put("response", response)
-                put("question", questions.snapshot())
+                val batch = questions.snapshot()
+                if (batch != null && batch.getString("token") == knownToken) {
+                    put("waiting", true)
+                } else {
+                    put("question", batch)
+                }
                 put("chunk", Base64.encodeToString(bytes, Base64.NO_WRAP))
                 put("done", finished && offset + count == received)
             }
@@ -282,7 +345,7 @@ internal object StreamRequests {
             closed = true
             questions.close()
             connection?.disconnect()
-            file.delete()
+            if (!durable) file.delete()
         }
 
         fun fail(message: String) {

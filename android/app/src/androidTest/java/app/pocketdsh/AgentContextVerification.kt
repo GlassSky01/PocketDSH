@@ -54,6 +54,8 @@ private fun verifyUserQuestions() {
 
 internal fun verifyAgentContext(cache: File) {
     verifyUserQuestions()
+    verifyApprovals(cache)
+    verifyGoalsAndCheckpoints(cache)
     verifySkills(cache)
     verifyDeliverables(cache)
     for (openAI in listOf(true, false)) {

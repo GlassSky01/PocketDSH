@@ -80,3 +80,14 @@
 .panel button:disabled {
   opacity: 0.45;
 }
+
+.approval {
+  padding: 14px 16px 0;
+}
+
+.approval pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  unicode-bidi: plaintext;
+  margin: 8px 0;
+}

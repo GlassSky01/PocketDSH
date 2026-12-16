@@ -4,6 +4,7 @@ import type { WorkspaceInstructionState } from '../api/types.js'
 import type { RequestClock } from '../chat/timeContext.js'
 
 type Packet = {
+  waiting?: boolean
   question?: QuestionBatch
   response?: { status: number; contentType: string }
   chunk: string
@@ -27,6 +28,10 @@ export type AndroidFileTools = {
   instructionDirectory?: string
   outputRefs?: string[]
   fileObservation?: { session: string; reply: string; parent?: string }
+  goal?: import('../chat/types.js').Goal
+  origin?: 'user' | 'goal' | 'recovery'
+  checkpoint?: boolean
+  filePolicy?: 'workspace-write' | 'ask' | 'request-write' | 'read-only'
   imageInput?: boolean
   imageRefs?: { id: string; ref: string }[]
   skillCatalog?: string
@@ -45,7 +50,8 @@ const pause = () => new Promise<void>((resolve) => window.setTimeout(resolve, 10
 
 export const fetchWithAndroid = async (
   url: string,
-  init: AndroidRequestInit
+  init: AndroidRequestInit,
+  existing?: { request: string; session: string },
 ): Promise<Response> => {
   if (!isAndroidApp || (init.body != null && typeof init.body !== 'string')) {
     return fetch(url, init)
@@ -53,9 +59,9 @@ export const fetchWithAndroid = async (
 
   const { signal } = init
   signal?.throwIfAborted()
-  const id = crypto.randomUUID()
+  const id = existing?.request ?? crypto.randomUUID()
   const headers = new Headers(init.headers)
-  const session = init.workspace?.fileObservation?.session
+  const session = existing?.session ?? init.workspace?.fileObservation?.session
   let released = false
   let started = false
   const release = () => {
@@ -68,25 +74,31 @@ export const fetchWithAndroid = async (
   }
   signal?.addEventListener('abort', release, { once: true })
 
+  let knownToken: string | undefined
   let offset = 0
   const poll = async () => {
     signal?.throwIfAborted()
-    const packet = await callAndroid<Packet>('network.poll', { id, offset })
-    if (session && !released) {syncQuestions(session, id, packet.question)}
+    const packet = await callAndroid<Packet>('network.poll', { id, offset, knownToken })
+    if (session && !released && !packet.waiting) {
+      knownToken = packet.question?.token
+      syncQuestions(session, id, packet.question)
+    }
     return packet
   }
   try {
     // Mark it pending before invoking the bridge so AbortSignal can cancel a scheduled request.
     started = true
-    await callAndroid('network.start', {
-      id,
-      url,
-      method: init.method ?? 'GET',
-      headers: Object.fromEntries(headers),
-      body: init.body ?? '',
-      foreground: headers.get('Accept')?.includes('text/event-stream') ?? false,
-      workspace: init.workspace,
-    })
+    if (!existing) {
+      await callAndroid('network.start', {
+        id,
+        url,
+        method: init.method ?? 'GET',
+        headers: Object.fromEntries(headers),
+        body: init.body ?? '',
+        foreground: headers.get('Accept')?.includes('text/event-stream') ?? false,
+        workspace: init.workspace,
+      })
+    }
     let first: Packet | undefined = await poll()
     while (!first.response && !first.done) {
       await pause()

@@ -15,6 +15,7 @@ import java.util.concurrent.Executors
 @SuppressLint("RequiresFeature")
 internal class AndroidBridge(private val activity: MainActivity, private val webView: WebView) {
     private val executor = Executors.newSingleThreadExecutor()
+    private val skillExecutor = Executors.newSingleThreadExecutor()
     private val available = WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)
     private val vault = KeyVault(activity.applicationContext)
     private val folders = WorkspaceFolderBindings(activity.applicationContext)
@@ -86,7 +87,8 @@ internal class AndroidBridge(private val activity: MainActivity, private val web
                     return@listener
                 }
                 if (method == "network.start" && args.optBoolean("foreground")) requestNotifications()
-                executor.execute {
+                val worker = if (method == "skills.list") skillExecutor else executor
+                worker.execute {
                     val result = JSONObject().put("callId", id)
                     var keys: JSONObject? = null
                     try {
@@ -97,10 +99,21 @@ internal class AndroidBridge(private val activity: MainActivity, private val web
                                 keys = vault.snapshot()
                                 JSONObject()
                             }
+                            "checkpoint.list", "checkpoint.read", "checkpoint.ack" -> StreamRequests.checkpoint(activity, method, args)
                             "network.start" -> StreamRequests.start(activity, args)
+                            "network.decide" -> StreamRequests.decide(args)
+                            "network.waitingSession" -> JSONObject().put("session", activity.takeWaitingSession())
                             "network.answer" -> StreamRequests.answer(args)
-                            "network.poll" -> StreamRequests.poll(args.getString("id"), args.getLong("offset"))
+                            "network.poll" -> StreamRequests.poll(args.getString("id"), args.getLong("offset"), args.optString("knownToken"))
                             "network.release" -> StreamRequests.release(args.getString("id"))
+                            "skills.list" -> {
+                                val workspace = args.optString("id").takeIf { it.isNotEmpty() }?.let {
+                                    require(it != GlobalHome.ID && !it.startsWith("instruction-home-"))
+                                    WorkspaceFiles.storage(activity, validateWorkspaceId(it))
+                                }
+                                val home = runCatching { GlobalHome(activity).storage() }.getOrNull()
+                                WorkspaceSkills(workspace, home, {}, "", "") { activity.assets.open("skills/pocketdsh-doc/README.md").bufferedReader().use { it.readText() } }.userCatalog()
+                            }
                             "workspace.openDelivery" -> Deliverables.open(activity, args)
                             "workspace.diffPage" -> DiffPages.read(java.io.File(activity.filesDir, "workspace-runs/diffs"),
                                 args.getString("ref"), args.getInt("page"))
@@ -172,6 +185,7 @@ internal class AndroidBridge(private val activity: MainActivity, private val web
     }
 
     fun close() {
+        skillExecutor.shutdownNow()
         if (available) WebViewCompat.removeWebMessageListener(webView, CHANNEL)
         keysScript?.remove()
         workspacesScript?.remove()

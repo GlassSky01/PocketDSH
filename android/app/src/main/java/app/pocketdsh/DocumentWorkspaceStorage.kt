@@ -18,6 +18,14 @@ internal class DocumentWorkspaceStorage(
         val isDirectory get() = mime == Document.MIME_TYPE_DIR
     }
 
+    fun watchChanges(changed: () -> Unit): AutoCloseable {
+        val observer = object : android.database.ContentObserver(null) {
+            override fun onChange(selfChange: Boolean) = changed()
+        }
+        resolver.registerContentObserver(tree, true, observer)
+        return AutoCloseable { resolver.unregisterContentObserver(observer) }
+    }
+
     private val projection = arrayOf(Document.COLUMN_DOCUMENT_ID, Document.COLUMN_DISPLAY_NAME,
         Document.COLUMN_MIME_TYPE, Document.COLUMN_FLAGS, Document.COLUMN_LAST_MODIFIED)
 

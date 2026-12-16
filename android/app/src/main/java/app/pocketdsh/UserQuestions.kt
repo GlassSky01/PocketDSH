@@ -6,7 +6,7 @@ import java.util.UUID
 import java.util.concurrent.CompletableFuture
 
 /** One blocking question batch per stream. Only the matching live batch can resume it. */
-internal class UserQuestions {
+internal class UserQuestions(private val onWait: (Boolean?) -> Unit = {}) {
     companion object {
         const val NAME = "ask_user_question"
         fun declaration(openAI: Boolean) = toolDeclaration(openAI, NAME,
@@ -32,7 +32,7 @@ internal class UserQuestions {
             """))
     }
 
-    private class Batch(val items: JSONArray) {
+    private class Batch(val items: JSONArray, val approval: JSONObject? = null) {
         val token = UUID.randomUUID().toString()
         val result = CompletableFuture<String>()
     }
@@ -40,7 +40,7 @@ internal class UserQuestions {
     private var closed = false
 
     fun snapshot(): JSONObject? = pending?.takeUnless { it.result.isDone }?.let {
-        JSONObject().put("token", it.token).put("questions", it.items)
+        JSONObject().put("token", it.token).put("questions", it.items).put("approval", it.approval)
     }
 
     fun ask(args: JSONObject): String {
@@ -65,18 +65,38 @@ internal class UserQuestions {
                 }
             }
         }
-        val batch = Batch(items)
+        return await(Batch(items))
+    }
+
+    // Approval uses its own decision channel. Model-generated choices cannot authorize an operation.
+    fun approve(tool: String, args: JSONObject): Boolean =
+        await(Batch(JSONArray(), JSONObject().put("tool", tool).put("arguments", args))) == "allow"
+
+    @Synchronized
+    fun decide(token: String, allow: Boolean) {
+        val batch = checkNotNull(pending)
+        require(batch.approval != null && batch.token == token)
+        check(batch.result.complete(if (allow) "allow" else "reject"))
+    }
+
+    private fun await(batch: Batch): String {
         synchronized(this) {
             check(!closed && pending == null) { "Question unavailable" }
             pending = batch
         }
-        return try { batch.result.get() } finally { pending = null }
+        return try {
+            onWait(batch.approval != null)
+            batch.result.get()
+        } finally {
+            pending = null
+            onWait(null)
+        }
     }
 
     @Synchronized
     fun answer(token: String, answers: JSONArray) {
         val batch = checkNotNull(pending)
-        require(token == batch.token && answers.length() == batch.items.length())
+        require(batch.approval == null && token == batch.token && answers.length() == batch.items.length())
         val normalized = JSONArray()
         for (i in 0 until answers.length()) {
             val question = batch.items.getJSONObject(i)

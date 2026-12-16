@@ -16,7 +16,15 @@ internal class WorkspaceAgent(
     private val stream: (String, (String) -> Boolean) -> AgentResponse?,
     private val home: WorkspaceStorage? = null,
     private val questions: UserQuestions? = null,
+    private val documentation: (() -> String)? = null,
 ) {
+    private val filePolicy = options.optString("filePolicy", "workspace-write").also {
+        require(it in setOf("workspace-write", "ask", "read-only", "request-write"))
+    }
+    private val skills = WorkspaceSkills(storage, home, ensureActive, options.optString("skillCatalog"),
+        options.optString("skillUserText"), documentation)
+    fun invalidateSkills() = skills.invalidate()
+
     private val openAI = options.getBoolean("openAI")
     data class AgentResponse(val status: Int, val contentType: String, val body: String) {
         fun isContextOverflow(): Boolean {
@@ -61,6 +69,8 @@ internal class WorkspaceAgent(
             options.optString("instructionDirectory", "."))
         var pendingNote = if (instructionEnabled) instructions.start() else null
         val existing = JSONArray().put(TodoWrite.declaration(openAI))
+        val goal = SessionGoal(options)
+        if (questions != null) goal.declarations(openAI).forEach(existing::put)
         if (questions != null) existing.put(UserQuestions.declaration(openAI))
         val webTools = mutableSetOf<String>()
         request.optJSONArray("tools")?.let { declared ->
@@ -73,19 +83,18 @@ internal class WorkspaceAgent(
         val web = WorkspaceWeb(ensureActive, exchange, request.optJSONObject("safety_check"))
         val textTools = TextTools(storage, home, options.optLong("searchTimeoutMs", 30_000).coerceIn(1, 300_000),
             options.optJSONObject("fileObservation"), ensureActive)
-        if (storage != null || home != null) textTools.declarations(openAI).forEach(existing::put)
-        val skills = WorkspaceSkills(storage, home, ensureActive, options.optString("skillCatalog"), options.optString("skillUserText"))
+        if (storage != null || home != null) textTools.declarations(openAI, filePolicy != "read-only").forEach(existing::put)
         val imageEnabled = options.optBoolean("imageInput") && (storage != null || home != null)
         if (storage != null || home != null) existing.put(Deliverables.declaration(openAI))
         val available = buildList {
             if (imageEnabled) add(Tool("read_image",
                 "Read a PNG/JPEG/WebP/GIF file and return the image itself. Large images are downscaled automatically; do not install image libraries or create thumbnails to inspect an image.",
                 mapOf("file_path" to "Workspace-relative file path or ~/.dsh/ path.")))
-            if (storage != null || home != null) {
+            if (storage != null || home != null || documentation != null) {
                 add(Tool("skill",
                     "Load the full instructions for a skill. Call it before acting on a task that names or clearly matches a skill in the session skill catalog.",
                     mapOf("name" to "The exact skill name from the available skills list.")))
-                addAll(tools.filter { storage != null || it.name !in workspaceOnly })
+                if (storage != null || home != null) addAll(tools.filter { storage != null || it.name !in workspaceOnly })
             }
             if (storage?.canWriteWorkspace() == true || home?.canWriteWorkspace() == true) {
                 add(deleteDefinition)
@@ -95,7 +104,20 @@ internal class WorkspaceAgent(
             addAll(webDefinitions.filter { it.name in webTools })
         }
         for (tool in available) {
-            existing.put(tool.declaration(openAI))
+            if (filePolicy != "read-only" || tool.name !in mutations) existing.put(tool.declaration(openAI))
+        }
+        if (filePolicy == "request-write") {
+            for (raw in existing.objects()) {
+                val definition = if (openAI) raw.optJSONObject("function") ?: continue else raw
+                if (definition.optString("name") !in mutations) continue
+                val schema = definition.getJSONObject(if (openAI) "parameters" else "input_schema")
+                val properties = schema.getJSONObject("properties")
+                properties.put("sandbox_permissions", JSONObject().put("type", "string")
+                    .put("enum", JSONArray().put("workspace-write"))
+                    .put("description", "Request one-time write access within Android-granted folders."))
+                properties.put("justification", JSONObject().put("type", "string")
+                    .put("description", "Explain why this exact operation needs write access, in the user's language."))
+            }
         }
         mcp.declarations(openAI).forEach(existing::put)
         var outputToolDeclared = outputs.available
@@ -109,7 +131,7 @@ internal class WorkspaceAgent(
         }
         val context = WorkspaceCompaction(request, openAI, options.optJSONObject("compaction"), ensureActive, stream)
         val runtime = WorkspaceRuntimeContext(storage, { sharedStorage != null && SharedStorageFiles.isGranted() },
-            options.optJSONObject("runtimeContext"), home)
+            options.optJSONObject("runtimeContext"), home, filePolicy)
         val clock = options.optJSONObject("clock")?.let(::WorkspaceTimeContext)
         val priorNotes = options.optJSONArray("instructionNotes")
         val requiredNotes = mutableListOf<String>()
@@ -141,6 +163,11 @@ internal class WorkspaceAgent(
         fun refreshContext() {
             runtime.refresh(context, emit)
             skills.refresh(context, emit)
+        }
+        options.optJSONObject("goal")?.let { state ->
+            context.appendInstruction("Current session goal (data): $state\n" +
+                "Use get_goal for the exact id and revision before any update. Only mark complete after verification. " +
+                "An automatic round is not a direct user request. Do not start a replacement goal automatically.")
         }
         val repeats = ToolRepeats()
         var step = 0
@@ -219,15 +246,40 @@ internal class WorkspaceAgent(
                 val fileChanges = JSONArray()
                 var image: ToolImage? = null
                 var presented: JSONArray? = null
+                var approval: String? = null
                 fun record(path: String, before: WorkspaceChanges.Version, after: WorkspaceChanges.Version) {
                     fileChanges.put(changes.record(path, before, after))
                 }
                 val result = runCatching {
+                    if (call.name in mutations) {
+                        check(filePolicy != "read-only") { "File changes are disabled in read-only mode." }
+                        if (filePolicy == "request-write") {
+                            require(call.args?.opt("sandbox_permissions") == "workspace-write" &&
+                                (call.args.opt("justification") as? String)?.isNotBlank() == true) {
+                                "File access denied under read-only mode. Request sandbox_permissions=workspace-write with justification for this operation."
+                            }
+                        }
+                        if (filePolicy == "ask" || filePolicy == "request-write") {
+                            val gate = checkNotNull(questions) { "Approval unavailable. Operation denied." }
+                            val approved = gate.approve(call.name, checkNotNull(call.args))
+                            ensureActive()
+                            approval = if (approved) "approved" else "rejected"
+                            check(approved) { "The user rejected this file operation. Do not retry it another way." }
+                        }
+                    }
                     if (mcp.contains(call.name)) mcp.call(call.name, checkNotNull(call.args))
                     else if (textTools.handles(call.name)) WorkspaceMcp.Result(
-                        textTools.call(call.name, checkNotNull(call.args), { paths.add(it) }, ::record))
+                        textTools.call(call.name, if (filePolicy == "request-write" && call.name in mutations)
+                            JSONObject(call.args.toString()).apply { remove("sandbox_permissions"); remove("justification") }
+                            else checkNotNull(call.args), { paths.add(it) }, ::record))
                     else WorkspaceMcp.Result(when (call.name) {
                         UserQuestions.NAME -> checkNotNull(questions).ask(checkNotNull(call.args))
+                        "get_goal", "create_goal", "update_goal" -> goal.call(call.name, checkNotNull(call.args)) { next ->
+                            val approved = checkNotNull(questions).approve(call.name, next)
+                            ensureActive()
+                            approval = if (approved) "approved" else "rejected"
+                            approved
+                        }
                         "present" -> {
                             val files = Deliverables.present(storage, home, checkNotNull(call.args))
                             presented = files
@@ -256,7 +308,7 @@ internal class WorkspaceAgent(
                         else -> toolResult(call, textTools, ::record)
                     })
                 }
-                return ToolOutcome(result, fileChanges, paths, SystemClock.elapsedRealtime(), image, presented)
+                return ToolOutcome(result, fileChanges, paths, SystemClock.elapsedRealtime(), image, presented, approval)
             }
             runToolBatches(calls, { call ->
                 call.name in setOf("read", "glob", "grep") && !mcp.contains(call.name)
@@ -284,7 +336,7 @@ internal class WorkspaceAgent(
                 val toolOutput = result.getOrElse { WorkspaceMcp.Result("Error: ${it.message ?: "The tool operation failed."}", true) }
                 emit(activity.put("status", if (toolOutput.isError) "failed" else "done")
                     .put("durationMs", finished - toolStartedAt).toString())
-                val preview = if (call.name == "read_tool_output" || call.name == UserQuestions.NAME) WorkspaceToolOutputs.Preview(toolOutput.content)
+                val preview = if (call.name in setOf("read_tool_output", UserQuestions.NAME, "get_goal", "create_goal", "update_goal")) WorkspaceToolOutputs.Preview(toolOutput.content)
                     else if (!toolOutput.isError && call.name in setOf("glob", "grep")) {
                         outputs.search(call.name, toolOutput.content, call.args?.optString("path").orEmpty(),
                             options.optBoolean("sampleOverCapGlobResults", false))
@@ -299,6 +351,7 @@ internal class WorkspaceAgent(
                 emit(JSONObject().put("type", "pocketdsh_result").put("result", JSONObject()
                     .put("id", call.id).put("activityId", activityId).put("name", call.name)
                     .put("input", if ((call.name == TodoWrite.NAME || call.name == UserQuestions.NAME) && !toolOutput.isError) call.args.toString() else input)
+                    .put("approval", outcome.approval)
                     .put("imageRef", outcome.image?.let(images::save))
                     .put("presented", outcome.presented)
                     .put("errorCode", timeout?.code)
@@ -308,6 +361,7 @@ internal class WorkspaceAgent(
                     .put("workspaceChanges", fileChanges.takeIf { it.length() > 1 || toolOutput.isError && it.length() > 0 })).toString())
                 val trace = JSONObject().put("step", step + 1).put("tool", call.name).put("ok", !toolOutput.isError)
                     .put("errorCode", timeout?.code)
+                trace.put("approval", outcome.approval)
                 if (call.name != "search_shared_files" && call.name != "read_shared_file" && !call.name.startsWith("mcp__")) {
                     trace.put("result", preview.text)
                 }
@@ -348,7 +402,7 @@ internal class WorkspaceAgent(
     }
 
     private data class ToolOutcome(val result: Result<WorkspaceMcp.Result>, val changes: JSONArray,
-                                   val paths: List<String>, val finished: Long, val image: ToolImage?, val presented: JSONArray?)
+                                   val paths: List<String>, val finished: Long, val image: ToolImage?, val presented: JSONArray?, val approval: String?)
 
     private fun emitInstructions(instructions: WorkspaceInstructions, note: WorkspaceInstructions.Note?, emit: (String) -> Unit) {
         emit(JSONObject().put("type", "pocketdsh_instructions").put("state", instructions.state())
@@ -424,6 +478,8 @@ internal class WorkspaceAgent(
     }
 
     companion object {
+        private val mutations = setOf("write", "edit", "apply_patch", "create_workspace_folder",
+            "rename_workspace_folder", "move_workspace_folder", "delete_workspace_file", "delete_workspace_folder")
         private val deleteFolderDefinition = Tool("delete_workspace_folder",
             "Permanently delete a subfolder from the workspace or ~/.dsh only when explicitly requested. Never delete a root.",
             mapOf("path" to "Relative folder path or ~/.dsh/ path",

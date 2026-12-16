@@ -340,3 +340,42 @@
     cursor: not-allowed;
   }
 }
+
+.skills {
+  max-height: 26dvh;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  color: var(--dsw-alias-label-secondary);
+  font: var(--dsw-font-xs-13);
+}
+.skills button {
+  display: block;
+  width: 100%;
+  background: transparent;
+  border: 0;
+  border-bottom: 1px solid var(--dsw-alias-border-l2);
+  color: inherit;
+  text-align: left;
+  padding: 10px 16px;
+  overflow-wrap: anywhere;
+}
+.skills button:active {
+  background: var(--dsw-alias-interactive-bg-hover);
+}
+.skills strong {
+  color: var(--dsw-alias-label-primary);
+  margin-right: 8px;
+}
+.skills small {
+  display: block;
+  color: var(--dsw-alias-label-tertiary);
+}
+.policy {
+  max-width: min(26vw, 125px);
+  min-width: 0;
+  color: var(--dsw-alias-label-secondary);
+  background: var(--dsw-alias-bg-base);
+  border: none;
+  text-overflow: ellipsis;
+  font: var(--dsw-font-xs-13);
+}

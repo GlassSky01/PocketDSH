@@ -3,7 +3,7 @@ import { useState } from 'react'
 import { useTranslate } from '../../i18n/index.js'
 import { isAndroidApp } from '../../services/android/bridge.js'
 import { getMcpToken, maxMcpServers,
-  removeMcpServer, saveInstructionDirectory, saveMcpServer, saveTimeContext,
+  saveAutoResume, saveFilePolicy, type FilePolicy, removeMcpServer, saveInstructionDirectory, saveMcpServer, saveTimeContext,
   useAgentSettings, type McpServer } from '../../services/agentSettings.js'
 import { useWorkspaceSettings } from '../../services/workspaceSettings.js'
 import { resolveTimeZone } from '../../services/chat/timeContext.js'
@@ -12,7 +12,7 @@ import styles from './ModelsSettings.module.css'
 
 export const AgentSettings = () => {
   const t = useTranslate()
-  const { servers } = useAgentSettings()
+  const { servers, filePolicy, autoResume } = useAgentSettings()
   const [editor, setEditor] = useState<McpServer | 'new' | null>(null)
   const [removing, setRemoving] = useState(false)
   const workspaces = useWorkspaceSettings((state) => state.custom)
@@ -21,6 +21,28 @@ export const AgentSettings = () => {
       <TimeContextSettings />
       {isAndroidApp ? (
         <>
+          <label className={styles.field}>
+            <span>{t('agentFilePolicy')}</span>
+            <select value={filePolicy} onChange={(event) => {
+              try {
+                saveFilePolicy(event.target.value as FilePolicy)
+              } catch {
+                showToast({ type: 'error', key: 'agentSaveFailed' })
+              }
+            }}>
+              <option value="workspace-write">{t('agentFileWrite')}</option>
+              <option value="ask">{t('agentFileAsk')}</option>
+              <option value="request-write">{t('fileEscalate')}</option>
+              <option value="read-only">{t('agentFileRead')}</option>
+            </select>
+            <small>{t('agentFileScope')}</small>
+          </label>
+          <label className={styles.presetChoice}>
+            <input type="checkbox" checked={autoResume} onChange={(event) => {
+              try {saveAutoResume(event.target.checked)} catch {showToast({ type: 'error', key: 'agentSaveFailed' })}
+            }} />
+            {t('autoRecovery')}
+          </label>
           <GlobalHomeSettings />
           <WorkspaceDirectorySettings />
           <header className={styles.sectionHeader}>

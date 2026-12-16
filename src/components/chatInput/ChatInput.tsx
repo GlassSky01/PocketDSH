@@ -1,5 +1,7 @@
 import clsx from 'clsx'
-import { memo, useCallback, useRef } from 'react'
+import { Modal } from '../base/Modal.js'
+import { Button } from '../base/Button.js'
+import { memo, useCallback, useRef, useState } from 'react'
 import {
   IconPaperclipOutline16,
   IconAddOutline16,
@@ -16,7 +18,7 @@ import {
 } from '../../services/modelSettings.js'
 import { useIsMobile } from '../../app/viewport.js'
 import {
-  compactSession,
+  controlGoal, setFilePolicy, compactSession,
   getSessionModelConnection,
   sendMessage,
   stopReply,
@@ -40,6 +42,7 @@ import { DragMask, useFileDrop } from './DragMask.js'
 import { showToast } from '../base/toastState.js'
 import { ACCEPT, useUploads } from '../../services/attachments.js'
 import { DraftAttachments } from './DraftAttachments.js'
+import { SkillMenu } from './SkillMenu.js'
 import { ModelPicker } from './ModelPicker.js'
 import { useTranslate } from '../../i18n/index.js'
 import styles from './ChatInput.module.css'
@@ -68,6 +71,9 @@ const Input = ({ sessionId, draftId }: { sessionId: string | null; draftId: stri
   const selection = useChatStore((state) =>
     sessionId === null ? undefined : state.sessionCache[sessionId]?.modelSelection
   )
+  const session = useChatStore((state) => sessionId ? state.sessionCache[sessionId] : undefined)
+  const workspace = useWorkspaceSettings((state) => state.custom.find((item) =>
+    item.id === (sessionId ? session?.workspaceId : state.activeId))?.id)
   const supportsChatExtras = useModelSettings((state) => {
     const { provider, model } = resolveModel(state, selection)
     return supportsDeepSeekChatExtras(provider, model.id)
@@ -134,10 +140,30 @@ const Input = ({ sessionId, draftId }: { sessionId: string | null; draftId: stri
   // 排队、上传中或上传失败的附件都留在输入框，全部上传成功后才能发送
   const canSend = !importingHistory && !streaming && draftReady
 
-  const send = () => {
+  const [cap, setCap] = useState('256')
+  const [confirmedGoal, setConfirmedGoal] = useState<string>()
+  const send = (confirmation?: string) => {
     const prepared = prepareDraftMessage(getDraft(draftId), useUploads.getState().tasks)
     if (useChatStore.getState().importingHistory || !prepared) {
       return
+    }
+    if (isAndroidApp && !prepared.files.length && /^\/goal(?:\s|$)/.test(prepared.text)) {
+      const command = prepared.text.slice(5).trim()
+      if (command === 'pause' || command === 'resume' || command === 'clear' || command === 'complete') {
+        if (session?.goal && (command !== 'resume' || ensureApiKey(session.id))) {
+          controlGoal(session.id, command)
+          setText('')
+        } else {showToast({ key: 'goalHelp' })}
+        return
+      }
+      if (!command || (session?.goal && session.goal.phase !== 'complete')) {
+        showToast({ key: 'goalHelp' })
+        return
+      }
+      if (confirmation !== prepared.text) {
+        setConfirmedGoal(prepared.text)
+        return
+      }
     }
     if (prepared.text === '/compact' && prepared.files.length === 0) {
       if (!ensureApiKey(sessionId)) {
@@ -158,7 +184,7 @@ const Input = ({ sessionId, draftId }: { sessionId: string | null; draftId: stri
       return
     }
     // 文本与上传完成态由提交动作读取最新快照，不使用上一次渲染的草稿。
-    if (!ensureApiKey(sessionId) || !sendMessage(sessionId)) {
+    if (!ensureApiKey(sessionId) || !sendMessage(sessionId, confirmation ? Number(cap) : undefined)) {
       return
     }
     stopReadAloud()
@@ -178,6 +204,10 @@ const Input = ({ sessionId, draftId }: { sessionId: string | null; draftId: stri
         }
       }}
     >
+      {isAndroidApp && !streaming && <SkillMenu workspace={workspace} text={text} select={(value) => {
+        setText(value)
+        textareaRef.current?.focus()
+      }} />}
       <DraftAttachments items={attachments} onRetry={retryFile} onRemove={removeFile} />
       <div className={styles.textareaWrapper}>
         <textarea
@@ -221,6 +251,11 @@ const Input = ({ sessionId, draftId }: { sessionId: string | null; draftId: stri
               disabledReason: !supportsChatExtras && !isAndroidApp ? t('providerTextOnly') : undefined,
               onSelect: () => fileInputRef.current?.click(),
             },
+            ...(isAndroidApp ? [{
+              key: 'skills', label: t('skillMenu'), icon: <IconDataOutline16 />,
+              disabledReason: streaming ? t('contextCompactBusy') : undefined,
+              onSelect: () => {setText(text.trim() ? text.trimEnd() + ' /' : '/'); textareaRef.current?.focus()},
+            }] : []),
             ...(sessionId === null ? [] : [{
               key: 'compact',
               icon: <IconDataOutline16 />,
@@ -262,6 +297,15 @@ const Input = ({ sessionId, draftId }: { sessionId: string | null; draftId: stri
             event.target.value = ''
           }}
         />
+        {isAndroidApp && session && <select className={styles.policy} aria-label={t('agentFilePolicy')}
+          value={session.filePolicy ?? ''} disabled={streaming}
+          onChange={(event) => setFilePolicy(session.id, (event.target.value || undefined) as typeof session.filePolicy)}>
+          <option value="">{t('policyDefault')}</option>
+          <option value="workspace-write">{t('agentFileWrite')}</option>
+          <option value="ask">{t('agentFileAsk')}</option>
+          <option value="request-write">{t('fileEscalate')}</option>
+          <option value="read-only">{t('agentFileRead')}</option>
+        </select>}
         <div className={styles.right}>
           <ModelPicker sessionId={sessionId} />
           {streaming && sessionId ? (
@@ -282,13 +326,24 @@ const Input = ({ sessionId, draftId }: { sessionId: string | null; draftId: stri
               className={clsx(styles.sendButton, !canSend && styles.disabled)}
               aria-label={t('send')}
               aria-disabled={!canSend}
-              onClick={send}
+              onClick={() => send()}
             >
               <IconSendOutline16 />
             </button>
           )}
         </div>
       </div>
+      {confirmedGoal && <Modal title={t('goalCreate')} onClose={() => setConfirmedGoal(undefined)}
+        footer={<>
+          <Button variant="outlined" onClick={() => setConfirmedGoal(undefined)}>{t('cancel')}</Button>
+          <Button disabled={!Number.isSafeInteger(Number(cap)) || Number(cap) < 1}
+            onClick={() => {setConfirmedGoal(undefined); send(confirmedGoal)}}>{t('confirm')}</Button>
+        </>}>
+        <p>{confirmedGoal.slice(5).trim()}</p>
+        <p>{t('goalConfirm')}</p>
+        <label>{t('goalCap')} <input type="number" min="1" step="1" value={cap}
+          onChange={(event) => setCap(event.target.value)} /></label>
+      </Modal>}
       {dragging ? <DragMask /> : null}
     </div>
   )

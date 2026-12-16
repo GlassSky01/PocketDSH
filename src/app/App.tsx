@@ -1,3 +1,5 @@
+import { callAndroid, isAndroidApp } from '../services/android/bridge.js'
+import { DEFAULT_WORKSPACE_ID, selectWorkspace } from '../services/workspaceSettings.js'
 import { GlobalHomeSetup } from '../components/settings/GlobalHome.js'
 import { useEffect } from 'react'
 import { flushSync } from 'react-dom'
@@ -64,6 +66,23 @@ export const App = () => {
   // 文件数、存储空间达到上限时，附件上只显示「上传失败」，原因用 toast 说明
   useEffect(() => onUploadNotice(showToast), [])
   useEffect(bindChatPersistence, [])
+
+  useEffect(() => {
+    if (!isAndroidApp || !ready || importingHistory) {return}
+    const openWaiting = () => {
+      void callAndroid<{ session?: string }>('network.waitingSession', {}).then(({ session }) => {
+        if (!session) {return}
+        const target = useChatStore.getState().sessions.find(({ id }) => id === session)
+        if (!target) {return}
+        selectWorkspace(target.workspaceId ?? DEFAULT_WORKSPACE_ID)
+        selectSession(session)
+        closeMobileSider()
+      }).catch(() => showToast({ key: 'workspaceSaveFailed', type: 'error' }))
+    }
+    document.addEventListener('pocketdshwaiting', openWaiting)
+    openWaiting()
+    return () => document.removeEventListener('pocketdshwaiting', openWaiting)
+  }, [ready, importingHistory])
 
   // 搜索结果面板只属于当前会话
   useEffect(closeSearchPanel, [activeId])

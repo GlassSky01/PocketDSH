@@ -115,11 +115,15 @@ export async function* streamProviderMessage(
     throw new ApiError('protocol', 'Expected a text/event-stream response.')
   }
 
+  yield* completionEvents(response.body, signal)
+}
+
+export async function* completionEvents(body: ReadableStream<Uint8Array>, signal: AbortSignal): AsyncGenerator<MessageStreamEvent> {
   let index = -1
   let active: 'thinking' | 'text' | undefined
   let finish: StopReason | undefined
   let usage: MessageUsage | undefined
-  for await (const { data } of readServerSentEvents(response.body, signal)) {
+  for await (const { data } of readServerSentEvents(body, signal)) {
     if (data === '[DONE]') {
       finish ??= 'end_turn'
       break

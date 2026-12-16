@@ -1,8 +1,11 @@
+import { fromGoalResult, nextRound } from './goals.js'
+import { recoverSessions, acknowledge, type LiveRun } from './recovery.js'
 import { create } from 'zustand'
 import { getAbortReason, throwIfAborted } from '../../utils/abort.js'
 import { createId } from '../../utils/id.js'
-import { ApiError } from '../api/client.js'
-import { streamProviderMessage } from '../api/modelProviders.js'
+import { fetchWithAndroid } from '../android/network.js'
+import { ApiError, messageEvents } from '../api/client.js'
+import { completionEvents, streamProviderMessage } from '../api/modelProviders.js'
 import type { CreateMessageRequest } from '../api/types.js'
 import {
   extractFileIds,
@@ -59,6 +62,7 @@ import {
 } from './reply.js'
 import {
   toSessionSummary,
+  type Goal,
   type AssistantMessage,
   type ContextSummary,
   type FileAttachment,
@@ -244,7 +248,7 @@ const persist = (sessionId: string) => {
     }
     const epoch = historyEpoch
     const files = pendingFiles.get(sessionId)
-    void db
+    return db
       .saveSession(session, files)
       .then(() => {
         if (epoch !== historyEpoch || !getSession(sessionId)) {
@@ -262,6 +266,7 @@ const persist = (sessionId: string) => {
           }))
           trimSessionCache()
         }
+        return true
       })
       .catch((error: unknown) => {
         db.reportStorageError('save session')(error)
@@ -272,6 +277,7 @@ const persist = (sessionId: string) => {
         }
       })
   }
+  return undefined
 }
 
 export const retrySaveSessions = () => {
@@ -359,9 +365,20 @@ export const initChat = (): Promise<void> => {
   set({ initError: false })
   initTask = (async () => {
     try {
+      const live: LiveRun[] = []
+      const started = Date.now()
+      const lastStart = isAndroidApp ? Number(localStorage.getItem('pocketdsh:host-start')) : 0
+      if (isAndroidApp) {localStorage.setItem('pocketdsh:host-start', String(started))}
+      const interrupted = isAndroidApp ? await recoverSessions(live).catch(() => [] as string[]) : []
       const summaries = await db.loadSessionSummaries()
       if (epoch === historyEpoch) {
         set({ ready: true, sessions: sortSessions(summaries) })
+        for (const run of live) {void reconnectRun(run)}
+        if (live.length) {selectSession(live[0].session)}
+        if (interrupted.length) {
+          selectSession(interrupted[0])
+          if (started - lastStart >= 60_000) {void resumeRecovered(interrupted)}
+        }
       }
     } catch (error) {
       if (epoch === historyEpoch) {
@@ -403,7 +420,7 @@ const ensureSessionLoaded = (id: string): Promise<void> => {
       if (!stored) {
         throw new Error(`Session ${id} is missing from local storage`)
       }
-      const settled = settleInterrupted(normalizeSession(stored))
+      const settled = getStreamController(id) ? normalizeSession(stored) : settleInterrupted(normalizeSession(stored))
       // 读取期间可能已在列表重命名，保留最新元数据，不能让旧读取覆盖它。
       const session = sameSummary(settled, summary) ? settled : { ...settled, ...summary }
       touchSession(id)
@@ -601,6 +618,7 @@ export const forkSession = async (id: string, title: (source: string) => string,
     updatedAt: now,
     pinned: false,
     archived: false,
+    goal: undefined,
   }
   let files = pendingFiles.get(id)
   if (files && throughReplyId !== undefined) {
@@ -731,7 +749,7 @@ export const compactSession = async (id: string | null) => {
  * 提交指定会话的最新草稿；null 表示新建会话。
  * 同步接收成功才清空草稿，附件原件由会话接管；保存失败仍通过保存入口重试。
  */
-export const sendMessage = (targetSessionId: string | null) => {
+export const sendMessage = (targetSessionId: string | null, goalCap?: number) => {
   if (get().importingHistory || !get().ready) {
     return false
   }
@@ -791,8 +809,13 @@ export const sendMessage = (targetSessionId: string | null) => {
     createdAt: now,
   }
   const reply = createReply(sessionId)
+  const objective = isAndroidApp && goalCap && files.length === 0 && text.match(/^\/goal\s+(.+)$/s)?.[1]?.trim()
+  const goal: Goal | undefined = objective && (!current.goal || current.goal.phase === 'complete')
+    ? { id: createId(), objective, phase: 'active', activation: 'armed', revision: 1, roundsStarted: 0, maxGoalRounds: goalCap ?? 256 }
+    : current.goal
   updateSession(sessionId, (session) => ({
     ...appendBranch(session, history.at(-1)?.id ?? null, [question, reply]),
+    goal,
     updatedAt: now,
   }))
   if (files.length > 0) {
@@ -1194,10 +1217,15 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
   const outputRefs = previousReplies.flatMap((reply) => reply.toolResults?.flatMap(
     (result) => result.outputRef ? [result.outputRef] : []
   ) ?? []).slice(-128)
+  const policy = getSession(sessionId)?.filePolicy ?? useAgentSettings.getState().filePolicy
   const fileTools = isAndroidApp
       ? { id: workspaceId, sharedStorage, compaction: contextPolicy(model), mcpServers,
+          goal: getSession(sessionId)?.goal,
+          origin: request.question.origin ?? 'user' as const,
+          checkpoint: !request.prefix,
+          filePolicy: request.question.origin === 'recovery' && policy === 'workspace-write' ? 'ask' as const : policy,
           imageInput: model.image ?? supportsFiles,
-          skillUserText: request.prefix ? undefined : request.question.content,
+          skillUserText: request.prefix || request.question.origin ? undefined : request.question.content,
           skillCatalog: previousReplies.findLast((reply) => reply.contextInjections?.some(isSkillCatalog))
             ?.contextInjections?.findLast(isSkillCatalog)?.text,
           fileObservation: { session: sessionId, reply: initial.id, parent: previousReplies.at(-1)?.id },
@@ -1343,6 +1371,8 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
           !!fileTools,
           fileTools?.imageInput ? imageRefs : undefined,
         )
+        if (fileTools?.checkpoint && !await persist(sessionId)) {throw new Error("Could not save the request checkpoint.")}
+        throwIfAborted(controller.signal)
         const events = streamProviderMessage(
           provider,
           model.maxTokens,
@@ -1405,8 +1435,12 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
             updateSession(sessionId, (session) => (session.title ? session : { ...session, title }))
             titleRequests.delete(controller)
           }
+          if (fileTools && event.type === 'pocketdsh_result') {
+            const goal = fromGoalResult(event.result)
+            if (goal) {updateSession(sessionId, (session) => ({ ...session, goal }))}
+          }
           reply = applyEvent(reply, event, Date.now(), blockIndexes)
-          if (event.type === 'pocketdsh_context') {
+          if (event.type === 'pocketdsh_context' || event.type === 'pocketdsh_result') {
             flush()
             persist(sessionId)
           } else if (document.visibilityState === 'hidden') {
@@ -1518,7 +1552,159 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
     streamFlushes.delete(sessionId)
     cancelAnimationFrame(frame)
     updateReply(sessionId, reply)
+    const completed = reply.status === 'done' && reply.stopReason === 'end_turn' && !controller.signal.aborted
+    if (!completed) {disarmGoal(sessionId)}
     clearStreaming(sessionId)
-    persist(sessionId)
+    const saved = await persist(sessionId)
+    if (saved && fileTools?.checkpoint) {await acknowledge(sessionId, initial.id)}
+    if (saved && completed && fileTools && request.question.origin !== 'recovery') {
+      await runGoalRound(sessionId, reply.id)
+    }
+  }
+}
+
+export const setFilePolicy = (id: string, filePolicy: Session['filePolicy']) => {
+  if (getStreamController(id)) {return}
+  updateSession(id, (session) => ({ ...session, filePolicy }))
+  persist(id)
+}
+
+function disarmGoal(id: string) {
+  const goal = getSession(id)?.goal
+  if (goal?.activation === 'armed') {
+    updateSession(id, (session) => ({ ...session, goal: { ...goal, activation: 'disarmed' } }))
+  }
+}
+
+function followUp(id: string, content: string, origin: 'goal' | 'recovery') {
+  const session = getSession(id)
+  if (!session || getStreamController(id) || deletingSessions.has(id) || get().importingHistory ||
+      !getSessionModelConnection(id).apiKey) {return}
+  const history = getVisibleMessages(session)
+  const question: UserMessage = { id: createId(), role: 'user', content, files: [], createdAt: Date.now(), origin }
+  const reply = createReply(id)
+  updateSession(id, (s) => ({ ...appendBranch(s, history.at(-1)?.id ?? null, [question, reply]), updatedAt: Date.now() }))
+  persist(id)
+  return streamReply(id, reply, { history, question })
+}
+
+async function runGoalRound(id: string, expectedReply: string) {
+  const session = getSession(id)
+  const goal = session?.goal
+  if (!session || !goal || getVisibleMessages(session).at(-1)?.id !== expectedReply ||
+      getStreamController(id) || get().importingHistory || !getSessionModelConnection(id).apiKey) {return}
+  const next = nextRound(goal)
+  if (next === goal) {return}
+  updateSession(id, (s) => ({ ...s, goal: next }))
+  if (next.phase === 'blocked') {persist(id); return}
+  await followUp(id, 'Goal round ' + next.roundsStarted + '/' + next.maxGoalRounds + ' · ' + next.objective +
+    '\nContinue toward this objective. Review actual progress, call get_goal and use update_goal to mark completion when verified. Do not repeat completed actions.', 'goal')
+}
+
+export function controlGoal(id: string, action: 'pause' | 'resume' | 'clear' | 'complete') {
+  const session = getSession(id)
+  const goal = session?.goal
+  if (!goal || !session || get().importingHistory) {return}
+  if (action === 'resume' && (goal.phase === 'complete' || goal.roundsStarted >= goal.maxGoalRounds)) {return}
+  if (getStreamController(id)) {
+    if (action === 'pause') {stopReply(id)} else {return}
+  }
+  const next: Goal | undefined = action === 'clear' ? undefined : {
+    ...goal, revision: goal.revision + 1, blockedReason: undefined,
+    phase: action === 'pause' ? 'paused' : action === 'complete' ? 'complete' : 'active',
+    activation: action === 'resume' ? 'armed' : 'disarmed',
+  }
+  updateSession(id, (s) => ({ ...s, goal: next }))
+  persist(id)
+  const last = getVisibleMessages(session).at(-1)
+  if (action === 'resume' && last) {void runGoalRound(id, last.id)}
+}
+
+export function resolveRecovery(id: string, resume: boolean) {
+  const session = getSession(id)
+  if (!session || getStreamController(id) || get().importingHistory) {return}
+  const history = getVisibleMessages(session)
+  const last = history.at(-1)
+  const question = history.at(-2)
+  if (last?.role !== 'assistant' || !last.recovery || question?.role !== 'user') {return}
+  if (!resume) {
+    updateReply(id, { ...last, recovery: undefined })
+    persist(id)
+    return
+  }
+  const unknown = last.recovery.unknown
+  const message = 'Continue the interrupted task. Review prior tool results and current state first. Do not repeat completed operations.' +
+    (unknown.length ? '\nSome tool outcomes are UNKNOWN. Verify current state and ask before retrying any side effect.' : '') +
+    (!getContextRounds(history).some(([, reply]) => reply.id === last.id) ? '\nOriginal request: ' + question.content : '')
+  return followUp(id, message, 'recovery')
+}
+
+async function resumeRecovered(ids: string[]) {
+  if (!useAgentSettings.getState().autoResume) {return}
+  const key = 'pocketdsh:last-recovery'
+  const previous = Number(localStorage.getItem(key))
+  localStorage.setItem(key, String(Date.now()))
+  if (Date.now() - previous < 60_000) {return}
+  const queue = [...ids]
+  const worker = async () => {
+    while (queue.length && useAgentSettings.getState().autoResume) {
+      const id = queue.shift()
+      if (!id) {return}
+      await ensureSessionLoaded(id)
+      const session = getSession(id)
+      const last = session && getVisibleMessages(session).at(-1)
+      if (last?.role === 'assistant' && last.recovery?.unknown.length === 0 &&
+          last.model === getSessionModelConnection(id).model.id && !session?.archived) {
+        await resolveRecovery(id, true)
+      }
+    }
+  }
+  await Promise.all([worker(), worker()])
+}
+
+// A rebuilt WebView may still have a live foreground service. Replay from byte zero
+// on that same request, including pending approval tokens, without issuing another POST.
+async function reconnectRun(run: LiveRun) {
+  const id = run.session
+  if (getStreamController(id)) {return}
+  const controller = new AbortController()
+  set((state) => ({ streaming: { ...state.streaming, [id]: controller } }))
+  let reply: AssistantMessage | undefined
+  let frame = 0
+  try {
+    await ensureSessionLoaded(id)
+    const session = getSession(id)
+    const last = session && getVisibleMessages(session).at(-1)
+    if (last?.role !== 'assistant' || last.id !== run.reply) {return}
+    reply = { ...last, blocks: [], toolResults: [], stepMetrics: [], usage: undefined,
+      instructionNotes: [], contextInjections: [], stopReason: undefined, status: 'pending' }
+    const response = await fetchWithAndroid('', { signal: controller.signal }, run)
+    if (!response.ok || !response.body) {throw new Error('Request ended before reconnection.')}
+    const events = run.openAI ? completionEvents(response.body, controller.signal) : messageEvents(response.body, controller.signal)
+    const indexes = new Map<number, number>()
+    const flush = () => {
+      frame = 0
+      if (reply) {updateReply(id, reply)}
+    }
+    for await (const event of events) {
+      if (event.type === 'pocketdsh_result') {
+        const goal = fromGoalResult(event.result)
+        if (goal) {updateSession(id, (s) => ({ ...s, goal }))}
+      }
+      reply = applyEvent(reply, event, Date.now(), indexes)
+      frame ||= requestAnimationFrame(flush)
+    }
+    reply = settleReply(reply, controller.signal.aborted ? 'stopped' : 'done', Date.now())
+  } catch {
+    if (reply) {reply = settleReply(reply, 'stopped', Date.now())}
+  } finally {
+    cancelAnimationFrame(frame)
+    if (reply) {updateReply(id, reply)}
+    clearStreaming(id)
+    if (reply?.status !== 'done') {disarmGoal(id)}
+    if (reply && await persist(id)) {
+      await acknowledge(id, run.reply)
+      if (reply.stopReason === 'end_turn' && reply.status === 'done') {await runGoalRound(id, run.reply)}
+    }
   }
 }

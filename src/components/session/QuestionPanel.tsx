@@ -6,6 +6,23 @@ export function QuestionPanel({ session }: { session: string }) {
   const t = useTranslate()
   const batch = useQuestions((state) => state[session])
   if (!batch) {return null}
+  if (batch.approval) {
+    const goal = batch.approval.tool.endsWith('_goal')
+    const title = t(goal ? 'goalApprove' : 'fileApproval')
+    return (
+      <section className={styles.panel} key={batch.token} aria-label={title}>
+        <div className={styles.approval}>
+          <strong>{title} · {batch.approval.tool}</strong>
+          <pre>{JSON.stringify(batch.approval.arguments, null, 2)}</pre>
+        </div>
+        {batch.failed && <div role="alert">{t('askFailed')}</div>}
+        <footer>
+          <button type="button" disabled={batch.busy} onClick={() => void submitQuestions(session, batch.token, true)}>{t('fileReject')}</button>
+          <button type="button" disabled={batch.busy} onClick={() => void submitQuestions(session, batch.token, false)}>{t('fileAllow')}</button>
+        </footer>
+      </section>
+    )
+  }
   const ready = batch.answers.some((answer) => answer.selected.length || answer.custom?.trim())
   return (
     <section className={styles.panel} key={batch.token} aria-label={t('askUser')}>
@@ -34,8 +51,8 @@ export function QuestionPanel({ session }: { session: string }) {
       })}
       {batch.failed && <div role="alert">{t('askFailed')}</div>}
       <footer>
-        <button type="button" disabled={batch.busy} onClick={() => void submitQuestions(session, true)}>{t('askSkip')}</button>
-        <button type="button" disabled={!ready || batch.busy} onClick={() => void submitQuestions(session, false)}>{t('askSubmit')}</button>
+        <button type="button" disabled={batch.busy} onClick={() => void submitQuestions(session, batch.token, true)}>{t('askSkip')}</button>
+        <button type="button" disabled={!ready || batch.busy} onClick={() => void submitQuestions(session, batch.token, false)}>{t('askSubmit')}</button>
       </footer>
     </section>
   )

@@ -59,6 +59,18 @@ export const UserMessage = memo(function UserMessage({
     }
   }
 
+  if (message.origin) {
+    return (
+      <div className={styles.automatic}>
+        <details>
+          <summary>{t(message.origin === 'goal' ? 'goalRoundLabel' : 'recoveryLabel')}</summary>
+          {message.content}
+        </details>
+        <BranchSwitcher versions={versions} disabled={busy} onSelect={onSelectVersion} />
+      </div>
+    )
+  }
+
   return (
     <div className={clsx(styles.container, isFirst && styles.isFirst)}>
       {message.files.length > 0 ? (

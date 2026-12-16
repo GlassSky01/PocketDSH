@@ -23,9 +23,9 @@ internal class TextTools(private val workspace: WorkspaceStorage?, private val h
         "apply_patch" to ("input" to "Read existing files first. Wrap in *** Begin Patch and *** End Patch. Use *** Add File: path with + lines, *** Delete File: path, or *** Update File: path with optional *** Move to: path and at least one hunk, including for moves; @@ marks hunks (space context, - removed, + added). Prior reads in this branch carry over. Preflighted, but I/O failures may leave earlier changes applied.")
     )
     fun handles(name: String) = name in specs
-    fun declarations(openAI: Boolean) = specs.mapNotNull { (name, spec) ->
+    fun declarations(openAI: Boolean, allowWrites: Boolean = true) = specs.mapNotNull { (name, spec) ->
         if (name in setOf("edit", "write", "apply_patch") &&
-            workspace?.canWriteWorkspace() != true && home?.canWriteWorkspace() != true) return@mapNotNull null
+            (!allowWrites || workspace?.canWriteWorkspace() != true && home?.canWriteWorkspace() != true)) return@mapNotNull null
         val required = JSONArray()
         val properties = JSONObject()
         for (field in spec.first.split(' ')) {

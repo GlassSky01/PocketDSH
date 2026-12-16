@@ -3,4 +3,7 @@
     <string name="stream_channel">模型请求</string>
     <string name="stream_running">正在接收模型回复</string>
     <string name="stream_finished">模型请求已结束</string>
+    <string name="waiting_channel">任务等待确认</string>
+    <string name="waiting_approval">有文件操作等待审批，点按查看</string>
+    <string name="waiting_question">有任务等待回答，点按查看</string>
 </resources>

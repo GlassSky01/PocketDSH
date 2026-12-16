@@ -10,6 +10,7 @@ internal class WorkspaceRuntimeContext(
     private val sharedReadable: () -> Boolean,
     previous: JSONObject?,
     private val home: WorkspaceStorage? = null,
+    private val filePolicy: String = "workspace-write",
 ) {
     private data class Section(val name: String, val text: String)
 
@@ -57,17 +58,23 @@ internal class WorkspaceRuntimeContext(
         val description = if (home == null || !available) "DSH home directory: unavailable. Do not use ~/.dsh paths."
         else "DSH home directory: ${JSONObject.quote(home.homePath()).replace("\\/", "/")}. Use ~/.dsh/ paths with file tools, independently of the workspace. " +
             "Global instructions: ~/.dsh/AGENTS.md. Skills: ~/.dsh/skills/. Plugins: ~/.dsh/plugins/. " +
-            if (home.canWriteWorkspace()) "Global access is read-write. Only make changes requested by the user." else "Global access is read-only."
+            if (filePolicy !in setOf("read-only", "request-write") && home.canWriteWorkspace()) "Global access is read-write. Only make changes requested by the user." else "Global access is read-only."
         add(Section("dsh-home:current", description))
         if (directory != null || shared) {
-            val filePolicy = when {
+            val workspacePolicy = when {
+                filePolicy == "request-write" -> "Workspace file policy: read-only with one-time approval requests."
+                filePolicy == "read-only" -> "Workspace file policy: read-only. File changes are disabled."
                 directory == null -> "Workspace file policy: read-only. No workspace is selected."
                 workspace?.canWriteWorkspace() == true ->
                     "Workspace file policy: workspace-write. Relative paths use the selected workspace."
                 else -> "Workspace file policy: read-only. The selected workspace directory has a read-only Android grant."
             }
             val sharedPolicy = if (shared) " Shared storage search and read tools can access primary shared storage. Shared storage access is read-only." else ""
-            add(Section("sandbox:policy", filePolicy + sharedPolicy))
+            add(Section("sandbox:policy", workspacePolicy + sharedPolicy))
         }
+        if (filePolicy == "request-write") add(Section("file-approval:policy",
+            "The workspace and DSH home are read-only by default. For each mutation request sandbox_permissions=workspace-write and justification. This does not expand Android folder grants."))
+        if (filePolicy == "ask") add(Section("file-approval:policy",
+            "Each built-in file mutation requires explicit one-time approval. The app asks automatically. Do not bypass a rejection."))
     }
 }

@@ -2,4 +2,7 @@
     <string name="stream_channel">Model requests</string>
     <string name="stream_running">Receiving the model reply</string>
     <string name="stream_finished">Model request finished</string>
+    <string name="waiting_channel">Agent input</string>
+    <string name="waiting_approval">A file operation needs approval. Tap to review.</string>
+    <string name="waiting_question">A task needs your answer. Tap to review.</string>
 </resources>

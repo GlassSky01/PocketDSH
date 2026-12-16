@@ -31,8 +31,20 @@ class MainActivity : Activity() {
     private var sharedStorageSettings: (() -> Unit)? = null
     private var bridge: AndroidBridge? = null
 
+    private val waitingSession = java.util.concurrent.atomic.AtomicReference<String?>()
+    internal fun takeWaitingSession(): String? = waitingSession.getAndSet(null)
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        WaitingNotification.session(intent)?.let {
+            waitingSession.set(it)
+            webView.evaluateJavascript("document.dispatchEvent(new Event('pocketdshwaiting'))", null)
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        waitingSession.set(WaitingNotification.session(intent))
         if (applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0) {
             WebView.setWebContentsDebuggingEnabled(true)
         }

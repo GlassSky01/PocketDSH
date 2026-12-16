@@ -5,7 +5,10 @@ import { callAndroid } from './android/bridge.js'
 import { defaultTimeContext, readTimeContextOptions, type TimeContextOptions } from './chat/timeContext.js'
 
 export type McpServer = { id: string; name: string; url: string; workspace?: string }
+export type FilePolicy = 'workspace-write' | 'ask' | 'request-write' | 'read-only'
 type AgentSettings = {
+  autoResume: boolean
+  filePolicy: FilePolicy
   servers: McpServer[]
   instructionDirectories: Record<string, string>
   timeContext: TimeContextOptions
@@ -13,7 +16,7 @@ type AgentSettings = {
 
 export const maxMcpServers = 4
 const storageKey = 'pocket-dsh:agent.v1'
-const defaults: AgentSettings = { servers: [], instructionDirectories: {},
+const defaults: AgentSettings = { autoResume: false, filePolicy: 'workspace-write', servers: [], instructionDirectories: {},
   timeContext: defaultTimeContext }
 const validInstructionDirectory = (path: string) => path === '.' || (path.length <= 1024 &&
   path.split('/').length <= 12 && path.split('/').every((part) =>
@@ -34,6 +37,8 @@ export const useAgentSettings = create<AgentSettings>(() => {
   try {
     const saved = JSON.parse(localStorage.getItem(storageKey) ?? 'null') as Partial<AgentSettings> | null
     return {
+      autoResume: saved?.autoResume === true,
+      filePolicy: saved?.filePolicy === 'request-write' || saved?.filePolicy === 'ask' || saved?.filePolicy === 'read-only' ? saved.filePolicy : 'workspace-write',
       timeContext: readTimeContextOptions(saved?.timeContext),
       instructionDirectories: Object.fromEntries(Object.entries(saved?.instructionDirectories ?? {}).filter(
         ([, path]) => typeof path === 'string' && validInstructionDirectory(path)
@@ -52,6 +57,11 @@ const persist = (state: AgentSettings) => {
   localStorage.setItem(storageKey, JSON.stringify(state))
   useAgentSettings.setState(state)
 }
+
+export const saveAutoResume = (autoResume: boolean) => persist({ ...useAgentSettings.getState(), autoResume })
+
+export const saveFilePolicy = (filePolicy: FilePolicy) =>
+  persist({ ...useAgentSettings.getState(), filePolicy })
 
 export const saveTimeContext = (options: TimeContextOptions) =>
   persist({ ...useAgentSettings.getState(), timeContext: readTimeContextOptions(options) })

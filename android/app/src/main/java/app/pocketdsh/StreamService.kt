@@ -7,6 +7,7 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
 import android.content.Intent
+import android.content.Context
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Handler
@@ -91,5 +92,35 @@ class StreamService : Service() {
         private const val CHANNEL = "model-requests"
         private const val RUNNING = 101
         private const val FINISHED = 102
+    }
+}
+
+internal object WaitingNotification {
+    private const val CHANNEL = "agent-input"
+    private const val WAITING = 103
+    private const val PREFIX = "app.pocketdsh.waiting."
+
+    fun session(intent: Intent?): String? = intent?.action?.takeIf { it.startsWith(PREFIX) }
+        ?.removePrefix(PREFIX)?.let(StreamRequests::waitingSession)
+
+    fun update(context: Context, id: String, approval: Boolean?) {
+        val manager = context.getSystemService(NotificationManager::class.java)
+        if (approval == null) {
+            manager.cancel(id, WAITING)
+            return
+        }
+        if (Build.VERSION.SDK_INT >= 33 &&
+            context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) return
+        manager.createNotificationChannel(NotificationChannel(CHANNEL, context.getString(R.string.waiting_channel),
+            NotificationManager.IMPORTANCE_DEFAULT))
+        val intent = Intent(context, MainActivity::class.java).setAction(PREFIX + id)
+            .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+        val open = PendingIntent.getActivity(context, 0, intent, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+        manager.notify(id, WAITING, Notification.Builder(context, CHANNEL)
+            .setContentTitle(context.getString(R.string.app_name))
+            .setContentText(context.getString(if (approval) R.string.waiting_approval else R.string.waiting_question))
+            .setSmallIcon(R.drawable.ic_pocketdsh)
+            .setVisibility(Notification.VISIBILITY_PRIVATE)
+            .setContentIntent(open).setAutoCancel(true).build())
     }
 }

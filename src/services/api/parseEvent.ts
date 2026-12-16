@@ -281,6 +281,7 @@ export const readRecordedTool = (value: unknown) => {
     return null
   }
   return { id: value.id, name: value.name, input: value.input, output: value.output, isError: value.isError,
+    approval: value.approval === 'approved' || value.approval === 'rejected' ? value.approval : undefined,
     imageRef: value.name === 'read_image' && !value.isError && isString(value.imageRef) ? value.imageRef : undefined,
     presented: value.name === 'present' && !value.isError && Array.isArray(value.presented)
       ? value.presented.slice(0, 4).flatMap((file: unknown) => isRecord(file) && isString(file.path) &&

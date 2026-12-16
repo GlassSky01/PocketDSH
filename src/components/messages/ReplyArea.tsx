@@ -51,6 +51,9 @@ const toolLabels: Readonly<Record<string, TranslationKey>> = {
   glob: 'processListFiles',
   read_image: 'processReadImage',
   present: 'processPresent',
+  get_goal: 'goalGet',
+  create_goal: 'goalCreate',
+  update_goal: 'goalUpdate',
   skill: 'processLoadSkill',
   ask_user_question: 'askUser',
   todo_write: 'processTodoWrite',
@@ -276,6 +279,10 @@ const LocalToolRow = ({ step, streaming, isLast }: { step: LocalToolStep; stream
             <dd><pre tabIndex={0}>{displayToolText(input)}</pre></dd>
           </>}
           {step.result ? <>
+            {step.result.approval && <>
+              <dt>{t(step.name.endsWith('_goal') ? 'goalApprove' : 'fileApproval')}</dt>
+              <dd>{t(step.result.approval === 'approved' ? 'fileAllow' : 'fileReject')}</dd>
+            </>}
             <dt>{t('processToolOutput')}</dt>
             <dd><pre tabIndex={0}>{displayToolText(step.result.output) || t('processToolEmptyOutput')}</pre></dd>
           </> : null}

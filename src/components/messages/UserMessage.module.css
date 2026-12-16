@@ -102,3 +102,16 @@
   gap: 8px;
   margin: 6px 10px 10px;
 }
+
+.automatic {
+  margin: 16px 0;
+  padding: 8px 0;
+  font: var(--dsw-font-xs-13);
+  color: var(--dsw-alias-label-secondary);
+  border-top: 1px solid var(--dsw-alias-border-l2);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.automatic summary {
+  cursor: pointer;
+}

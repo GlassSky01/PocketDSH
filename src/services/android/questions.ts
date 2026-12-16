@@ -3,6 +3,7 @@ import { callAndroid } from './bridge.js'
 
 export type QuestionBatch = {
   token: string
+  approval?: { tool: string; arguments: Record<string, unknown> }
   questions: {
     id: string
     header?: string
@@ -33,12 +34,16 @@ export function editAnswer(session: string, index: number, answer: Answer) {
   useQuestions.setState({ [session]: { ...current, answers } })
 }
 
-export async function submitQuestions(session: string, skip: boolean) {
+export async function submitQuestions(session: string, expectedToken: string, skip: boolean) {
   const current = useQuestions.getState()[session]
-  if (!current || current.busy) {return}
+  if (!current || current.busy || current.token !== expectedToken) {return}
   const { request, token, answers } = current
   useQuestions.setState({ [session]: { ...current, busy: true, failed: false } })
   try {
+    if (current.approval) {
+      await callAndroid('network.decide', { id: request, token, allow: !skip })
+      return
+    }
     await callAndroid('network.answer', {
       id: request, token, answers: skip ? answers.map(({ id }) => ({ id, selected: [] })) : answers,
     })

@@ -252,6 +252,7 @@ export type PatchDiagnostic = {
 export type PresentedFile = { path: string; description: string; binding: string }
 
 export type RecordedTool = {
+  approval?: string
   imageRef?: string
   presented?: PresentedFile[]
   errorCode?: string
