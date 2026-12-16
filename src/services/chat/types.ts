@@ -166,7 +166,7 @@ export type Session = {
   updatedAt: number
   /** 包含所有分支的消息，按创建顺序存储。 */
   messages: Message[]
-  filePolicy?: 'workspace-write' | 'ask' | 'request-write' | 'read-only'
+  filePolicy?: import('../agentSettings.js').FilePolicy
   goal?: Goal
   contextSummary?: ContextSummary
   modelSelection?: ModelSelection

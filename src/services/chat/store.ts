@@ -26,8 +26,8 @@ import { useSettings } from '../settings.js'
 import { callAndroid, isAndroidApp } from '../android/bridge.js'
 import { getSharedStorageStatus } from '../android/sharedStorage.js'
 import { getSystemPrompt } from '../presetSettings.js'
-import { getMcpServers, useAgentSettings } from '../agentSettings.js'
-import { useWorkspaceSettings } from '../workspaceSettings.js'
+import { getMcpServers, useAgentSettings, rememberCreatedPolicy } from '../agentSettings.js'
+import { DEFAULT_WORKSPACE_ID, selectWorkspace, useWorkspaceSettings } from '../workspaceSettings.js'
 import {
   chooseModel,
   getModelConnection,
@@ -289,7 +289,23 @@ export const retrySaveSessions = () => {
 }
 
 /** 离开前先合并尚未绘制的增量；隐藏期间浏览器可能暂停动画帧。 */
+const activeSessionKey = 'pocket-dsh:active-session'
+
+function lastSession() {
+  if (!isAndroidApp) {return null}
+  try {return localStorage.getItem(activeSessionKey)} catch {return null}
+}
+
 export const bindChatPersistence = () => {
+  const unsubscribe = useChatStore.subscribe((state, previous) => {
+    if (!isAndroidApp || !state.ready || state.activeId === previous.activeId) {return}
+    try {
+      // An empty value records an explicit return to the new-chat page.
+      localStorage.setItem(activeSessionKey, state.activeId ?? '')
+    } catch {
+      // Navigation must still work when device storage is full.
+    }
+  })
   const save = () => {
     if (get().importingHistory) {
       return
@@ -312,6 +328,7 @@ export const bindChatPersistence = () => {
   document.addEventListener('visibilitychange', onVisibilityChange)
   window.addEventListener('pagehide', save)
   return () => {
+    unsubscribe()
     document.removeEventListener('visibilitychange', onVisibilityChange)
     window.removeEventListener('pagehide', save)
   }
@@ -377,11 +394,14 @@ export const initChat = (): Promise<void> => {
         set({ ready: true, sessions: sortSessions(summaries) })
         for (const run of live) {void reconnectRun(run)}
         watchJobs(wakeJob)
-        if (live.length) {selectSession(live[0].session)}
-        if (interrupted.length) {
-          selectSession(interrupted[0])
-          if (started - lastStart >= 60_000) {void resumeRecovered(interrupted)}
+        const previous = lastSession() ?? interrupted[0] ?? live[0]?.session
+        const target = summaries.find(({ id }) => id === previous)
+        if (target && !get().activeId) {
+          const workspace = target.workspaceId ?? DEFAULT_WORKSPACE_ID
+          try {selectWorkspace(workspace)} catch { /* Session access survives storage errors. */ }
+          selectSession(target.id)
         }
+        if (interrupted.length && started - lastStart >= 60_000) {void resumeRecovered(interrupted)}
       }
     } catch (error) {
       if (epoch === historyEpoch) {
@@ -774,7 +794,10 @@ export const sendMessage = (targetSessionId: string | null, goalCap?: number) =>
     return false
   }
   if (sessionId === null) {
+    const filePolicy = getDraft(draftId).filePolicy ?? useAgentSettings.getState().lastCreatedPolicy
+    rememberCreatedPolicy(filePolicy)
     const session: Session = {
+      filePolicy,
       id: createId(),
       title: '',
       createdAt: now,
@@ -1222,7 +1245,7 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
   const outputRefs = previousReplies.flatMap((reply) => reply.toolResults?.flatMap(
     (result) => result.outputRef ? [result.outputRef] : []
   ) ?? []).slice(-128)
-  const policy = getSession(sessionId)?.filePolicy ?? useAgentSettings.getState().filePolicy
+  const policy = getSession(sessionId)?.filePolicy ?? useAgentSettings.getState().legacyPolicy
   const fileTools = isAndroidApp
       ? { id: workspaceId, sharedStorage, compaction: contextPolicy(model), mcpServers,
           goal: getSession(sessionId)?.goal,
@@ -1570,8 +1593,9 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
   }
 }
 
-export const setFilePolicy = (id: string, filePolicy: Session['filePolicy']) => {
+export const setFilePolicy = (id: string, filePolicy: NonNullable<Session['filePolicy']>) => {
   if (getStreamController(id)) {return}
+  if (getSession(id)?.filePolicy === filePolicy) {return}
   if (isAndroidApp) {void callAndroid('shell.reset', { session: id }).catch(() => {})}
   updateSession(id, (session) => ({ ...session, filePolicy }))
   persist(id)
@@ -1605,7 +1629,7 @@ async function wakeJob(job: Job) {
     const session = getSession(id)
     return settings.shell && settings.jobWake && session && !getStreamController(id) &&
       !deletingSessions.has(id) && !get().importingHistory && getSessionModelConnection(id).apiKey &&
-      (session.filePolicy ?? settings.filePolicy) !== 'read-only' && session.goal?.activation !== 'armed' &&
+      (session.filePolicy ?? settings.legacyPolicy) !== 'read-only' && session.goal?.activation !== 'armed' &&
       canWakeJob(getVisibleMessages(session), job.reply)
   }
   if (!eligible()) {return}

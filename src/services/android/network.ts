@@ -33,7 +33,7 @@ export type AndroidFileTools = {
   shell?: boolean
   jobReplies?: string[]
   checkpoint?: boolean
-  filePolicy?: 'workspace-write' | 'ask' | 'request-write' | 'read-only'
+  filePolicy?: import('../agentSettings.js').FilePolicy
   imageInput?: boolean
   imageRefs?: { id: string; ref: string }[]
   skillCatalog?: string

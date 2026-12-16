@@ -9,6 +9,7 @@ import {
   IconSendOutline16,
   IconStopFill16,
 } from '../base/icons.js'
+import { useAgentSettings, type FilePolicy } from '../../services/agentSettings.js'
 import { isAndroidApp } from '../../services/android/bridge.js'
 import { useWorkspaceSettings } from '../../services/workspaceSettings.js'
 import {
@@ -32,7 +33,7 @@ import {
   prepareDraftMessage,
   removeDraftAttachment,
   retryDraftAttachment,
-  setDraftText,
+  setDraftText, setDraftPolicy,
   useDrafts,
 } from '../../services/chat/drafts.js'
 import { stopReadAloud } from '../../services/speech/readAloud.js'
@@ -46,6 +47,23 @@ import { SkillMenu } from './SkillMenu.js'
 import { ModelPicker } from './ModelPicker.js'
 import { useTranslate } from '../../i18n/index.js'
 import styles from './ChatInput.module.css'
+
+const permissions = [
+  ['read-only', 'agentFileRead'],
+  ['ask', 'agentFileAsk'],
+  ['workspace-write', 'agentFileWrite'],
+] as const
+
+function PermissionIcon({ policy }: { policy: FilePolicy }) {
+  return (
+    <svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor"
+      strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d={policy === 'ask' ? 'M17 8V5L10 2 3 5v4c0 4 3 7 7 9' : 'M10 2 3 5v4c0 4 3 7 7 9 4-2 7-5 7-9V5Z'} />
+      {policy === 'read-only' ? <path d="m6.5 10 2.3 2.3 4.7-5" /> : policy === 'ask'
+        ? <path d="M7 8h6m-6 3h3m3 5 5-5m-5 6h5" /> : <path d="M10 6v5m0 2.5v.1" />}
+    </svg>
+  )
+}
 
 const TEXT_FILE_TYPES = 'text/*,.txt,.md,.csv,.json,.jsonl,.xml,.yaml,.yml,.log,.ts,.tsx,.js,.java,.kt,.py'
 const MAX_DRAFT_FILE_BYTES = 128 * 1024
@@ -72,6 +90,8 @@ const Input = ({ sessionId, draftId }: { sessionId: string | null; draftId: stri
     sessionId === null ? undefined : state.sessionCache[sessionId]?.modelSelection
   )
   const session = useChatStore((state) => sessionId ? state.sessionCache[sessionId] : undefined)
+  const lastCreated = useAgentSettings((state) => state.lastCreatedPolicy)
+  const policy = session?.filePolicy ?? draft.filePolicy ?? lastCreated
   const workspace = useWorkspaceSettings((state) => state.custom.find((item) =>
     item.id === (sessionId ? session?.workspaceId : state.activeId))?.id)
   const supportsChatExtras = useModelSettings((state) => {
@@ -297,15 +317,18 @@ const Input = ({ sessionId, draftId }: { sessionId: string | null; draftId: stri
             event.target.value = ''
           }}
         />
-        {isAndroidApp && session && <select className={styles.policy} aria-label={t('agentFilePolicy')}
-          value={session.filePolicy ?? ''} disabled={streaming}
-          onChange={(event) => setFilePolicy(session.id, (event.target.value || undefined) as typeof session.filePolicy)}>
-          <option value="">{t('policyDefault')}</option>
-          <option value="workspace-write">{t('agentFileWrite')}</option>
-          <option value="ask">{t('agentFileAsk')}</option>
-          <option value="request-write">{t('fileEscalate')}</option>
-          <option value="read-only">{t('agentFileRead')}</option>
-        </select>}
+        {isAndroidApp && <Menu side="top" options={permissions.map(([key, label]) => ({
+          key, label: t(label), icon: <PermissionIcon policy={key} />, selected: key === policy,
+          onSelect: () => sessionId ? setFilePolicy(sessionId, key) : setDraftPolicy(draftId, key),
+        }))}>
+          {({ open, toggle }) => (
+            <button type="button" className={styles.addButton} aria-haspopup="menu" aria-expanded={open}
+              aria-label={t('agentFilePolicy') + ' · ' + t(permissions.find(([key]) => key === policy)?.[1] ?? 'agentFileRead')}
+              disabled={streaming || importingHistory} onClick={toggle}>
+              <PermissionIcon policy={policy} />
+            </button>
+          )}
+        </Menu>}
         <div className={styles.right}>
           <ModelPicker sessionId={sessionId} />
           {streaming && sessionId ? (

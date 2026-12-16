@@ -15,13 +15,19 @@ import java.util.concurrent.ConcurrentHashMap
 internal object StreamRequests {
     private val jobs = ConcurrentHashMap<String, Job>()
 
+    internal fun validateModelEndpoint(uri: URI) {
+        require(uri.scheme?.lowercase(Locale.ROOT) in setOf("http", "https") &&
+            uri.host != null && uri.userInfo == null && uri.fragment == null &&
+            !uri.host.trimEnd('.').equals("appassets.androidplatform.net", ignoreCase = true)) {
+            "Provide a valid HTTP or HTTPS model endpoint."
+        }
+    }
+
     fun start(context: Context, request: JSONObject): JSONObject {
         val id = request.getString("id")
         require(id.matches(Regex("^[a-f0-9-]{36}$"))) { "Invalid request ID" }
         val uri = URI(request.getString("url"))
-        require(uri.scheme == "https" && uri.host != null && uri.userInfo == null && uri.host != "appassets.androidplatform.net") {
-            "Android model endpoints must use HTTPS"
-        }
+        validateModelEndpoint(uri)
         val method = request.getString("method").uppercase(Locale.ROOT)
         require(method in setOf("GET", "POST", "DELETE")) { "Unsupported request method" }
         val workspace = request.optJSONObject("workspace")?.let {

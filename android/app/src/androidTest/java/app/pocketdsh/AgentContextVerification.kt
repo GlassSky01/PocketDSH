@@ -53,6 +53,12 @@ private fun verifyUserQuestions() {
 }
 
 internal fun verifyAgentContext(cache: File) {
+    for (url in listOf("http://192.168.1.2:8080/v1/models", "http://localhost:11434/v1/chat/completions",
+        "https://example.org/v1/messages")) StreamRequests.validateModelEndpoint(java.net.URI(url))
+    for (url in listOf("file:///tmp/model", "http://user@localhost", "http://APPASSETS.androidplatform.net./",
+        "https://appassets.androidplatform.net/", "http:///missing-host")) {
+        check(runCatching { StreamRequests.validateModelEndpoint(java.net.URI(url)) }.isFailure)
+    }
     verifyUserQuestions()
     verifyApprovals(cache)
     verifyGoalsAndCheckpoints(cache)

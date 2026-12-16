@@ -370,12 +370,3 @@
   display: block;
   color: var(--dsw-alias-label-tertiary);
 }
-.policy {
-  max-width: min(26vw, 125px);
-  min-width: 0;
-  color: var(--dsw-alias-label-secondary);
-  background: var(--dsw-alias-bg-base);
-  border: none;
-  text-overflow: ellipsis;
-  font: var(--dsw-font-xs-13);
-}

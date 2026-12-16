@@ -472,6 +472,7 @@ const ProviderEditor = ({
           placeholder={defaultBaseURL(draft) || 'https://gateway.example/v1'}
           onChange={(e) => update({ baseURL: e.target.value })}
         />
+        {baseURL?.startsWith('http://') && <small role="status">{copy.httpWarning}</small>}
       </Field>
     </div>
   )

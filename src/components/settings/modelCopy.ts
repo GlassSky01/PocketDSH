@@ -53,6 +53,7 @@ export const zhModels = {
   noModels: '该提供商没有列出任何模型，请手动添加。',
   active: '当前模型',
   choose: '选择模型',
+  httpWarning: 'HTTP 会明文传输 API 密钥和对话内容，请仅在可信网络中使用。',
   invalidURL: '请输入有效的 HTTP 或 HTTPS API 地址。',
   invalidId: 'Provider ID 须以小写字母开头，其后可以使用小写字母、数字和短横线。',
   duplicateProvider: '已有提供商使用了这个 ID。',
@@ -120,6 +121,7 @@ export const enModels: Record<keyof typeof zhModels, string> = {
   noModels: 'No models were listed. Add a model manually.',
   active: 'Active model',
   choose: 'Select model',
+  httpWarning: 'HTTP sends your API key and conversation unencrypted. Use only on trusted networks.',
   invalidURL: 'Enter a valid HTTP or HTTPS API address.',
   invalidId:
     'The provider ID must start with a lowercase letter and contain only lowercase letters, digits, or hyphens.',

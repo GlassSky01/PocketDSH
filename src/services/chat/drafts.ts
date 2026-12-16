@@ -18,7 +18,8 @@ export type DraftAttachment = {
   isImage: boolean
 }
 
-type Draft = { text: string; attachments: DraftAttachment[] }
+type FilePolicy = import('../agentSettings.js').FilePolicy
+type Draft = { filePolicy?: FilePolicy; text: string; attachments: DraftAttachment[] }
 
 export const EMPTY_DRAFT: Draft = { text: '', attachments: [] }
 
@@ -39,13 +40,16 @@ const updateDraft = (draftId: string, update: (draft: Draft) => Draft) =>
   useDrafts.setState((state) => {
     const draft = update(state.drafts.get(draftId) ?? EMPTY_DRAFT)
     const drafts = new Map(state.drafts)
-    if (draft.text || draft.attachments.length > 0) {
+    if (draft.filePolicy || draft.text || draft.attachments.length > 0) {
       drafts.set(draftId, draft)
     } else {
       drafts.delete(draftId)
     }
     return { drafts }
   })
+
+export const setDraftPolicy = (draftId: string, filePolicy: FilePolicy) =>
+  updateDraft(draftId, (draft) => ({ ...draft, filePolicy }))
 
 export const setDraftText = (draftId: string, text: string) =>
   updateDraft(draftId, (draft) => ({ ...draft, text }))
@@ -71,6 +75,7 @@ export const moveWorkspaceDraft = (fromWorkspace: string, toWorkspace: string) =
   useDrafts.setState(({ drafts }) => {
     const updated = new Map(drafts)
     updated.set(to, {
+      filePolicy: source.filePolicy ?? destination.filePolicy,
       text: [destination.text, source.text].filter(Boolean).join('\n\n'),
       attachments: [...destination.attachments, ...source.attachments],
     })

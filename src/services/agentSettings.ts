@@ -5,12 +5,13 @@ import { callAndroid } from './android/bridge.js'
 import { defaultTimeContext, readTimeContextOptions, type TimeContextOptions } from './chat/timeContext.js'
 
 export type McpServer = { id: string; name: string; url: string; workspace?: string }
-export type FilePolicy = 'workspace-write' | 'ask' | 'request-write' | 'read-only'
+export type FilePolicy = 'workspace-write' | 'ask' | 'read-only'
 type AgentSettings = {
   jobWake: boolean
   shell: boolean
   autoResume: boolean
-  filePolicy: FilePolicy
+  lastCreatedPolicy: FilePolicy
+  legacyPolicy: FilePolicy
   servers: McpServer[]
   instructionDirectories: Record<string, string>
   timeContext: TimeContextOptions
@@ -18,7 +19,7 @@ type AgentSettings = {
 
 export const maxMcpServers = 4
 const storageKey = 'pocket-dsh:agent.v1'
-const defaults: AgentSettings = { jobWake: false, shell: false, autoResume: false, filePolicy: 'workspace-write', servers: [], instructionDirectories: {},
+const defaults: AgentSettings = { jobWake: false, shell: false, autoResume: false, lastCreatedPolicy: 'workspace-write', legacyPolicy: 'workspace-write', servers: [], instructionDirectories: {},
   timeContext: defaultTimeContext }
 const validInstructionDirectory = (path: string) => path === '.' || (path.length <= 1024 &&
   path.split('/').length <= 12 && path.split('/').every((part) =>
@@ -35,14 +36,21 @@ const validServer = ({ name, url }: Pick<McpServer, 'name' | 'url'>) => {
   }
 }
 
+export function resolveFilePolicy(value: unknown, fallback: FilePolicy): FilePolicy {
+  if (value === 'request-write') {return 'ask'}
+  return value === 'read-only' || value === 'ask' || value === 'workspace-write' ? value : fallback
+}
+
 export const useAgentSettings = create<AgentSettings>(() => {
   try {
-    const saved = JSON.parse(localStorage.getItem(storageKey) ?? 'null') as Partial<AgentSettings> | null
+    const saved = JSON.parse(localStorage.getItem(storageKey) ?? 'null') as (Partial<AgentSettings> & { filePolicy?: unknown }) | null
+    const legacyPolicy = resolveFilePolicy(saved?.legacyPolicy ?? saved?.filePolicy, defaults.legacyPolicy)
     return {
       jobWake: saved?.jobWake === true,
       shell: saved?.shell === true,
       autoResume: saved?.autoResume === true,
-      filePolicy: saved?.filePolicy === 'request-write' || saved?.filePolicy === 'ask' || saved?.filePolicy === 'read-only' ? saved.filePolicy : 'workspace-write',
+      legacyPolicy,
+      lastCreatedPolicy: resolveFilePolicy(saved?.lastCreatedPolicy, legacyPolicy),
       timeContext: readTimeContextOptions(saved?.timeContext),
       instructionDirectories: Object.fromEntries(Object.entries(saved?.instructionDirectories ?? {}).filter(
         ([, path]) => typeof path === 'string' && validInstructionDirectory(path)
@@ -71,8 +79,10 @@ export const saveJobWake = (jobWake: boolean) => persist({ ...useAgentSettings.g
 
 export const saveAutoResume = (autoResume: boolean) => persist({ ...useAgentSettings.getState(), autoResume })
 
-export const saveFilePolicy = (filePolicy: FilePolicy) =>
-  persist({ ...useAgentSettings.getState(), filePolicy })
+export const rememberCreatedPolicy = (lastCreatedPolicy: FilePolicy) => {
+  const next = { ...useAgentSettings.getState(), lastCreatedPolicy }
+  try {persist(next)} catch {useAgentSettings.setState(next)}
+}
 
 export const saveTimeContext = (options: TimeContextOptions) =>
   persist({ ...useAgentSettings.getState(), timeContext: readTimeContextOptions(options) })

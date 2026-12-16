@@ -1,3 +1,4 @@
+import { resolveFilePolicy, useAgentSettings } from '../agentSettings.js'
 import { openDB, type DBSchema, type IDBPDatabase } from 'idb'
 import { readPreviewSessions } from './previewMigration.js'
 import { toSessionSummary, type Session, type SessionListPatch, type SessionSummary } from './types.js'
@@ -87,8 +88,13 @@ const getDB = () =>
 export const loadSessionSummaries = async (): Promise<SessionSummary[]> =>
   (await (await getDB()).getAll('sessionSummaries')).map(toSessionSummary)
 
-export const loadSession = async (id: string): Promise<Session | undefined> =>
-  (await getDB()).get('sessions', id)
+export const loadSession = async (id: string): Promise<Session | undefined> => {
+  const session = await (await getDB()).get('sessions', id)
+  if (session) {
+    session.filePolicy = resolveFilePolicy(session.filePolicy, useAgentSettings.getState().legacyPolicy)
+  }
+  return session
+}
 
 export const saveSession = async (session: Session, files: StoredFile[] = []): Promise<void> => {
   const summary = storedSummary(session)
