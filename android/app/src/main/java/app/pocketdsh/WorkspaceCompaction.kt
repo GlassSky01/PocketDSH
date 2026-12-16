@@ -27,7 +27,12 @@ internal class WorkspaceCompaction(
         val prior = initial.subList(system.size, questionStart)
         var start = 0
         for ((index, message) in prior.withIndex()) {
-            if (message.optString("role") == "assistant") {
+            // A tool-calling assistant is not a turn boundary. Its results (and any
+            // following calls) must be summarized or retained with the original prompt.
+            if (message.optString("role") != "assistant") continue
+            val callsTools = if (openAI) (message.optJSONArray("tool_calls")?.length() ?: 0) > 0
+                else message.optJSONArray("content")?.objects()?.any { it.optString("type") == "tool_use" } == true
+            if (!callsTools) {
                 history.add(prior.subList(start, index + 1))
                 start = index + 1
             }
@@ -154,7 +159,7 @@ internal class WorkspaceCompaction(
 
     private fun pruneResults(): Boolean {
         var changed = false
-        for (message in exchanges.flatten()) {
+        for (message in (history.asSequence() + exchanges.asSequence()).flatten()) {
             val results = if (openAI && message.optString("role") == "tool") listOf(message)
                 else if (!openAI && message.optString("role") == "user") {
                     message.optJSONArray("content")?.objects()?.filter { it.optString("type") == "tool_result" }.orEmpty()

@@ -3,10 +3,32 @@ package app.pocketdsh
 import org.json.JSONArray
 import org.json.JSONObject
 import java.net.URI
+import java.net.HttpURLConnection
+
+internal class WebCall(val body: String, val timeoutMs: Long) {
+    @Volatile private var connection: HttpURLConnection? = null
+    @Volatile private var cancelled = false
+
+    fun attach(current: HttpURLConnection) {
+        connection = current
+        if (cancelled) {
+            current.disconnect()
+            error("Web request cancelled")
+        }
+    }
+
+    fun cancel() {
+        cancelled = true
+        connection?.disconnect()
+    }
+}
+
+private val webCalls = ToolDeadline("web", "WEB_BUSY: previous web requests are still stopping.")
 
 /** Sends each web lookup as an independent Messages request to the same DeepSeek endpoint. */
 internal class WorkspaceWeb(
-    private val exchange: (String) -> WorkspaceAgent.AgentResponse,
+    private val active: () -> Unit,
+    private val exchange: (WebCall) -> WorkspaceAgent.AgentResponse,
     private val safetyCheck: JSONObject?,
 ) {
     fun search(query: String): String {
@@ -82,7 +104,8 @@ internal class WorkspaceWeb(
             .put("messages", JSONArray().put(JSONObject().put("role", "user").put("content", prompt)))
             .put("tools", JSONArray().put(JSONObject().put("type", tool).put("name", tool)))
         safetyCheck?.let { request.put("safety_check", it) }
-        val response = exchange(request.toString())
+        val call = WebCall(request.toString(), if (tool == "deepseek_web_search") 60_000 else 30_000)
+        val response = webCalls.run(active, call.timeoutMs, call::cancel) { exchange(call) }
         check(response.status in 200..299) { "DeepSeek web lookup failed (HTTP ${response.status})." }
         val body = JSONObject(response.body)
         check(body.optString("stop_reason") != "refusal") { "DeepSeek declined the web lookup." }

@@ -1335,6 +1335,7 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
           summary?.text,
           directSample?.text,
           directRuntime?.text,
+          !!fileTools,
         )
         const events = streamProviderMessage(
           provider,

@@ -5,7 +5,8 @@ import {
   supportsDeepSeekChatExtras,
   type ModelProvider,
 } from '../modelSettings.js'
-import { ApiError, hasFile, request, streamMessage, textRequestMessages } from './client.js'
+import { openAIMessages } from './openAIMessages.js'
+import { ApiError, hasFile, request, streamMessage } from './client.js'
 import type { AndroidFileTools } from '../android/network.js'
 import { readLocalAgentEvent, readLocalStepEvent, readLocalToolEvent } from './parseEvent.js'
 import { readServerSentEvents } from './sse.js'
@@ -96,7 +97,7 @@ export async function* streamProviderMessage(
     headers: { ...bearer(apiKey), 'Content-Type': 'application/json', Accept: 'text/event-stream' },
     body: JSON.stringify({
       model: body.model,
-      messages: [{ role: 'system', content: body.system }, ...textRequestMessages(body.messages)],
+      messages: [{ role: 'system', content: body.system }, ...openAIMessages(body.messages)],
       ...(modelMaxTokens ? { max_tokens: modelMaxTokens } : {}),
       ...(provider.deepSeekReasoning
         ? {

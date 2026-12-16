@@ -167,7 +167,7 @@ export async function* streamMessage(
         ? {
             model: body.model,
             system: body.system,
-            messages: textRequestMessages(body.messages),
+            messages: anthropicMessages(body.messages),
             max_tokens: maxTokens ?? 4096,
             stream: true,
           }
@@ -208,15 +208,11 @@ export async function* streamMessage(
   throw new ApiError('interrupted', '')
 }
 
-/** The generic browser adapters use text chat. DeepSeek-only blocks stay on its API route. */
-export const textRequestMessages = (messages: CreateMessageRequest['messages']) =>
+/** Omit provider-specific blocks while retaining native tool exchanges. */
+const anthropicMessages = (messages: CreateMessageRequest['messages']) =>
   messages.flatMap(({ role, content }) => {
-    if (role === 'latest_reminder') {
-      return []
-    }
-    const text =
-      typeof content === 'string'
-        ? content
-        : content.flatMap((block) => (block.type === 'text' ? [block.text] : [])).join('\n')
-    return text ? [{ role, content: text }] : []
+    if (role === 'latest_reminder') {return []}
+    const parts = typeof content === 'string' ? [{ type: 'text' as const, text: content }]
+      : content.filter((part) => part.type === 'text' || part.type === 'tool_use' || part.type === 'tool_result')
+    return parts.length ? [{ role, content: parts }] : []
   })

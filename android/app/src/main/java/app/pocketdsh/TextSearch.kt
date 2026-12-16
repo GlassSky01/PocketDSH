@@ -10,17 +10,10 @@ import java.util.concurrent.Future
 import java.util.concurrent.Executors
 import java.util.concurrent.Semaphore
 import java.io.InputStream
-import java.util.concurrent.RejectedExecutionException
-import java.util.concurrent.SynchronousQueue
-import java.util.concurrent.ThreadPoolExecutor
-import java.util.concurrent.TimeUnit
-import java.util.concurrent.TimeoutException
 
 // A provider may block even after cancellation. Never queue more work behind a stuck search.
 private val readerSlots = Semaphore(18)
-private val searches = ThreadPoolExecutor(0, 3, 30, TimeUnit.SECONDS, SynchronousQueue()) { task ->
-    Thread(task, "PocketDSH-search").apply { isDaemon = true }
-}
+private val searches = ToolDeadline("search", "SEARCH_BUSY: previous searches are still stopping. Try a narrower path later.")
 
 internal fun vcsNames(glob: Boolean) = if (glob) setOf(".git", ".hg", ".svn", ".bzr", ".jj", ".sl")
     else setOf(".git", ".hg", ".svn")
@@ -37,34 +30,7 @@ internal fun searchFiles(root: WorkspaceStorage, base: String, global: Boolean, 
 
 internal fun boundedSearch(active: () -> Unit, timeoutMs: Long = 10_000,
                            search: (() -> Unit) -> String): String {
-    active()
-    val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMs)
-    val task = try {
-        searches.submit<String> {
-            search {
-                check(!Thread.currentThread().isInterrupted) { "Search cancelled" }
-                active()
-            }
-        }
-    } catch (_: RejectedExecutionException) {
-        error("SEARCH_BUSY: previous searches are still stopping. Try a narrower path later.")
-    }
-    try {
-        while (true) {
-            active()
-            val remaining = deadline - System.nanoTime()
-            check(remaining > 0) { "SEARCH_TIMEOUT: incomplete search. Narrow the search to a specific file or subdirectory." }
-            try {
-                return task.get(minOf(remaining, 100_000_000L), TimeUnit.NANOSECONDS)
-            } catch (_: TimeoutException) {
-                // Check request cancellation while waiting for provider I/O.
-            } catch (error: ExecutionException) {
-                throw error.cause ?: error
-            }
-        }
-    } finally {
-        task.cancel(true)
-    }
+    return searches.run(active, timeoutMs, work = search)
 }
 
 /** Horspool scan with overlap between blocks. Only matching files need line decoding. */

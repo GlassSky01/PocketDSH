@@ -17,7 +17,7 @@ import type {
   ReplyStatus,
   UserMessage,
 } from './types.js'
-import { renderAgentHistory, replaysContext } from './agentContext.js'
+import { renderAgentHistory, replayTools, replaysContext } from './agentContext.js'
 
 /**
  * 文件按 Files API 的 file_id（附件的 serverId）引用：图片用 image 块，其余用 document 块。
@@ -257,7 +257,7 @@ const toUserParam = ({ content, files }: UserMessage, context = ''): Extract<Mes
  * - 历史思考及其签名不回传；开启思考时续写只保留本轮非空白思考及其签名；
  * - 文本块去掉 citations（服务端忽略）。相邻文本直接拼接，被思考或工具隔开的文本用空行连接；
  *   省略历史思考后仍保留其前后正文的空行；
- * - 工具调用和结果只保留 kind 为 read_link 的块，其他历史工具块不回传；
+ * - 服务端工具只保留 read_link，本地工具由 toRequestMessages 按步骤成对插入；
  * - 阅读链接结果原样回传，保留 signature：服务端解密后将页面拼回该轮提问末尾；
  */
 const toAssistantParam = (
@@ -375,8 +375,10 @@ export const toRequestMessages = (
   contextSummary?: string,
   clockText?: string,
   runtimeText?: string,
+  nativeTools = false,
 ): MessageParam[] => {
   const messages: MessageParam[] = []
+  const usedCalls = new Set<string>()
   let previousReminder: string | undefined
   const appendReminder = (reminder: string | undefined) => {
     // 仅在当前分支首次出现或内容变化时插入快照；缺少快照的消息保持原有内容。
@@ -387,31 +389,59 @@ export const toRequestMessages = (
   }
   for (const [user, reply] of getContextRounds(history)) {
     const readings = (reply.contextInjections ?? []).filter(replaysContext)
-    const context = [renderAgentHistory(reply), ...(reply.instructionNotes ?? []).map(({ text }) => text),
+    // Without an attachment or text the historical user message would be empty.
+    // Keep the textual record in that case so its tool results are still available.
+    const hasPrompt = !!user.content || toFileBlocks(user.files).length > 0
+    const replay = nativeTools && hasPrompt ? replayTools(reply, usedCalls) : undefined
+    const context = [replay?.fallback ?? renderAgentHistory(reply), ...(reply.instructionNotes ?? []).map(({ text }) => text),
       ...readings.filter(({ beforeBlock }) => beforeBlock === 0).map(({ text }) => text)]
       .filter(Boolean).join('\n\n')
     // 历史提问没有文字、附件也都没有 serverId 时，提问为空，连同回答一起省略。
-    if (!context && !user.content && toFileBlocks(user.files).length === 0) {
+    if (!context && !hasPrompt) {
       continue
     }
     appendReminder(reply.latestReminder)
     messages.push(toUserParam(user, context))
     let start = 0
-    for (const reading of readings) {
-      if (reading.beforeBlock === 0) {
-        continue
-      }
-      const assistant = toAssistantParam({ ...reply, blocks: reply.blocks.slice(start, reading.beforeBlock) })
-      if (assistant.content.length) {
-        messages.push(assistant)
-      }
-      messages.push({ role: 'user', content: reading.text })
-      start = reading.beforeBlock
+    const flush = (end: number) => {
+      const assistant = toAssistantParam({ ...reply, blocks: reply.blocks.slice(start, end) })
+      if (assistant.content.length) {messages.push(assistant)}
+      start = end
+      return assistant
     }
-    const assistant = toAssistantParam(start === 0 ? reply : { ...reply, blocks: reply.blocks.slice(start) })
-    if (assistant.content.length) {
-      messages.push(assistant)
+    const boundaries = new Map<number, string[]>()
+    for (const { beforeBlock, text } of readings) {
+      if (beforeBlock > 0) {
+        const at = Math.min(beforeBlock, reply.blocks.length)
+        const notes = boundaries.get(at) ?? []
+        notes.push(text)
+        boundaries.set(at, notes)
+      }
     }
+    for (let i = 0; i <= reply.blocks.length; i++) {
+      const notes = boundaries.get(i)
+      if (notes) {
+        flush(i)
+        messages.push({ role: 'user', content: notes.join('\n\n') })
+      }
+      const first = replay?.pairs.get(i)
+      if (!first) {continue}
+      const batch = [first]
+      const assistant = flush(i)
+      while (!boundaries.has(i + 1)) {
+        const next = replay?.pairs.get(i + 1)
+        if (!next || next.step !== first.step) {break}
+        batch.push(next)
+        i++
+      }
+      if (!assistant.content.length) {messages.push(assistant)}
+      assistant.content.push(...batch.map(({ call }) => call))
+      messages.push({ role: 'user', content: batch.map(({ result }) => ({
+        type: 'tool_result' as const, tool_use_id: result.id, content: result.output, is_error: result.isError,
+      })) })
+      start = i + 1
+    }
+    flush(reply.blocks.length)
   }
   appendReminder(latestReminder)
   const currentContext = [

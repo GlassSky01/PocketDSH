@@ -258,9 +258,39 @@ internal fun verifyTextTools(cache: File) {
             return emptyList()
         }
     }
-    rejected("SEARCH_TIMEOUT") {
+    rejected("tool call timed out after 50ms") {
         searchFiles(slow, ".", false, "grep", JSONObject().put("pattern", sentence), {}, 50)
     }
+    // Simulate a provider that ignores interrupts until the underlying I/O finishes.
+    val release = java.util.concurrent.CountDownLatch(1)
+    val stopped = java.util.concurrent.CountDownLatch(1)
+    val stuck = object : WorkspaceStorage by root {
+        override fun listFolder(path: String): List<String> {
+            try {
+                while (true) {
+                    try {
+                        if (release.await(3, java.util.concurrent.TimeUnit.SECONDS)) break
+                        error("Provider not released")
+                    } catch (_: InterruptedException) {
+                        // SAF providers may finish the current operation despite cancellation.
+                    }
+                }
+                return emptyList()
+            } finally {
+                stopped.countDown()
+            }
+        }
+    }
+    try {
+        val failure = runCatching {
+            searchFiles(stuck, ".", false, "glob", JSONObject().put("pattern", "*"), {}, 150)
+        }.exceptionOrNull()
+        check(failure is ToolTimeoutError && failure.code == "TOOL_TIMEOUT" && failure.budgetMs == 150L)
+        check(boundedSearch({}, 1000) { "next search" } == "next search")
+    } finally {
+        release.countDown()
+    }
+    check(stopped.await(2, java.util.concurrent.TimeUnit.SECONDS))
     val polls = java.util.concurrent.atomic.AtomicInteger()
     rejected("stop search") {
         searchFiles(slow, ".", false, "grep", JSONObject().put("pattern", sentence), {

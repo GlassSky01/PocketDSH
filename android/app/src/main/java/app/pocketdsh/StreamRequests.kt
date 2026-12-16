@@ -146,15 +146,15 @@ internal object StreamRequests {
         private fun responseInfo(status: Int, contentType: String): JSONObject =
             JSONObject().put("status", status).put("contentType", contentType)
 
-        private fun connect(payload: String, accept: String? = null): HttpURLConnection {
+        private fun connect(payload: String, accept: String? = null, web: WebCall? = null): HttpURLConnection {
             ensureActive()
             val current = uri.toURL().openConnection() as HttpURLConnection
-            connection = current
+            if (web == null) connection = current else web.attach(current)
             ensureActive()
             current.requestMethod = method
             current.instanceFollowRedirects = false
             current.connectTimeout = 30_000
-            current.readTimeout = 300_000
+            current.readTimeout = web?.timeoutMs?.toInt() ?: 300_000
             for (name in headers.keys()) current.setRequestProperty(name, headers.getString(name))
             accept?.let { current.setRequestProperty("Accept", it) }
             if (method == "POST") {
@@ -229,15 +229,14 @@ internal object StreamRequests {
             }
         }
 
-        private fun exchange(payload: String): WorkspaceAgent.AgentResponse {
-            val current = connect(payload, "application/json")
+        private fun exchange(web: WebCall): WorkspaceAgent.AgentResponse {
             try {
+                val current = connect(web.body, "application/json", web)
                 val status = current.responseCode
                 require(status !in 300..399 && status != 101) { "Redirected API requests are not followed" }
                 return readResponse(current, status)
             } finally {
-                current.disconnect()
-                connection = null
+                web.cancel()
             }
         }
 

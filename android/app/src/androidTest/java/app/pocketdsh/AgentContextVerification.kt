@@ -54,6 +54,43 @@ private fun verifyUserQuestions() {
 
 internal fun verifyAgentContext(cache: File) {
     verifyUserQuestions()
+    for (openAI in listOf(true, false)) {
+        val messages = JSONArray().put(JSONObject().put("role", "user").put("content", "old".repeat(300)))
+        if (openAI) {
+            messages.put(JSONObject("""{"role":"assistant","tool_calls":[{"id":"pair"}]}"""))
+            messages.put(JSONObject("""{"role":"tool","tool_call_id":"pair","content":"answer"}"""))
+        } else {
+            messages.put(JSONObject("""{"role":"assistant","content":[{"type":"tool_use","id":"pair"}]}"""))
+            messages.put(JSONObject("""{"role":"user","content":[{"type":"tool_result","tool_use_id":"pair","content":"answer"}]}"""))
+        }
+        messages.put(JSONObject("""{"role":"assistant","content":"finished"}"""))
+        messages.put(JSONObject("""{"role":"user","content":"current"}"""))
+        val request = JSONObject().put("messages", messages)
+        var inspected = false
+        val context = WorkspaceCompaction(request, openAI,
+            JSONObject("""{"threshold":1,"window":8192,"summaryLimit":256,"retain":100}"""), {}) { body, _ ->
+            val old = JSONObject(body).getJSONArray("messages")
+            check(old.length() == 5 && "answer" in old.toString() && "current" !in old.toString())
+            inspected = true
+            WorkspaceAgent.AgentResponse(400, "", "")
+        }
+        context.prepare()
+        check(inspected && request.getJSONArray("messages").length() == 5)
+    }
+    val budgets = mutableListOf<Long>()
+    val web = WorkspaceWeb({}, { call ->
+        budgets.add(call.timeoutMs)
+        error("fixture network failure")
+    }, null)
+    check(runCatching { web.search("test") }.exceptionOrNull()?.message == "fixture network failure")
+    check(runCatching { web.fetch("https://example.org/") }.exceptionOrNull()?.message == "fixture network failure")
+    check(budgets == listOf(60_000L, 30_000L))
+    val timer = ToolDeadline("fixture", "busy")
+    var aborted = false
+    val expired = runCatching {
+        timer.run({}, 50, { aborted = true }) { Thread.sleep(5000) }
+    }.exceptionOrNull()
+    check(aborted && expired is ToolTimeoutError && expired.message == "tool call timed out after 50ms")
     fun update(vararg items: String) = TodoWrite.execute(JSONObject().put("todos", JSONArray(items.toList().map {
         JSONObject().put("content", it.substringBefore(":")).put("status", it.substringAfter(":"))
     })))

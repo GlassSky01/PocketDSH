@@ -5,7 +5,7 @@ import type { AndroidCompactionPolicy } from '../android/network.js'
 import type { ModelEntry, ModelProvider } from '../modelSettings.js'
 import { getContextRounds, getReplyText } from './reply.js'
 import type { AssistantMessage, ContextSummary, Message, UserMessage } from './types.js'
-import { renderAgentHistory, replaysContext } from './agentContext.js'
+import { renderAgentHistory, replayTools, replaysContext } from './agentContext.js'
 
 const DEFAULT_CONTEXT_WINDOW = 32_768
 const SUMMARY_PROMPT = `Summarize the prior conversation for the model that will continue it.
@@ -167,32 +167,65 @@ export const planCompaction = (
   }
 }
 
-const transcript = ([user, reply]: Round) =>
-  JSON.stringify({
-    user: user.content,
-    attachments: user.files.map(({ name }) => name),
-    assistant: getReplyText(reply),
-    agent: renderAgentHistory(reply) || undefined,
-  }) + '\n'
+// Summary requests use inert transcript data. Keep each call and its result in
+// one record, even when a long turn spans multiple summary requests.
+function* transcript([user, reply]: Round) {
+  const { pairs, fallback } = replayTools(reply, new Set())
+  yield JSON.stringify({ user: user.content, attachments: user.files.map(({ name }) => name),
+    agent: fallback || undefined }) + '\n'
+  let text = ''
+  for (const [index, block] of reply.blocks.entries()) {
+    if (block.type === 'text') {text += block.text}
+    const pair = pairs.get(index)
+    if (!pair) {continue}
+    if (text) {
+      yield JSON.stringify({ assistant: text }) + '\n'
+      text = ''
+    }
+    const { call, result } = pair
+    yield JSON.stringify({ call, result: { id: result.id, output: result.output, isError: result.isError,
+      outputRef: result.outputRef } }) + '\n'
+  }
+  if (text) {yield JSON.stringify({ assistant: text }) + '\n'}
+}
 
 function* summaryChunks(rounds: Round[], budget: number) {
   let chunk = ''
   let cost = 0
   for (const round of rounds) {
-    for (const char of transcript(round)) {
-      const tokens = characterTokens(char)
-      if (cost + tokens > budget) {
+    for (const record of transcript(round)) {
+      const size = textTokens(record)
+      if (cost && cost + size > budget) {
         yield chunk
         chunk = ''
         cost = 0
       }
-      chunk += char
-      cost += tokens
+      if (size <= budget) {
+        chunk += record
+        cost += size
+        continue
+      }
+      // A single oversized record needs bounded excerpts with the same call ID.
+      const data = JSON.parse(record)
+      const tag = data.call ? JSON.stringify({ tool: data.call.name, id: data.call.id }) + ' ' : ''
+      const prefix = textTokens(tag) < budget / 2 ? tag : ''
+      for (const char of record) {
+        if (!chunk) {
+          chunk = prefix
+          cost = textTokens(prefix)
+        }
+        const tokens = characterTokens(char)
+        if (cost + tokens > budget) {
+          yield chunk
+          chunk = prefix
+          cost = textTokens(prefix)
+        }
+        chunk += char
+        cost += tokens
+      }
     }
   }
-  if (chunk) {
-    yield chunk
-  }
+  if (chunk) {yield chunk}
 }
 
 export const summarizeContext = async (

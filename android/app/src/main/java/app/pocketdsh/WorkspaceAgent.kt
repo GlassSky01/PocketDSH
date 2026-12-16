@@ -12,7 +12,7 @@ internal class WorkspaceAgent(
     private val journal: File,
     private val options: JSONObject,
     private val ensureActive: () -> Unit,
-    private val exchange: (String) -> AgentResponse,
+    private val exchange: (WebCall) -> AgentResponse,
     private val stream: (String, (String) -> Boolean) -> AgentResponse?,
     private val home: WorkspaceStorage? = null,
     private val questions: UserQuestions? = null,
@@ -68,7 +68,7 @@ internal class WorkspaceAgent(
                 if (clientTool == null) existing.put(tool) else webTools.add(clientTool)
             }
         }
-        val web = WorkspaceWeb(exchange, request.optJSONObject("safety_check"))
+        val web = WorkspaceWeb(ensureActive, exchange, request.optJSONObject("safety_check"))
         val textTools = TextTools(storage, home, options.optLong("searchTimeoutMs", 30_000).coerceIn(1, 300_000),
             options.optJSONObject("fileObservation"), ensureActive)
         if (storage != null || home != null) textTools.declarations(openAI).forEach(existing::put)
@@ -244,6 +244,7 @@ internal class WorkspaceAgent(
                 paths.forEach(::touch)
                 repeats.observe(call.name, call.args)?.let { reminders.add(it) }
                 ensureActive()
+                val timeout = result.exceptionOrNull() as? ToolTimeoutError
                 val toolOutput = result.getOrElse { WorkspaceMcp.Result("Error: ${it.message ?: "The tool operation failed."}", true) }
                 emit(activity.put("status", if (toolOutput.isError) "failed" else "done")
                     .put("durationMs", finished - toolStartedAt).toString())
@@ -262,11 +263,13 @@ internal class WorkspaceAgent(
                 emit(JSONObject().put("type", "pocketdsh_result").put("result", JSONObject()
                     .put("id", call.id).put("activityId", activityId).put("name", call.name)
                     .put("input", if ((call.name == TodoWrite.NAME || call.name == UserQuestions.NAME) && !toolOutput.isError) call.args.toString() else input)
+                    .put("errorCode", timeout?.code)
                     .put("output", preview.text).put("isError", toolOutput.isError)
                     .put("patchDiagnostics", (result.exceptionOrNull() as? PatchFailure)?.diagnostics)
                     .put("outputRef", preview.ref).put("workspaceChange", fileChanges.optJSONObject(0))
                     .put("workspaceChanges", fileChanges.takeIf { it.length() > 1 || toolOutput.isError && it.length() > 0 })).toString())
                 val trace = JSONObject().put("step", step + 1).put("tool", call.name).put("ok", !toolOutput.isError)
+                    .put("errorCode", timeout?.code)
                 if (call.name != "search_shared_files" && call.name != "read_shared_file" && !call.name.startsWith("mcp__")) {
                     trace.put("result", preview.text)
                 }

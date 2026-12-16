@@ -281,6 +281,7 @@ export const readRecordedTool = (value: unknown) => {
     return null
   }
   return { id: value.id, name: value.name, input: value.input, output: value.output, isError: value.isError,
+    errorCode: isString(value.errorCode) ? value.errorCode : undefined,
     activityId: isString(value.activityId) ? value.activityId : undefined,
     outputRef: isString(value.outputRef) ? value.outputRef : undefined,
     patchDiagnostics: Array.isArray(value.patchDiagnostics)
