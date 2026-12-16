@@ -22,13 +22,14 @@ private val searches = ThreadPoolExecutor(0, 3, 30, TimeUnit.SECONDS, Synchronou
     Thread(task, "PocketDSH-search").apply { isDaemon = true }
 }
 
+internal fun vcsNames(glob: Boolean) = if (glob) setOf(".git", ".hg", ".svn", ".bzr", ".jj", ".sl")
+    else setOf(".git", ".hg", ".svn")
+
 internal fun searchFiles(root: WorkspaceStorage, base: String, global: Boolean, tool: String,
                          args: JSONObject, active: () -> Unit, timeoutMs: Long = 10_000): String {
     return boundedSearch(active, timeoutMs) { checkActive ->
-        if (tool == "grep") {
-            NativeSearch.run(root, base, global, args)?.let { return@boundedSearch it }
-            checkActive()
-        }
+        NativeSearch.run(root, base, global, args, tool == "glob")?.let { return@boundedSearch it }
+        checkActive()
         val view = if (root is DocumentWorkspaceStorage) root.searchView() else root
         scanFiles(view, base, global, tool, args, checkActive)
     }
@@ -143,7 +144,8 @@ private fun scanFiles(root: WorkspaceStorage, base: String, global: Boolean, too
     var limited = false
     var skipped = 0
     var matches = 0
-    val vcs = setOf(".git", ".hg", ".svn")
+    val vcs = vcsNames(!grep)
+    val globPaths = mutableListOf<Pair<Long, String>>()
     val probe = if (grep && regex == null && pattern.length in 4..8192) LiteralProbe(pattern) else null
     val pool = Executors.newFixedThreadPool(6) { task ->
         Thread(task, "PocketDSH-grep").apply { isDaemon = true }
@@ -196,7 +198,7 @@ private fun scanFiles(root: WorkspaceStorage, base: String, global: Boolean, too
         }
         val label = if (global) "~/.dsh/$path" else path
         if (!grep) {
-            output.appendLine(label)
+            globPaths.add((root.modifiedAt(path) ?: Long.MAX_VALUE) to label)
             return
         }
         pending.addLast(pool.submit<Hits> {
@@ -235,6 +237,12 @@ private fun scanFiles(root: WorkspaceStorage, base: String, global: Boolean, too
         if (pending.isNotEmpty()) limited = true
     } finally {
         pool.shutdownNow()
+    }
+    if (!grep) {
+        globPaths.sortWith(compareBy({ it.first }, { it.second }))
+        globPaths.take(100).forEach { output.appendLine(it.second) }
+        if (globPaths.size > 100 && !limited)
+            output.appendLine("\n(Showing 100 of ${globPaths.size} paths. Narrow pattern or path to see more.)")
     }
     if (limited) output.appendLine("[Results limited. Narrow the search path.]")
     if (skipped > 0) output.appendLine("[Skipped $skipped unreadable files.]")

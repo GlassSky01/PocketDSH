@@ -14,21 +14,24 @@ internal class DocumentWorkspaceStorage(
     private val tree: Uri,
     private val rootId: String = DocumentsContract.getTreeDocumentId(tree),
 ) : WorkspaceStorage {
-    private data class Entry(val id: String, val name: String, val mime: String, val flags: Int) {
+    private data class Entry(val id: String, val name: String, val mime: String, val flags: Int, val modified: Long?) {
         val isDirectory get() = mime == Document.MIME_TYPE_DIR
     }
 
-    private val projection = arrayOf(Document.COLUMN_DOCUMENT_ID, Document.COLUMN_DISPLAY_NAME, Document.COLUMN_MIME_TYPE, Document.COLUMN_FLAGS)
+    private val projection = arrayOf(Document.COLUMN_DOCUMENT_ID, Document.COLUMN_DISPLAY_NAME,
+        Document.COLUMN_MIME_TYPE, Document.COLUMN_FLAGS, Document.COLUMN_LAST_MODIFIED)
 
     private fun uri(id: String) = DocumentsContract.buildDocumentUriUsingTree(tree, id)
 
     private fun entries(location: Uri): List<Entry> =
         resolver.query(location, projection, null, null, null)?.use { cursor ->
+            val modified = cursor.getColumnIndex(Document.COLUMN_LAST_MODIFIED)
             buildList {
                 while (cursor.moveToNext()) {
                     val id = cursor.getString(0) ?: continue
                     val name = cursor.getString(1) ?: continue
-                    add(Entry(id, name, cursor.getString(2).orEmpty(), cursor.getInt(3)))
+                    val time = if (modified >= 0 && !cursor.isNull(modified)) cursor.getLong(modified) else null
+                    add(Entry(id, name, cursor.getString(2).orEmpty(), cursor.getInt(3), time))
                 }
             }
         } ?: error("The selected folder could not be opened.")
@@ -97,6 +100,7 @@ internal class DocumentWorkspaceStorage(
     fun searchView(): WorkspaceStorage = object : WorkspaceStorage by this {
         private val found = java.util.concurrent.ConcurrentHashMap<String, Entry>()
         private val local = searchDirectory()
+        override fun modifiedAt(path: String) = found[path]?.modified
         override fun listFolder(path: String): List<String> {
             val parent = found[path] ?: folder(folderPath(path))
             check(parent.isDirectory) { "Not a directory." }

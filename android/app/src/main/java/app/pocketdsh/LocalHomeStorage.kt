@@ -24,6 +24,7 @@ internal class LocalHomeStorage(directory: File) : WorkspaceStorage {
     override fun runtimeDirectory() = location().takeIf { root.isDirectory && root.canRead() }
     override fun canWriteWorkspace() = root.canWrite()
     override fun exists(path: String) = file(path).exists()
+    override fun modifiedAt(path: String) = file(path).lastModified()
     override fun open(path: String) = file(path).inputStream()
     override fun write(path: String, writer: (OutputStream) -> Unit) {
         val target = file(path)

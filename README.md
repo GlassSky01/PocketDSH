@@ -43,9 +43,9 @@ APK 位于 `android/app/build/outputs/apk/debug/app-debug.apk`。安装后在「
 
 会话菜单和移动端聊天顶栏都可用「在文件夹显示」打开所属工作区。支持联网搜索的模型默认使用搜索，关联工作区且支持工具调用的模型默认获得文件工具。文件工具可查看目录位置及列表，创建、重命名和移动子文件夹，以及读取、搜索和修改文本文件。可执行的操作由 Android 授权和文件提供方决定。
 
-模型可通过 `read` 按行读取 UTF-8 文件（行号从 1 开始，默认 2000 行，单行最多 2000 个字符，正文窗口约 50 KiB）。`glob` 匹配文件路径。工作区、全局目录及共享存储搜索均设 10 秒超时，超时会提示缩小范围。搜索不会建立写入所需的文件版本记录。
+模型可通过 `read` 按行读取 UTF-8 文件（行号从 1 开始，默认 2000 行，单行最多 2000 个字符，正文窗口约 50 KiB）。`glob` 在可直读目录使用原生路径匹配，包含隐藏文件，跳过 .git、.hg、.svn、.bzr、.jj、.sl，按修改时间由早到晚最多展示 100 条。SAF 兼容模式使用目录查询返回的时间，时间未知的文件排在最后。工作区、全局目录及共享存储搜索均设 10 秒超时，超时会提示缩小范围。搜索不会建立写入所需的文件版本记录。
 
-`grep` 在可直接读取的本地目录使用 Rust JNI 调用 ripgrep 的 grep-regex、grep-searcher 和 ignore 库。系统主存储工作区需同时拥有目录读取授权和共享存储管理权限。默认跳过隐藏文件，处理目录内的 .ignore 和 Git 仓库中的 .gitignore，不跟随符号链接。最多返回 250 条匹配，单行预览最多 2000 字节。仅有 SAF 权限、原生库缺失或直接读取失败时回退到 Kotlin 搜索，使用 Android 正则，最多并发读取 6 个文件、遍历 5000 项，忽略规则与原生模式有差异。
+`grep` 在可直接读取的本地目录使用 Rust JNI 调用 ripgrep 的 grep-regex、grep-searcher 和 ignore 库。系统主存储工作区需同时拥有目录读取授权和共享存储管理权限。最多并行使用 6 个搜索线程，默认跳过隐藏文件，处理目录内的 .rgignore、.ignore 和 Git 仓库中的 .gitignore，不跟随符号链接。最多返回 250 条匹配，单行预览最多 2000 字节。仅有 SAF 权限、原生库缺失或直接读取失败时回退到 Kotlin 搜索，使用 Android 正则，最多并发读取 6 个文件、遍历 5000 项，忽略规则与原生模式有差异。
 
 原生搜索构建使用 NDK 28.2.13676358（也可设置 ANDROID_NDK_HOME）及 Rust 1.90 或更高版本。先运行 `rustup target add aarch64-linux-android armv7-linux-androideabi i686-linux-android x86_64-linux-android`。Gradle 检测到 NDK 和 Cargo 后会自动编译并打包四种 ABI。可在 android/local.properties 中指定 search.ndk、search.cargo 和 search.rustup，分别对应 NDK、CARGO_HOME 和 RUSTUP_HOME 目录。无工具链或指定 `-PskipNativeSearch` 时仅打包 Kotlin 实现。
 

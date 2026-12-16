@@ -49,6 +49,26 @@ internal fun verifyTextTools(cache: File) {
         val ignore = File(directory, ".ignore").apply { writeText("excluded.md\n") }
         val excluded = File(directory, "excluded.md").apply { writeText(sentence) }
         val hidden = File(directory, ".hidden.md").apply { writeText(sentence) }
+        fun nativeGlob(pattern: String, base: String = ".") = checkNotNull(
+            NativeSearch.run(root, base, false, JSONObject().put("pattern", pattern), glob = true))
+        check(excluded.setLastModified(hidden.lastModified() - 60_000))
+        check(nativeGlob("**/*.md") == "excluded.md\n.hidden.md")
+        val fallback = object : WorkspaceStorage by root {}
+        check(searchFiles(fallback, ".", false, "glob", JSONObject().put("pattern", "*.md"), {}) ==
+            "excluded.md\n.hidden.md")
+        check(nativeGlob("src/*.kt") == "src/test.kt")
+        check(nativeGlob("*.kt", "src") == "src/test.kt")
+        val sample = File(directory, "sample").apply { check(mkdir()) }
+        val metadata = File(sample, ".jj").apply { check(mkdir()) }
+        File(metadata, "skip.txt").writeText("ignored")
+        repeat(105) { File(sample, "$it.txt").writeText("match\nmatch\nmatch") }
+        val page = nativeGlob("**/*.txt", "sample")
+        check(page.substringBefore("\n\n").lines().size == 100 && page.contains("Showing 100 of 105 paths"))
+        check(searchFiles(fallback, "sample", false, "glob", JSONObject().put("pattern", "*.txt"), {})
+            .contains("Showing 100 of 105 paths"))
+        val many = checkNotNull(NativeSearch.run(root, "sample", false, JSONObject().put("pattern", "match")))
+        check(many.startsWith("Found 250 matches") && many.lines().count { it.startsWith("Line ") } == 250)
+        check(sample.deleteRecursively())
         check(NativeSearch.run(root, ".", false, nativeArgs) == "No matches found")
         check(NativeSearch.run(root, "excluded.md", true, nativeArgs)
             ?.contains("~/.dsh/excluded.md\nLine 1: $sentence") == true)

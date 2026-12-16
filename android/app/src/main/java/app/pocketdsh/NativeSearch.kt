@@ -13,10 +13,10 @@ internal object NativeSearch {
         }
     }
 
-    private external fun grep(root: String, base: String, pattern: String, include: String,
-                              prefix: String, thread: Thread): String?
+    private external fun search(root: String, base: String, pattern: String, include: String,
+                                prefix: String, thread: Thread, glob: Boolean): String?
 
-    fun run(storage: WorkspaceStorage, base: String, global: Boolean, args: JSONObject): String? {
+    fun run(storage: WorkspaceStorage, base: String, global: Boolean, args: JSONObject, glob: Boolean = false): String? {
         val path = when (storage) {
             is LocalHomeStorage -> storage.runtimeDirectory()
             is DocumentWorkspaceStorage -> storage.searchDirectory()
@@ -24,7 +24,7 @@ internal object NativeSearch {
         } ?: return null
         val pattern = args.getString("pattern")
         require(pattern.isNotEmpty()) { "INVALID_ARGUMENT: pattern is required." }
-        if (base != "." && workspacePath(base).any { it in setOf(".git", ".hg", ".svn") }) return null
+        if (base != "." && workspacePath(base).any { it in vcsNames(glob) }) return null
         if (!loaded) return null
         val root = File(path)
         val start = if (base == ".") root else File(root, base)
@@ -35,7 +35,8 @@ internal object NativeSearch {
         } catch (_: SecurityException) {
             return null
         }
-        return grep(path, base, pattern, args.optString("include"), if (global) "~/.dsh/" else "",
-            Thread.currentThread())
+        if (glob && !start.isDirectory) return null
+        return search(path, base, pattern, args.optString("include"), if (global) "~/.dsh/" else "",
+            Thread.currentThread(), glob)
     }
 }

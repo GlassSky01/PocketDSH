@@ -7,6 +7,7 @@ import java.io.OutputStream
 import java.nio.ByteBuffer
 
 internal interface WorkspaceStorage {
+    fun modifiedAt(path: String): Long? = null
     fun list(): List<String>
     fun exists(path: String): Boolean
     fun open(path: String): InputStream
