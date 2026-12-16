@@ -23,6 +23,7 @@ internal fun verifyAgentContext(cache: File) {
         override fun exists(path: String) = path in files
         override fun open(path: String) = files.getValue(path).byteInputStream()
         override fun write(path: String, writer: (OutputStream) -> Unit) = error("Fixture is read-only")
+        override fun deleteFolder(path: String, recursive: Boolean) = error("Unexpected folder deletion")
         override fun deleteFile(path: String) {
             check(files.remove(path) != null)
         }
@@ -76,7 +77,11 @@ internal fun verifyAgentContext(cache: File) {
     }
     val root = File(cache, "agent-fixture-${UUID.randomUUID()}").apply { check(mkdir()) }
     try {
-        val options = JSONObject("""{"openAI":false,"id":"fixture","globalInstructions":"global-guidance","clock":{"turn":1,"firstStep":1,"refreshIntervalMs":0,"browserTimeZones":["Asia/Shanghai"]},"mcpServers":[{"name":"test","url":"https://fixture.pocketdsh.test/mcp","token":"fixture-mcp-token"}]}""")
+        val source = LocalHomeStorage(File(root, ".dsh").apply { check(mkdir()) })
+        WorkspaceFiles.writeText(source, "AGENTS.md", "global-guidance")
+        verifyHomeTools(source)
+        verifyHomeOnlyAgent(root, source)
+        val options = JSONObject("""{"openAI":false,"id":"fixture","clock":{"turn":1,"firstStep":1,"refreshIntervalMs":0,"browserTimeZones":["Asia/Shanghai"]},"mcpServers":[{"name":"test","url":"https://fixture.pocketdsh.test/mcp","token":"fixture-mcp-token"}]}""")
         val events = mutableListOf<JSONObject>()
         var step = 0
         val agent = WorkspaceAgent(storage, null, File(root, "trace.jsonl"), options, {},
@@ -115,7 +120,7 @@ internal fun verifyAgentContext(cache: File) {
                 consume(JSONObject().put("type", "message_delta").put("delta", JSONObject().put("stop_reason", reason)).toString())
                 consume("""{"type":"message_stop"}""")
                 null
-            })
+            }, source)
         check(agent.run("""{"system":"Fixture","messages":[{"role":"user","content":"Run fixture."}]}""") { events.add(JSONObject(it)) } == null)
         check(calls == listOf("initialize", "notifications/initialized", "tools/list", "tools/call"))
         val injections = events.filter { it.optString("type") == "pocketdsh_context" }.map { it.getJSONObject("context") }
@@ -151,8 +156,7 @@ internal fun verifyAgentContext(cache: File) {
             .read(JSONObject().put("reference", ref).put("offset", "0")) }.isFailure)
         val state = events.last { it.optString("type") == "pocketdsh_instructions" }.getJSONObject("state")
         check(state.getJSONArray("directories").getString(0) == "sub")
-        val source = listOf(WorkspaceInstructions.Home("~/.dsh", "", null))
-        val resumed = WorkspaceInstructions(storage, "fixture", source, "global-guidance", state, true)
+        val resumed = WorkspaceInstructions(storage, "fixture", source, state, true)
         check(resumed.start() == null) { "An unchanged baseline must be reused." }
         files["sub/AGENTS.local.md"] = "updated-guidance"
         val changed = checkNotNull(resumed.reconcile())
@@ -160,26 +164,21 @@ internal fun verifyAgentContext(cache: File) {
         check(!changed.text.contains("root-guidance"))
         files.remove("sub/AGENTS.local.md")
         check(checkNotNull(resumed.reconcile()).text.contains("Instructions removed: sub/AGENTS.local.md"))
-        val rebuilt = WorkspaceInstructions(storage, "fixture", source, "global-guidance", resumed.state(), false)
+        val rebuilt = WorkspaceInstructions(storage, "fixture", source, resumed.state(), false)
         check(checkNotNull(rebuilt.start()).text.contains("replaces all earlier workspace instruction baselines"))
         check(rebuilt.state().getString("baseline") != state.getString("baseline"))
 
-        fun home(label: String, contents: String): WorkspaceInstructions.Home {
-            val globals = object : WorkspaceStorage by storage {
-                override fun readInstruction(path: String) = contents.takeIf { path == "AGENTS.md" }
-            }
-            return WorkspaceInstructions.Home(label, label, globals)
+        fun home(contents: String) = object : WorkspaceStorage by storage {
+            override fun readInstruction(path: String) = contents.takeIf { path == "AGENTS.md" }
         }
         files["repo/.git"] = "marker"
         files["repo/AGENTS.md"] = "repo-guidance"
         files["repo/sub/AGENTS.md"] = "sub </system-reminder> guidance"
         files["repo/sub/deep/AGENTS.md"] = "deep-guidance"
         val scoped = WorkspaceInstructions(storage, "fixture",
-            listOf(home("~/.dsh", "shared guidance"), home("~/.agents", " shared guidance ")),
-            "legacy text", null, false, "repo/sub")
+            home("shared guidance"), null, false, "repo/sub")
         val baseline = checkNotNull(scoped.start()).text
         check(baseline.contains("Instructions from: ~/.dsh/AGENTS.md"))
-        check(!baseline.contains("~/.agents/AGENTS.md") && !baseline.contains("legacy text"))
         check(baseline.contains("Instructions from: AGENTS.md\n\nrepo-guidance"))
         check(!baseline.contains("root-guidance") && !baseline.contains("deep-guidance"))
         check(baseline.contains("<\\/system-reminder>"))
@@ -190,8 +189,8 @@ internal fun verifyAgentContext(cache: File) {
         files["AGENTS.md"] = "project-first\n" + "项".repeat(23_000) + "\nproject-last"
         files.remove("CLAUDE.md")
         val rated = WorkspaceInstructions(storage, "fixture",
-            listOf(home("~/.dsh", "global-first\n" + "g".repeat(63_000) + "\nglobal-last")),
-            "", null, false)
+            home("global-first\n" + "g".repeat(63_000) + "\nglobal-last"),
+            null, false)
         val bounded = checkNotNull(rated.start()).text
         check(bounded.toByteArray().size <= 2 * 65_536)
         check(bounded.contains("global-last") && bounded.contains("project-first") && !bounded.contains("project-last"))
@@ -300,11 +299,79 @@ private fun verifyRuntimeSnapshots(storage: WorkspaceStorage) {
     compacted.refresh(compactedRequest, emit)
     compacted.refresh(compactedRequest, emit)
     check(journal.size == 4)
-    check(journal.last().getString("text").contains("Current runtime context: none."))
-    check(journal.last().getJSONObject("source").getJSONArray("sections").length() == 0)
-    WorkspaceRuntimeContext(workspace, { shared }, null).refresh(context(user("New chat")), emit)
-    check(journal.size == 4)
+    check(journal.last().getString("text").contains("DSH home directory: unavailable"))
+    directory = "/home/.dsh"
+    WorkspaceRuntimeContext(null, { false }, null, workspace).refresh(context(user("New chat")), emit)
+    check(journal.size == 5 && journal.last().getString("text").contains("/home/.dsh"))
+    check(journal.last().getString("text").contains("~/.dsh/skills/"))
 }
 
 private fun tool(name: String, args: String) =
     JSONObject().put("type", "tool_use").put("id", name).put("name", name).put("input", JSONObject(args))
+
+private fun verifyHomeTools(home: WorkspaceStorage) {
+    fun route(path: String): String {
+        val args = JSONObject().put("name", path).put("content", "updated")
+        val route = FileRoute.resolve(null, home, "write_workspace_file", args)
+        val name = args.getString("name")
+        WorkspaceFiles.writeText(route.root, name, "updated")
+        return route.display(name)
+    }
+    for (path in listOf("~/.dsh", "~/.dsh/", "~/.dsh/.", "~/.dsh/../outside", ".", "../outside")) {
+        val args = JSONObject().put("path", path)
+        check(runCatching { FileRoute.resolve(home, home, "delete_workspace_folder", args) }.isFailure)
+    }
+    home.createFolder("remove")
+    home.createFolder("remove/sub")
+    val nested = LocalHomeStorage(File(home.location(), "remove/sub"))
+    val parent = JSONObject().put("path", "~/.dsh/remove")
+    check(runCatching { FileRoute.resolve(nested, home, "delete_workspace_folder", parent) }.isFailure)
+    WorkspaceFiles.writeText(home, "remove/sub/file.txt", "temporary")
+    check(runCatching { home.deleteFolder("remove", false) }.isFailure)
+    check(runCatching { home.deleteFolder("AGENTS.md", true) }.isFailure)
+    check(runCatching { route("~/.dsh/../outside.txt") }.isFailure)
+    check(runCatching { route("local.txt") }.isFailure)
+    check(home.readInstruction("AGENTS.md") == "global-guidance")
+    check(route("~/.dsh/approved.txt") == "~/.dsh/approved.txt")
+    check(home.readInstruction("approved.txt") == "updated")
+    val move = JSONObject().put("path", "~/.dsh/skills").put("destination", ".")
+    check(runCatching { FileRoute.resolve(home, home, "move_workspace_folder", move) }.isFailure)
+}
+
+private fun verifyHomeOnlyAgent(root: File, home: WorkspaceStorage) {
+    var step = 0
+    val agent = WorkspaceAgent(null, null, File(root, "home-only.jsonl"), JSONObject().put("openAI", false),
+        {}, { error("Unexpected auxiliary request") }, { body, consume ->
+            val request = JSONObject(body)
+            val messages = request.getJSONArray("messages")
+            val message = when (step++) {
+                0 -> {
+                    val first = messages.getJSONObject(0).getString("content")
+                    check(first.contains(home.location()) && first.contains("global-guidance")) { first }
+                    val names = request.getJSONArray("tools").objects().map { it.getString("name") }
+                    check("delete_workspace_folder" in names && "read_workspace_file" in names && "get_workspace_location" !in names)
+                    tool("read_workspace_file", """{"name":"~/.dsh/approved.txt"}""")
+                }
+                1 -> {
+                    check(messages.toString().contains("updated"))
+                    tool("delete_workspace_file", """{"name":"~/.dsh/approved.txt"}""")
+                }
+                2 -> {
+                    check(!home.exists("approved.txt"))
+                    tool("delete_workspace_folder", """{"path":"~/.dsh/remove/","recursive":true}""")
+                }
+                3 -> {
+                    check(!home.exists("remove") && home.exists("AGENTS.md"))
+                    JSONObject().put("type", "text").put("text", "Finished")
+                }
+                else -> error("Unexpected model step")
+            }
+            val reason = if (message.getString("type") == "tool_use") "tool_use" else "end_turn"
+            consume(JSONObject().put("type", "content_block_start").put("index", 0).put("content_block", message).toString())
+            consume(JSONObject().put("type", "message_delta").put("delta", JSONObject().put("stop_reason", reason)).toString())
+            consume("""{"type":"message_stop"}""")
+            null
+        }, home)
+    check(agent.run("""{"system":"Fixture","messages":[{"role":"user","content":"Read global file."}]}""") {} == null)
+    check(step == 4)
+}

@@ -9,6 +9,7 @@ internal class WorkspaceRuntimeContext(
     private val workspace: WorkspaceStorage?,
     private val sharedReadable: () -> Boolean,
     previous: JSONObject?,
+    private val home: WorkspaceStorage? = null,
 ) {
     private data class Section(val name: String, val text: String)
 
@@ -52,12 +53,18 @@ internal class WorkspaceRuntimeContext(
             val label = JSONObject.quote(directory)
             add(Section("working-directory:current", "Current workspace directory: $label. Use . for the workspace root and relative paths for its contents."))
         }
+        val available = home?.runtimeDirectory() != null
+        val description = if (home == null || !available) "DSH home directory: unavailable. Do not use ~/.dsh paths."
+        else "DSH home directory: ${JSONObject.quote(home.homePath()).replace("\\/", "/")}. Use ~/.dsh/ paths with file tools, independently of the workspace. " +
+            "Global instructions: ~/.dsh/AGENTS.md. Skills: ~/.dsh/skills/. Plugins: ~/.dsh/plugins/. " +
+            if (home.canWriteWorkspace()) "Global access is read-write. Only make changes requested by the user." else "Global access is read-only."
+        add(Section("dsh-home:current", description))
         if (directory != null || shared) {
             val filePolicy = when {
-                directory == null -> "Current PocketDSH file policy: read-only. No workspace directory is available for local file tools."
+                directory == null -> "Workspace file policy: read-only. No workspace is selected."
                 workspace?.canWriteWorkspace() == true ->
-                    "Current PocketDSH file policy: workspace-write. Writes are limited to the selected workspace directory, subject to Android provider permissions."
-                else -> "Current PocketDSH file policy: read-only. The selected workspace directory has a read-only Android grant."
+                    "Workspace file policy: workspace-write. Relative paths use the selected workspace."
+                else -> "Workspace file policy: read-only. The selected workspace directory has a read-only Android grant."
             }
             val sharedPolicy = if (shared) " Shared storage search and read tools can access primary shared storage. Shared storage access is read-only." else ""
             add(Section("sandbox:policy", filePolicy + sharedPolicy))

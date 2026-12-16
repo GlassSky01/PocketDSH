@@ -12,12 +12,12 @@ import java.io.OutputStream
 internal class DocumentWorkspaceStorage(
     private val resolver: ContentResolver,
     private val tree: Uri,
+    private val rootId: String = DocumentsContract.getTreeDocumentId(tree),
 ) : WorkspaceStorage {
     private data class Entry(val id: String, val name: String, val mime: String, val flags: Int) {
         val isDirectory get() = mime == Document.MIME_TYPE_DIR
     }
 
-    private val rootId = DocumentsContract.getTreeDocumentId(tree)
     private val projection = arrayOf(Document.COLUMN_DOCUMENT_ID, Document.COLUMN_DISPLAY_NAME, Document.COLUMN_MIME_TYPE, Document.COLUMN_FLAGS)
 
     private fun uri(id: String) = DocumentsContract.buildDocumentUriUsingTree(tree, id)
@@ -142,7 +142,18 @@ internal class DocumentWorkspaceStorage(
 
     override fun exists(path: String): Boolean = resolve(workspacePath(path)) != null
 
-    override fun instructionIdentity() = tree.toString()
+    override fun instructionIdentity() = "$tree#$rootId"
+
+    fun subtree(path: String): DocumentWorkspaceStorage =
+        if (path.isEmpty()) this else DocumentWorkspaceStorage(resolver, tree, folder(workspacePath(path)).id)
+
+    fun localDirectory(): String? = if (tree.authority == "com.android.externalstorage.documents" && rootId.startsWith("primary:"))
+        java.io.File(android.os.Environment.getExternalStorageDirectory(), rootId.substringAfter(':')).absolutePath else null
+
+    fun ensureDirectory(path: String) {
+        if (!exists(path)) check(createFolder(path) == path)
+        check(folder(workspacePath(path)).flags and Document.FLAG_DIR_SUPPORTS_CREATE != 0)
+    }
 
     fun hasInstructionDirectory(path: String): Boolean = path == "." ||
         resolve(workspacePath(path).also { require(it.size <= 12) })?.isDirectory == true
@@ -173,6 +184,24 @@ internal class DocumentWorkspaceStorage(
     override fun open(path: String): InputStream {
         val entry = resolve(workspacePath(path))?.takeUnless { it.isDirectory } ?: error("The file does not exist.")
         return resolver.openInputStream(uri(entry.id)) ?: error("Could not read the selected file.")
+    }
+
+    fun checkOutsideOtherRoot(path: String, other: DocumentWorkspaceStorage) {
+        if (tree.authority != other.tree.authority) return
+        val target = folder(workspacePath(path))
+        require(target.id != other.rootId && !DocumentsContract.isChildDocument(resolver, uri(target.id), other.uri(other.rootId))) {
+            "Cannot delete an active root or its parent."
+        }
+    }
+
+    override fun deleteFolder(path: String, recursive: Boolean) {
+        requireWritable()
+        val target = folder(workspacePath(path))
+        require(target.id != rootId && target.flags and Document.FLAG_SUPPORTS_DELETE != 0) {
+            "This folder cannot be deleted."
+        }
+        require(recursive || children(target.id).isEmpty()) { "Folder is not empty. Recursive deletion is required." }
+        check(DocumentsContract.deleteDocument(resolver, uri(target.id))) { "The folder could not be deleted." }
     }
 
     override fun deleteFile(path: String) {

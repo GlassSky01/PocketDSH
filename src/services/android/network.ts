@@ -23,7 +23,6 @@ export type AndroidFileTools = {
   baselineVisible?: boolean
   instructionNotes?: string[]
   instructionDirectory?: string
-  globalInstructions?: string
   outputRefs?: string[]
   mcpServers?: { name: string; url: string; token?: string }[]
   clock?: RequestClock

@@ -12,6 +12,7 @@ internal interface WorkspaceStorage {
     fun open(path: String): InputStream
     fun write(path: String, writer: (OutputStream) -> Unit)
     fun deleteFile(path: String)
+    fun deleteFolder(path: String, recursive: Boolean)
     fun location(): String
     fun runtimeDirectory(): String? = location()
     fun canWriteWorkspace(): Boolean = true

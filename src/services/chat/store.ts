@@ -46,12 +46,11 @@ import {
 } from './drafts.js'
 import { createLatestReminder } from './latestReminder.js'
 import { requestClock, sampleClock } from './timeContext.js'
-import { clearedRuntimeSnapshot, isRuntimeSnapshot } from './agentContext.js'
+import { clearedRuntimeSnapshot, isRuntimeSnapshot, unavailableHomeSnapshot } from './agentContext.js'
 import {
   applyEvent,
   canContinueReply,
   getContextRounds,
-  globalInstructionText,
   instructionReplay,
   runtimeReplay,
   getReplyText,
@@ -1182,12 +1181,10 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
     ? useWorkspaceSettings.getState().custom.find(({ id }) => id === assignedWorkspace)?.id
     : undefined
   set((state) => ({ streaming: { ...state.streaming, [sessionId]: controller } }))
-  const sharedStorage = isAndroidApp
-    ? await getSharedStorageStatus().then(({ granted }) => granted, () => false)
-    : false
-  const { globalInstructions, instructionHomes, instructionDirectories, timeContext } = useAgentSettings.getState()
+  const access = isAndroidApp ? await getSharedStorageStatus().catch(() => undefined) : undefined
+  const sharedStorage = !!access?.granted
+  const { instructionDirectories, timeContext } = useAgentSettings.getState()
   const clock = requestClock(timeContext, request.history, request.prefix)
-  const browserGuidance = isAndroidApp ? '' : globalInstructionText(globalInstructions)
   const mcpServers = isAndroidApp ? getMcpServers(workspaceId) : []
   const previousReplies = [...request.history, ...(request.prefix ? [request.prefix] : [])]
     .filter((message): message is AssistantMessage => message.role === 'assistant')
@@ -1197,10 +1194,9 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
   const outputRefs = previousReplies.flatMap((reply) => reply.toolResults?.flatMap(
     (result) => result.outputRef ? [result.outputRef] : []
   ) ?? []).slice(-128)
-  const fileTools =
-    isAndroidApp && (workspaceId || sharedStorage || globalInstructions || Object.keys(instructionHomes).length ||
-      instructions || mcpServers.length || outputRefs.length)
-      ? { id: workspaceId, sharedStorage, compaction: contextPolicy(model), globalInstructions, mcpServers,
+  const fileTools = isAndroidApp && (!access || workspaceId || sharedStorage || access.homeLinked ||
+    instructions || mcpServers.length || outputRefs.length)
+      ? { id: workspaceId, sharedStorage, compaction: contextPolicy(model), mcpServers,
           instructions, outputRefs, clock, instructionDirectory: workspaceId ? instructionDirectories[workspaceId] : undefined }
       : undefined
   if (!controller.signal.aborted && !getSession(sessionId)?.title) {
@@ -1309,16 +1305,11 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
         persist(sessionId)
         throwIfAborted(controller.signal)
         const runtime = runtimeReplay(prepared.history, prepared.prefix, previousRuntime)
-        if (browserGuidance && !reply.contextInjections?.some(({ id }) => id === `${initial.id}:global`)) {
-          reply = applyEvent(reply, { type: 'pocketdsh_context', context: {
-            id: `${initial.id}:global`, at: Date.now(), text: browserGuidance, source: { kind: 'agent-instructions' },
-          } }, Date.now(), new Map())
-          flush()
-          persist(sessionId)
-        }
-        if (!fileTools && !directRuntime && runtime &&
-          (!runtime.retained || !Array.isArray(runtime.sections) || runtime.sections.length > 0)) {
-          directRuntime = clearedRuntimeSnapshot(`${initial.id}:runtime:${reply.contextInjections?.length ?? 0}`, Date.now())
+        const snapshot = isAndroidApp ? unavailableHomeSnapshot : clearedRuntimeSnapshot
+        const nextRuntime = snapshot(`${initial.id}:runtime:${reply.contextInjections?.length ?? 0}`, Date.now())
+        if (!fileTools && !directRuntime && (runtime || isAndroidApp) &&
+          (!runtime?.retained || runtime.text !== nextRuntime.text)) {
+          directRuntime = nextRuntime
           reply = applyEvent(reply, { type: 'pocketdsh_context', context: directRuntime }, directRuntime.at, new Map())
           flush()
           persist(sessionId)
@@ -1342,7 +1333,6 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
           initial.thinking ?? false,
           latestReminder,
           summary?.text,
-          isAndroidApp ? undefined : globalInstructions,
           directSample?.text,
           directRuntime?.text,
         )

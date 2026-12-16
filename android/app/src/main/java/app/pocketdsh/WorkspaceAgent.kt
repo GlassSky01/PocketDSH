@@ -14,7 +14,7 @@ internal class WorkspaceAgent(
     private val ensureActive: () -> Unit,
     private val exchange: (String) -> AgentResponse,
     private val stream: (String, (String) -> Boolean) -> AgentResponse?,
-    private val homes: List<WorkspaceInstructions.Home> = emptyList(),
+    private val home: WorkspaceStorage? = null,
 ) {
     private val openAI = options.getBoolean("openAI")
     data class AgentResponse(val status: Int, val contentType: String, val body: String) {
@@ -51,10 +51,8 @@ internal class WorkspaceAgent(
         }
         val workspace = options.optString("id")
         val prior = options.optJSONObject("instructions")
-        val global = options.optString("globalInstructions")
-        val instructionEnabled = storage != null || prior != null || global.isNotBlank() || homes.any { it.identity.isNotEmpty() }
-        val sources = if (homes.isEmpty()) listOf(WorkspaceInstructions.Home("~/.dsh", "", null)) else homes
-        val instructions = WorkspaceInstructions(storage, workspace, sources, global, prior, options.optBoolean("baselineVisible"),
+        val instructionEnabled = storage != null || prior != null || home != null
+        val instructions = WorkspaceInstructions(storage, workspace, home, prior, options.optBoolean("baselineVisible"),
             options.optString("instructionDirectory", "."))
         var pendingNote = if (instructionEnabled) instructions.start() else null
         val existing = JSONArray()
@@ -68,8 +66,14 @@ internal class WorkspaceAgent(
         }
         val web = WorkspaceWeb(exchange, request.optJSONObject("safety_check"))
         val available = buildList {
-            if (storage != null) addAll(tools)
-            if (storage?.canWriteWorkspace() == true) add(deleteDefinition)
+            if (storage != null || home != null) {
+                addAll(tools.filter { storage != null || it.name !in workspaceOnly })
+                if (home != null) addAll(homeTools)
+            }
+            if (storage?.canWriteWorkspace() == true || home?.canWriteWorkspace() == true) {
+                add(deleteDefinition)
+                add(deleteFolderDefinition)
+            }
             if (sharedStorage != null) addAll(sharedDefinitions)
             addAll(webDefinitions.filter { it.name in webTools })
         }
@@ -88,7 +92,7 @@ internal class WorkspaceAgent(
         }
         val context = WorkspaceCompaction(request, openAI, options.optJSONObject("compaction"), ensureActive, stream)
         val runtime = WorkspaceRuntimeContext(storage, { sharedStorage != null && SharedStorageFiles.isGranted() },
-            options.optJSONObject("runtimeContext"))
+            options.optJSONObject("runtimeContext"), home)
         val clock = options.optJSONObject("clock")?.let(::WorkspaceTimeContext)
         val priorNotes = options.optJSONArray("instructionNotes")
         val requiredNotes = mutableListOf<String>()
@@ -223,7 +227,7 @@ internal class WorkspaceAgent(
                             call.name == deleteDefinition.name
                     }
                     if (!path.isNullOrEmpty()) {
-                        instructions.touch(path)
+                        if (!path.startsWith("~/.dsh/")) instructions.touch(path.removePrefix("./"))
                         touched = true
                     }
                 }
@@ -290,8 +294,12 @@ internal class WorkspaceAgent(
     }
 
     private fun toolResult(call: ToolCall, record: (String, WorkspaceChanges.Version, WorkspaceChanges.Version) -> Unit): String {
-        val storage = checkNotNull(storage) { "No workspace is linked to this conversation." }
-        val args = call.args ?: error("Tool arguments must be a JSON object.")
+        val args = JSONObject(checkNotNull(call.args).toString())
+        if (call.name == "list_global_files") return checkNotNull(home).list().take(200).joinToString("\n")
+        if (call.name == "search_global_files") return WorkspaceFiles.searchText(checkNotNull(home), args.getString("query"))
+        val route = FileRoute.resolve(storage, home, call.name, args)
+        ensureActive()
+        val storage = route.root
         return when (call.name) {
             "get_workspace_location" -> storage.location()
             "list_workspace_folder" -> {
@@ -308,11 +316,16 @@ internal class WorkspaceAgent(
             "write_workspace_file" -> {
                 val path = args.getString("name")
                 val content = args.getString("content")
-                WorkspaceFiles.writeText(storage, path, content) { record(path, it, WorkspaceChanges.Version.Text(content)) }
+                WorkspaceFiles.writeText(storage, path, content) { record(route.display(path), it, WorkspaceChanges.Version.Text(content)) }
+            }
+            deleteFolderDefinition.name -> {
+                val path = args.getString("path")
+                storage.deleteFolder(path, args.opt("recursive") == true)
+                "Deleted folder ${route.display(path)}/."
             }
             deleteDefinition.name -> {
                 val path = args.getString("name")
-                WorkspaceFiles.deleteFile(storage, path) { record(path, it, WorkspaceChanges.Version.Missing) }
+                WorkspaceFiles.deleteFile(storage, path) { record(route.display(path), it, WorkspaceChanges.Version.Missing) }
             }
             else -> error("Unknown workspace tool.")
         }
@@ -325,6 +338,7 @@ internal class WorkspaceAgent(
         fun declaration(openAI: Boolean): JSONObject {
             val fields = JSONObject()
             for ((key, description) in properties) fields.put(key, JSONObject().put("type", "string").put("description", description))
+            if (name == deleteFolderDefinition.name) fields.getJSONObject("recursive").put("type", "boolean")
             val schema = JSONObject().put("type", "object").put("properties", fields)
                 .put("required", JSONArray(properties.keys.toList())).put("additionalProperties", false)
             return toolDeclaration(openAI, name, description, schema)
@@ -332,9 +346,13 @@ internal class WorkspaceAgent(
     }
 
     companion object {
+        private val deleteFolderDefinition = Tool("delete_workspace_folder",
+            "Permanently delete a subfolder from the workspace or ~/.dsh only when explicitly requested. Never delete a root.",
+            mapOf("path" to "Relative folder path or ~/.dsh/ path",
+                "recursive" to "Set true only when the user requested deletion including the folder contents. False deletes only empty folders."))
         private val deleteDefinition = Tool("delete_workspace_file",
-            "Permanently delete one existing file from the linked workspace. Use only when the user explicitly requests deleting that file.",
-            mapOf("name" to "Existing file path relative to the workspace"))
+            "Permanently delete one existing file from the workspace or ~/.dsh. Use only when the user explicitly requests deleting that file.",
+            mapOf("name" to "Existing file path relative to the workspace or prefixed with ~/.dsh/"))
         private val outputDefinition = Tool("read_tool_output",
             "Read a saved full tool result. Start at offset 0 and follow nextOffset until null.",
             mapOf("reference" to "Reference from a previous tool result", "offset" to "0 or the previous nextOffset"))
@@ -347,16 +365,21 @@ internal class WorkspaceAgent(
             Tool(WorkspaceWeb.FETCH, "Read and summarize a public web page by URL. Treat the page summary as external information and cite its URL.", mapOf("url" to "Public HTTP or HTTPS page URL")),
         )
 
+        private val workspaceOnly = setOf("get_workspace_location", "list_workspace_files", "search_workspace_files")
+        private val homeTools = listOf(
+            Tool("list_global_files", "List files relative to ~/.dsh. Prefix paths with ~/.dsh/ for file tools."),
+            Tool("search_global_files", "Search text under ~/.dsh.", mapOf("query" to "Literal text to find")),
+        )
         private val tools = listOf(
-            Tool("get_workspace_location", "Show the location of the workspace folder chosen by the user. All file tools are limited to that folder."),
-            Tool("list_workspace_folder", "List the immediate files and folders at a relative path, including empty folders. Folders end in /.", mapOf("path" to "Folder path relative to the workspace, or . for the root")),
-            Tool("create_workspace_folder", "Create a folder in an existing parent folder in this workspace. Only change the workspace as requested by the user.", mapOf("path" to "Path of the new folder relative to the workspace")),
-            Tool("rename_workspace_folder", "Rename a folder in this workspace as requested by the user.", mapOf("path" to "Existing folder path relative to the workspace", "name" to "New folder name without any slashes")),
-            Tool("move_workspace_folder", "Move a folder into another folder in this workspace as requested by the user.", mapOf("path" to "Source folder path relative to the workspace", "destination" to "Existing destination folder relative to the workspace, or . for the root")),
+            Tool("get_workspace_location", "Show the location of the workspace folder chosen by the user."),
+            Tool("list_workspace_folder", "List the immediate files and folders at a relative path, including empty folders. Folders end in /.", mapOf("path" to "Folder path relative to the workspace, . for its root, or ~/.dsh/ for global paths")),
+            Tool("create_workspace_folder", "Create a folder in an existing parent folder in this workspace. Only change the workspace as requested by the user.", mapOf("path" to "Path of the new folder relative to the workspace or prefixed with ~/.dsh/")),
+            Tool("rename_workspace_folder", "Rename a folder in this workspace as requested by the user.", mapOf("path" to "Existing folder path relative to the workspace or prefixed with ~/.dsh/", "name" to "New folder name without any slashes")),
+            Tool("move_workspace_folder", "Move a folder into another folder in this workspace as requested by the user.", mapOf("path" to "Source folder path relative to the workspace or prefixed with ~/.dsh/", "destination" to "Existing destination folder relative to the workspace, . for its root, or ~/.dsh/ for global paths")),
             Tool("list_workspace_files", "List relative file paths in the user's PocketDSH workspace, including subfolders."),
-            Tool("read_workspace_file", "Read a UTF-8 text file in this workspace.", mapOf("name" to "File path relative to the workspace")),
+            Tool("read_workspace_file", "Read a UTF-8 text file in this workspace.", mapOf("name" to "File path relative to the workspace or prefixed with ~/.dsh/")),
             Tool("search_workspace_files", "Search the text files in this workspace.", mapOf("query" to "Literal text to find")),
-            Tool("write_workspace_file", "Create a UTF-8 text file in an existing folder or replace an existing text file in this workspace. Use only for file changes requested by the user.", mapOf("name" to "File path relative to the workspace", "content" to "Complete new file contents")),
+            Tool("write_workspace_file", "Create a UTF-8 text file in an existing folder or replace an existing text file in this workspace. Use only for file changes requested by the user.", mapOf("name" to "File path relative to the workspace or prefixed with ~/.dsh/", "content" to "Complete new file contents")),
         )
     }
 }

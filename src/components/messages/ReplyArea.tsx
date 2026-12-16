@@ -49,6 +49,7 @@ const toolLabels: Readonly<Record<string, TranslationKey>> = {
   search_workspace_files: 'processSearchFiles',
   search_shared_files: 'processSearchSharedFiles',
   write_workspace_file: 'processWriteFile',
+  delete_workspace_folder: 'processDeleteFolder',
   delete_workspace_file: 'processDeleteFile',
 }
 

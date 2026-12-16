@@ -5,19 +5,15 @@ import { callAndroid } from './android/bridge.js'
 import { defaultTimeContext, readTimeContextOptions, type TimeContextOptions } from './chat/timeContext.js'
 
 export type McpServer = { id: string; name: string; url: string; workspace?: string }
-export const instructionHomeIds = ['instruction-home-dsh', 'instruction-home-agents'] as const
-type InstructionHome = (typeof instructionHomeIds)[number]
 type AgentSettings = {
-  globalInstructions: string
   servers: McpServer[]
-  instructionHomes: Partial<Record<InstructionHome, string>>
   instructionDirectories: Record<string, string>
   timeContext: TimeContextOptions
 }
 
 export const maxMcpServers = 4
 const storageKey = 'pocket-dsh:agent.v1'
-const defaults: AgentSettings = { globalInstructions: '', servers: [], instructionHomes: {}, instructionDirectories: {},
+const defaults: AgentSettings = { servers: [], instructionDirectories: {},
   timeContext: defaultTimeContext }
 const validInstructionDirectory = (path: string) => path === '.' || (path.length <= 1024 &&
   path.split('/').length <= 12 && path.split('/').every((part) =>
@@ -39,11 +35,6 @@ export const useAgentSettings = create<AgentSettings>(() => {
     const saved = JSON.parse(localStorage.getItem(storageKey) ?? 'null') as Partial<AgentSettings> | null
     return {
       timeContext: readTimeContextOptions(saved?.timeContext),
-      globalInstructions: typeof saved?.globalInstructions === 'string' ? saved.globalInstructions.slice(0, 65_536) : '',
-      instructionHomes: Object.fromEntries(instructionHomeIds.flatMap((id) => {
-        const name = saved?.instructionHomes?.[id]
-        return typeof name === 'string' ? [[id, name]] : []
-      })),
       instructionDirectories: Object.fromEntries(Object.entries(saved?.instructionDirectories ?? {}).filter(
         ([, path]) => typeof path === 'string' && validInstructionDirectory(path)
       )),
@@ -62,26 +53,8 @@ const persist = (state: AgentSettings) => {
   useAgentSettings.setState(state)
 }
 
-export const saveGlobalInstructions = (text: string) =>
-  persist({ ...useAgentSettings.getState(), globalInstructions: text.trim().slice(0, 65_536) })
-
 export const saveTimeContext = (options: TimeContextOptions) =>
   persist({ ...useAgentSettings.getState(), timeContext: readTimeContextOptions(options) })
-
-export const chooseInstructionHome = async (id: InstructionHome) => {
-  const response = await callAndroid<{ name: string } | { cancelled: true }>('workspace.pickFolder', { id, readOnly: true }, null)
-  if ('name' in response) {
-    const state = useAgentSettings.getState()
-    persist({ ...state, instructionHomes: { ...state.instructionHomes, [id]: response.name } })
-  }
-}
-
-export const clearInstructionHome = async (id: InstructionHome) => {
-  await callAndroid('workspace.detachFolder', { id })
-  const state = useAgentSettings.getState()
-  const instructionHomes = Object.fromEntries(Object.entries(state.instructionHomes).filter(([key]) => key !== id))
-  persist({ ...state, instructionHomes })
-}
 
 export const saveInstructionDirectory = async (workspace: string, path: string) => {
   const directory = path.trim() || '.'

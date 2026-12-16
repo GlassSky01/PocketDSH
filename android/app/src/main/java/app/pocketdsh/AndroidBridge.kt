@@ -24,6 +24,10 @@ internal class AndroidBridge(private val activity: MainActivity, private val web
     private var notificationRequested = false
 
     init {
+        executor.execute {
+            // Release obsolete instruction-only grants without removing user files or shared workspace grants.
+            for (id in listOf("instruction-home-dsh", "instruction-home-agents")) runCatching { folders.detach(id) }
+        }
         if (vaultAvailable) {
             updateKeyBootstrap(vault.snapshot())
             refreshWorkspaceBootstrap()
@@ -37,15 +41,16 @@ internal class AndroidBridge(private val activity: MainActivity, private val web
                 val args = call.optJSONObject("args") ?: JSONObject()
                 if (method == "workspace.pickFolder") {
                     val workspaceId = args.optString("id")
-                    val readOnly = workspaceId == WorkspaceInstructions.DSH_HOME || workspaceId == WorkspaceInstructions.AGENTS_HOME
+                    val global = workspaceId == GlobalHome.ID
                     try {
-                        activity.pickWorkspaceFolder(folders.get(workspaceId), readOnly) { uri, flags ->
+                        val initial = if (global) GlobalHome(activity).initial(args.optBoolean("reset")) else folders.get(workspaceId)
+                        activity.pickWorkspaceFolder(initial, false) { uri, flags ->
                             executor.execute {
                                 val selected = runCatching {
                                     if (uri == null) JSONObject().put("cancelled", true)
+                                    else if (global) GlobalHome(activity).bind(uri, flags, args.optBoolean("reset")).also { refreshWorkspaceBootstrap() }
                                     else {
-                                        val permission = if (readOnly) flags and android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION else flags
-                                        JSONObject().put("name", folders.bind(workspaceId, uri, permission)).also { refreshWorkspaceBootstrap() }
+                                        JSONObject().put("name", folders.bind(workspaceId, uri, flags)).also { refreshWorkspaceBootstrap() }
                                     }
                                 }
                                 val result = JSONObject().put("callId", id)
@@ -96,6 +101,10 @@ internal class AndroidBridge(private val activity: MainActivity, private val web
                             "network.poll" -> StreamRequests.poll(args.getString("id"), args.getLong("offset"))
                             "network.release" -> StreamRequests.release(args.getString("id"))
                             "sharedStorage.status" -> sharedStorageStatus()
+                            "globalHome.readInstructions" -> GlobalHome(activity).instructions()
+                            "globalHome.saveInstructions" -> GlobalHome(activity).instructions(args)
+                            "globalHome.status" -> GlobalHome(activity).status()
+                            "globalHome.reset" -> GlobalHome(activity).reset().also { refreshWorkspaceBootstrap() }
                             "workspace.detachFolder" -> {
                                 folders.detach(args.getString("id"))
                                 refreshWorkspaceBootstrap()
@@ -126,6 +135,7 @@ internal class AndroidBridge(private val activity: MainActivity, private val web
     private fun sharedStorageStatus(): JSONObject =
         JSONObject().put("supported", Build.VERSION.SDK_INT >= 30)
             .put("granted", SharedStorageFiles.isGranted())
+            .put("homeLinked", folders.get(GlobalHome.ID) != null)
 
     private fun refreshWorkspaceBootstrap() {
         if (!vaultAvailable) return

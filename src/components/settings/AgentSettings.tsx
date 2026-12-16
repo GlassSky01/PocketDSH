@@ -1,8 +1,9 @@
+import { GlobalHomeSettings } from './GlobalHome.js'
 import { useState } from 'react'
 import { useTranslate } from '../../i18n/index.js'
 import { isAndroidApp } from '../../services/android/bridge.js'
-import { chooseInstructionHome, clearInstructionHome, getMcpToken, instructionHomeIds, maxMcpServers,
-  removeMcpServer, saveGlobalInstructions, saveInstructionDirectory, saveMcpServer, saveTimeContext,
+import { getMcpToken, maxMcpServers,
+  removeMcpServer, saveInstructionDirectory, saveMcpServer, saveTimeContext,
   useAgentSettings, type McpServer } from '../../services/agentSettings.js'
 import { useWorkspaceSettings } from '../../services/workspaceSettings.js'
 import { resolveTimeZone } from '../../services/chat/timeContext.js'
@@ -11,37 +12,17 @@ import styles from './ModelsSettings.module.css'
 
 export const AgentSettings = () => {
   const t = useTranslate()
-  const { globalInstructions, servers } = useAgentSettings()
-  const [instructions, setInstructions] = useState(globalInstructions)
+  const { servers } = useAgentSettings()
   const [editor, setEditor] = useState<McpServer | 'new' | null>(null)
   const [removing, setRemoving] = useState(false)
   const workspaces = useWorkspaceSettings((state) => state.custom)
   return (
     <section className={styles.section}>
       <TimeContextSettings />
-      <form className={styles.editor} onSubmit={(event) => {
-        event.preventDefault()
-        try {
-          saveGlobalInstructions(instructions)
-          setInstructions(instructions.trim())
-        } catch {
-          showToast({ type: 'error', key: 'agentSaveFailed' })
-        }
-      }}>
-        <label className={styles.field}>
-          <span>{t('agentGlobalInstructions')}</span>
-          <textarea value={instructions} onChange={(event) => setInstructions(event.target.value)}
-            rows={5} maxLength={65_536} className={styles.promptTextarea} />
-        </label>
-        <div className={styles.rowActions}>
-          <button type="submit" className={styles.primaryButton} disabled={instructions.trim() === globalInstructions}>
-            {t('presetSave')}
-          </button>
-        </div>
-      </form>
       {isAndroidApp ? (
         <>
-          <InstructionFolders />
+          <GlobalHomeSettings />
+          <WorkspaceDirectorySettings />
           <header className={styles.sectionHeader}>
             <h2>{t('agentMcp')}</h2>
             <p>{t('agentMcpDescription')}</p>
@@ -134,45 +115,13 @@ const TimeContextSettings = () => {
   )
 }
 
-const InstructionFolders = () => {
+const WorkspaceDirectorySettings = () => {
   const t = useTranslate()
-  const homes = useAgentSettings((state) => state.instructionHomes)
   const workspaces = useWorkspaceSettings((state) => state.custom)
   const [workspace, setWorkspace] = useState(() => useWorkspaceSettings.getState().activeId)
-  const [busy, setBusy] = useState(false)
   const selected = workspaces.find(({ id }) => id === workspace) ?? workspaces[0]
-  const change = async (action: () => Promise<void>) => {
-    setBusy(true)
-    try {
-      await action()
-    } catch {
-      showToast({ type: 'error', key: 'agentSaveFailed' })
-    } finally {
-      setBusy(false)
-    }
-  }
   return (
     <>
-      <header className={styles.sectionHeader}>
-        <h2>{t('agentInstructionFolders')}</h2>
-        <p>{t('agentInstructionFoldersDescription')}</p>
-      </header>
-      {instructionHomeIds.map((id, index) => (
-        <div key={id} className={styles.rowCard}>
-          <div className={styles.rowHead}>
-            <div className={styles.rowIdentity}>
-              <strong>{index === 0 ? '~/.dsh/AGENTS.md' : '~/.agents/AGENTS.md'}</strong>
-              {homes[id] ? <span className={styles.caption}>{homes[id]}</span> : null}
-            </div>
-            <div className={styles.rowActions}>
-              <button type="button" disabled={busy} className={styles.secondaryButton}
-                onClick={() => void change(() => chooseInstructionHome(id))}>{t('agentChooseInstructionFolder')}</button>
-              {homes[id] ? <button type="button" disabled={busy} className={styles.secondaryButton}
-                onClick={() => void change(() => clearInstructionHome(id))}>{t('agentClearInstructionFolder')}</button> : null}
-            </div>
-          </div>
-        </div>
-      ))}
       {selected ? (
         <>
           <label className={styles.field}>

@@ -22,7 +22,7 @@ internal class WorkspaceFolderBindings(context: Context) {
         return uri
     }
 
-    fun bind(id: String, uri: Uri, flags: Int): String {
+    fun bind(id: String, uri: Uri, flags: Int, prepare: (DocumentWorkspaceStorage) -> Unit = {}): String {
         validateWorkspaceId(id)
         require(uri.scheme == "content" && DocumentsContract.isTreeUri(uri)) { "Select a folder in Android's file manager." }
         val access = flags and (Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
@@ -30,7 +30,9 @@ internal class WorkspaceFolderBindings(context: Context) {
         val previous = get(id)
         resolver.takePersistableUriPermission(uri, access)
         try {
-            val name = DocumentWorkspaceStorage(resolver, uri).rootName()
+            val storage = DocumentWorkspaceStorage(resolver, uri)
+            val name = storage.rootName()
+            prepare(storage)
             check(bindings.edit().putString(id, uri.toString()).commit()) { "Could not save the selected folder." }
             if (previous != uri) releaseIfUnused(previous)
             return name

@@ -1,3 +1,4 @@
+import { GlobalHomeSetup } from '../components/settings/GlobalHome.js'
 import { useEffect } from 'react'
 import { flushSync } from 'react-dom'
 import { useTranslate } from '../i18n/index.js'
@@ -157,6 +158,7 @@ export const App = () => {
         </main>
         <SearchPanel />
       </div>
+      <GlobalHomeSetup />
       <SettingsDialog />
       <Toast />
     </>

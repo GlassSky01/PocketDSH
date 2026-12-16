@@ -9,13 +9,11 @@ import java.util.UUID
 internal class WorkspaceInstructions(
     private val storage: WorkspaceStorage?,
     private val workspace: String,
-    private val homes: List<Home>,
-    private val legacyGlobal: String,
+    private val home: WorkspaceStorage?,
     prior: JSONObject?,
     private val baselineVisible: Boolean,
     workingDirectory: String = ".",
 ) {
-    data class Home(val label: String, val identity: String, val storage: WorkspaceStorage?)
     data class Note(val id: String, val text: String, val source: JSONObject) {
         fun json() = JSONObject().put("id", id).put("text", text)
     }
@@ -37,7 +35,7 @@ internal class WorkspaceInstructions(
     private val projectRoot = if (storage == null) cwd else (cwd.size downTo 0).map { cwd.take(it) }.firstOrNull { path ->
         storage.exists((path + ".git").joinToString("/"))
     } ?: cwd
-    private val identity = fingerprint(listOf(workspace, storage?.instructionIdentity(), homes.map { it.identity },
+    private val identity = fingerprint(listOf(workspace, storage?.instructionIdentity(), home?.instructionIdentity(),
         cwd, projectRoot).toString())
     private val compatible = prior?.optString("identity") == identity
     private val baselineDirectories = (projectRoot.size..cwd.size).map { cwd.take(it).joinToString("/") }
@@ -161,14 +159,9 @@ internal class WorkspaceInstructions(
     }
 
     private fun candidates(): List<List<Candidate>> = buildList {
-        add(homes.map { home ->
-            Candidate("${home.label}/AGENTS.md", "", true) {
-                val source = home.storage
-                if (source == null && home.identity.isNotEmpty()) error("Instruction folder is unavailable")
-                val text = source?.readInstruction("AGENTS.md")
-                text ?: legacyGlobal.takeIf { home.label == "~/.dsh" && home.identity.isEmpty() && it.isNotBlank() }
-            }
-        })
+        home?.let { root ->
+            add(listOf(Candidate("~/.dsh/AGENTS.md", "", true) { root.readInstruction("AGENTS.md") }))
+        }
         if (storage != null) {
             for (directory in directories) {
                 add(names.map { name ->
@@ -261,8 +254,6 @@ internal class WorkspaceInstructions(
             "\n</system-reminder>"
 
     companion object {
-        const val DSH_HOME = "instruction-home-dsh"
-        const val AGENTS_HOME = "instruction-home-agents"
         private const val budget = 65_536
         private const val priority = "They do not override system, developer, or direct user instructions."
         private const val guidance = "The following workspace instructions may be relevant to your work. " +

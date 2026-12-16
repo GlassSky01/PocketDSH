@@ -27,25 +27,15 @@ internal object StreamRequests {
         val workspace = request.optJSONObject("workspace")?.let {
             val bindings = WorkspaceFolderBindings(context)
             val storage = it.optString("id").takeIf(String::isNotEmpty)?.let { workspaceId ->
+                require(workspaceId != GlobalHome.ID && !workspaceId.startsWith("instruction-home-"))
                 bindings.get(workspaceId)?.takeIf { uri ->
                     context.contentResolver.persistedUriPermissions.any { it.uri == uri && it.isReadPermission }
                 }?.let { uri -> DocumentWorkspaceStorage(context.contentResolver, uri) }
             }
             val sharedStorage = it.optBoolean("sharedStorage") && SharedStorageFiles.isGranted()
-            val homes = listOf(WorkspaceInstructions.DSH_HOME to "~/.dsh", WorkspaceInstructions.AGENTS_HOME to "~/.agents")
-                .map { (id, label) ->
-                    val uri = bindings.get(id)
-                    val home = if (uri == null) null else runCatching { WorkspaceFiles.storage(context, id) }.getOrNull()
-                    WorkspaceInstructions.Home(label, uri?.toString().orEmpty(), home)
-                }
-            if (storage == null && !sharedStorage && it.optString("globalInstructions").isBlank() &&
-                (it.optJSONArray("mcpServers")?.length() ?: 0) == 0 &&
-                (it.optJSONArray("outputRefs")?.length() ?: 0) == 0 &&
-                homes.none { home -> home.identity.isNotEmpty() } && !it.has("instructions") &&
-                !it.has("clock") && !it.has("runtimeContext")) null else {
-                val logs = File(context.filesDir, "workspace-runs").apply { mkdirs() }
-                WorkspaceRun(storage, sharedStorage, File(logs, "$id.jsonl"), it, homes)
-            }
+            val home = runCatching { GlobalHome(context.applicationContext).storage() }.getOrNull()
+            val logs = File(context.filesDir, "workspace-runs").apply { mkdirs() }
+            WorkspaceRun(storage, sharedStorage, File(logs, "$id.jsonl"), it, home)
         }
         val directory = File(context.cacheDir, "model-streams").apply { mkdirs() }
         val file = File.createTempFile("stream-", ".bin", directory)
@@ -86,7 +76,7 @@ internal object StreamRequests {
         val sharedStorage: Boolean,
         val journal: File,
         val options: JSONObject,
-        val homes: List<WorkspaceInstructions.Home>,
+        val home: WorkspaceStorage?,
     )
 
     private class Job(
@@ -175,7 +165,7 @@ internal object StreamRequests {
 
         private fun runWorkspace(run: WorkspaceRun): Boolean {
             val shared = if (run.sharedStorage) SharedStorageFiles(::ensureActive) else null
-            val agent = WorkspaceAgent(run.storage, shared, run.journal, run.options, ::ensureActive, ::exchange, ::streamTurn, run.homes)
+            val agent = WorkspaceAgent(run.storage, shared, run.journal, run.options, ::ensureActive, ::exchange, ::streamTurn, run.home)
             val error = agent.run(body, ::emitFrame) ?: return !closed
             if (response == null) {
                 append(error.body)

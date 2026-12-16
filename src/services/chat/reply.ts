@@ -362,11 +362,6 @@ export const runtimeReplay = (
     retained: !!(prefix && contains(prefix) || getContextRounds(history).some(([, reply]) => contains(reply))) }
 }
 
-export const globalInstructionText = (instructions?: string) => instructions?.trim()
-  ? '<system-reminder>Global workspace guidance. Follow applicable instructions subject to the direct user request.\n' +
-    instructions.replaceAll('<', '&lt;') + '\n</system-reminder>'
-  : ''
-
 /**
  * 把会话转成请求的 messages：只保留「提问 + 有回答的回复」成对的轮次，最后接上本轮提问。
  * 失败或没有回答的轮次不进上下文。续写时末尾再带上本轮 assistant。
@@ -378,7 +373,6 @@ export const toRequestMessages = (
   thinking = prefix?.thinking ?? false,
   latestReminder?: string,
   contextSummary?: string,
-  globalInstructions?: string,
   clockText?: string,
   runtimeText?: string,
 ): MessageParam[] => {
@@ -421,7 +415,6 @@ export const toRequestMessages = (
   }
   appendReminder(latestReminder)
   const currentContext = [
-    globalInstructionText(globalInstructions),
     prefix && renderAgentHistory(prefix),
     ...(prefix?.instructionNotes ?? []).map(({ text }) => text),
     ...(prefix?.contextInjections ?? []).filter(replaysContext).map(({ text }) => text),
