@@ -62,10 +62,12 @@ internal object WorkspaceFiles {
     }
 
     @Synchronized
-    fun writeText(storage: WorkspaceStorage, path: String, text: String, maxBytes: Int = MAX_TEXT_BYTES, onPrevious: ((WorkspaceChanges.Version) -> Unit)? = null): String {
+    fun writeText(storage: WorkspaceStorage, path: String, text: String, maxBytes: Int = MAX_TEXT_BYTES,
+                  checkPrevious: ((String?) -> Unit)? = null, onPrevious: ((WorkspaceChanges.Version) -> Unit)? = null): String {
         val bytes = text.toByteArray(Charsets.UTF_8)
         require(bytes.size <= maxBytes) { "Text output exceeds the size limit." }
         val previous = if (storage.exists(path)) storage.open(path).use { readText(it, maxBytes) } else null
+        checkPrevious?.invoke(previous)
         try {
             storage.write(path) { it.write(bytes) }
         } catch (error: Exception) {

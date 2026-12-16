@@ -24,6 +24,7 @@ export type AndroidFileTools = {
   instructionNotes?: string[]
   instructionDirectory?: string
   outputRefs?: string[]
+  fileObservation?: { session: string; reply: string; parent?: string }
   searchTimeoutMs?: number
   sampleOverCapGlobResults?: boolean
   mcpServers?: { name: string; url: string; token?: string }[]

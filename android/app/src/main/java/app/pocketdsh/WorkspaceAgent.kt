@@ -65,7 +65,8 @@ internal class WorkspaceAgent(
             }
         }
         val web = WorkspaceWeb(exchange, request.optJSONObject("safety_check"))
-        val textTools = TextTools(storage, home, options.optLong("searchTimeoutMs", 30_000).coerceIn(1, 300_000), ensureActive)
+        val textTools = TextTools(storage, home, options.optLong("searchTimeoutMs", 30_000).coerceIn(1, 300_000),
+            options.optJSONObject("fileObservation"), ensureActive)
         if (storage != null || home != null) textTools.declarations(openAI).forEach(existing::put)
         val available = buildList {
             if (storage != null || home != null) {
@@ -214,7 +215,7 @@ internal class WorkspaceAgent(
                         )
                         "read_shared_file" -> requireSharedStorage().readText(checkNotNull(call.args).getString("path"))
                         "read_tool_output" -> outputs.read(checkNotNull(call.args))
-                        else -> toolResult(call, ::record)
+                        else -> toolResult(call, textTools, ::record)
                     })
                 }
                 ensureActive()
@@ -237,6 +238,7 @@ internal class WorkspaceAgent(
                     .put("id", call.id).put("activityId", activityId).put("name", call.name)
                     .put("input", input)
                     .put("output", preview.text).put("isError", toolOutput.isError)
+                    .put("patchDiagnostics", (result.exceptionOrNull() as? PatchFailure)?.diagnostics)
                     .put("outputRef", preview.ref).put("workspaceChange", fileChanges.optJSONObject(0))
                     .put("workspaceChanges", fileChanges.takeIf { it.length() > 1 || toolOutput.isError && it.length() > 0 })).toString())
                 val trace = JSONObject().put("step", step + 1).put("tool", call.name).put("ok", !toolOutput.isError)
@@ -296,7 +298,8 @@ internal class WorkspaceAgent(
         }
     }
 
-    private fun toolResult(call: ToolCall, record: (String, WorkspaceChanges.Version, WorkspaceChanges.Version) -> Unit): String {
+    private fun toolResult(call: ToolCall, textTools: TextTools,
+                           record: (String, WorkspaceChanges.Version, WorkspaceChanges.Version) -> Unit): String {
         val args = JSONObject(checkNotNull(call.args).toString())
         val route = FileRoute.resolve(storage, home, call.name, args)
         ensureActive()
@@ -310,15 +313,19 @@ internal class WorkspaceAgent(
             }
             "create_workspace_folder" -> "Created ${storage.createFolder(args.getString("path"))}/."
             "rename_workspace_folder" -> "Renamed to ${storage.renameFolder(args.getString("path"), args.getString("name"))}/."
+                .also { textTools.forget(route.display(args.getString("path"))) }
             "move_workspace_folder" -> "Moved to ${storage.moveFolder(args.getString("path"), args.getString("destination"))}/."
+                .also { textTools.forget(route.display(args.getString("path"))) }
             deleteFolderDefinition.name -> {
                 val path = args.getString("path")
                 storage.deleteFolder(path, args.opt("recursive") == true)
+                textTools.forget(route.display(path))
                 "Deleted folder ${route.display(path)}/."
             }
             deleteDefinition.name -> {
                 val path = args.getString("name")
                 WorkspaceFiles.deleteFile(storage, path) { record(route.display(path), it, WorkspaceChanges.Version.Missing) }
+                    .also { textTools.forget(route.display(path)) }
             }
             else -> error("Unknown workspace tool.")
         }

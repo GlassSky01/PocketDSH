@@ -226,7 +226,19 @@ export type WorkspaceFileChange = { path: string } & (
   { state: 'unchanged' | 'binary' | 'oversized' | 'unavailable' }
 )
 
+export type PatchDiagnostic = {
+  index: number
+  patchLine: number
+  kind: string
+  path: string
+  destination?: string
+  status: 'refused' | 'completed' | 'skipped' | 'failed' | 'unknown'
+  message?: string
+  destinationWritten?: boolean
+}
+
 export type RecordedTool = {
+  patchDiagnostics?: PatchDiagnostic[]
   id: string
   activityId?: string
   name: string

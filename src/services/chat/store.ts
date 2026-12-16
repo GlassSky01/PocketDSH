@@ -1197,6 +1197,7 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
   const fileTools = isAndroidApp && (!access || workspaceId || sharedStorage || access.homeLinked ||
     instructions || mcpServers.length || outputRefs.length)
       ? { id: workspaceId, sharedStorage, compaction: contextPolicy(model), mcpServers,
+          fileObservation: { session: sessionId, reply: initial.id, parent: previousReplies.at(-1)?.id },
           instructions, outputRefs, clock, instructionDirectory: workspaceId ? instructionDirectories[workspaceId] : undefined }
       : undefined
   if (!controller.signal.aborted && !getSession(sessionId)?.title) {

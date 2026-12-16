@@ -26,15 +26,15 @@ internal fun verifyTextTools(cache: File) {
     read("a.txt")
     fun edit(all: Boolean) = call("edit", "file_path" to "a.txt", "old_string" to "two",
         "new_string" to "2", "replace_all" to all)
-    rejected("FS_MULTIPLE_MATCHES") { edit(false) }
+    rejected("FS_AMBIGUOUS_EDIT") { edit(false) }
     edit(true)
     check(file.readText() == "one\n2\n2\nthree\n")
-    rejected("PATCH_INVALID") { patch("*** Add File: b.txt\n+hello\n*** Update File: a.txt\n@@\n-missing\n+changed") }
+    rejected("FS_PATCH_MISMATCH") { patch("*** Add File: b.txt\n+hello\n*** Update File: a.txt\n@@\n-missing\n+changed") }
     check(!File(directory, "b.txt").exists())
     changed.clear()
     patch("*** Add File: b.txt\n+hello\n*** Update File: a.txt\n@@\n-one\n+first\n@@\n-three\n+last\n*** End of File")
     check(changed == listOf("b.txt", "a.txt") && file.readText() == "first\n2\n2\nlast\n")
-    patch("*** Update File: a.txt\n*** Move to: c.txt\n*** Delete File: b.txt")
+    patch("*** Update File: a.txt\n*** Move to: c.txt\n@@\n first\n*** Delete File: b.txt")
     check(!file.exists() && !File(directory, "b.txt").exists())
     root.createFolder("src")
     call("write", "file_path" to "src/test.kt", "content" to "val answer = 42")
@@ -133,6 +133,125 @@ internal fun verifyTextTools(cache: File) {
     repeat(24) { index -> check(File(directory, "note-$index.txt").delete()) }
     note.writeText("different")
     check(call("grep", "pattern" to sentence) == "No matches found")
+    fun turn(id: String, parent: String = "", session: String = "one", storage: WorkspaceStorage = root) =
+        TextTools(storage, null, observation = JSONObject().put("session", session).put("reply", id)
+            .put("parent", parent)) {}
+    fun TextTools.invokeTool(name: String, path: String, content: String? = null) =
+        call(name, JSONObject().put("file_path", path).put("content", content), {}, { _, _, _ -> })
+    val tracked = File(directory, "tracked.txt").apply { writeText("before") }
+    turn("first").invokeTool("read", tracked.name)
+    rejected("FS_NOT_READ") { turn("second", "first", "other").invokeTool("write", tracked.name, "bad") }
+    rejected("FS_NOT_READ") { turn("sibling").invokeTool("write", tracked.name, "bad") }
+    val alternate = File(cache, "alternate").apply { mkdirs() }
+    File(alternate, tracked.name).writeText("before")
+    rejected("FS_NOT_READ") {
+        turn("second", "first", storage = LocalHomeStorage(alternate)).invokeTool("write", tracked.name, "bad")
+    }
+    turn("second", "first").invokeTool("write", tracked.name, "after")
+    rejected("FS_CHANGED") { turn("fork", "first").invokeTool("write", tracked.name, "bad") }
+    turn("third", "second").invokeTool("write", tracked.name, "updated")
+    tracked.writeText("external")
+    val fourth = turn("fourth", "third")
+    rejected("FS_CHANGED") { fourth.invokeTool("write", tracked.name, "bad") }
+    check(tracked.readText() == "external")
+    fourth.invokeTool("read", tracked.name)
+    turn("fifth", "fourth").invokeTool("write", tracked.name, "fresh")
+    check(tracked.delete())
+    val sixth = turn("sixth", "fifth")
+    rejected("FS_CHANGED") { sixth.invokeTool("write", tracked.name, "bad") }
+    rejected("FS_NOT_FOUND") { sixth.invokeTool("read", tracked.name) }
+    turn("seventh", "sixth").invokeTool("write", tracked.name, "recreated")
+    check(tracked.readText() == "recreated")
+    turn("eighth", "seventh").call("edit", JSONObject().put("file_path", tracked.name)
+        .put("old_string", "recreated").put("new_string", "edited"), {}, { _, _, _ -> })
+    turn("ninth", "eighth").call("apply_patch", JSONObject().put("input",
+        "*** Begin Patch\n*** Update File: tracked.txt\n@@\n-edited\n+patched\n*** End Patch"), {}, { _, _, _ -> })
+    check(tracked.readText() == "patched\n")
+    fun apply(before: String, changes: String): String = checkNotNull(planPatch(
+        "*** Begin Patch\n*** Update File: item\n$changes\n*** End Patch") { before }.single().changes.single().after)
+    check(apply("  x\nx\nx", "@@\n-x\n+y") == "  x\ny\nx\n")
+    check(apply("  x\nx  \n", "-x\n+y") == "  x\ny\n")
+    check(apply("  x  \r\nend", "@@\n-x\n+y") == "y\r\nend\r\n")
+    check(apply("“title”\na—b\u00a0c", "@@ \"title\"\n-a-b c\n+ok") == "“title”\nok\n")
+    check(apply("x\nx", "@@\n-x\n+y\n*** End of File") == "x\ny\n")
+    check(apply("x", "@@\n-x\n+y\n ") == "y\n")
+    check(apply("x\n\n", "@@\n+y\n@@\n+z") == "x\ny\nz\n")
+    check(apply("only", "@@\n-only") == "")
+    rejected("patch line 3 (context)") { apply("x", "@@ missing\n-x\n+y") }
+    rejected("PATCH_INVALID") { apply("x", "*** Move to: other") }
+    check(planPatch("<<'EOF'\n*** Begin Patch\n*** Update File: item\n-x\n+y\n*** End Patch\nEOF") {
+        "x"
+    }.single().changes.single().after == "y\n")
+    val sequence = patch("*** Add File: chain.txt\n+hello\n*** Update File: ./chain.txt\n@@\n-hello\n+world\n" +
+        "*** Update File: chain.txt\n@@\n-world\n+finished")
+    check(sequence.lines().drop(1) == listOf("A chain.txt", "M chain.txt", "M chain.txt"))
+    val chain = File(directory, "chain.txt")
+    check(chain.readText() == "finished\n")
+    val problems = runCatching {
+        patch("*** Add File: untouched.txt\n+new\n*** Update File: chain.txt\n@@\n-absent\n+bad\n" +
+            "*** Delete File: missing.txt\n*** Update File: chain.txt\n@@\n-finished\n+ok")
+    }.exceptionOrNull()?.message.orEmpty()
+    check("2 problems" in problems && "operation 2" in problems && "operation 3" in problems &&
+        "operation 4" !in problems && "FS_PATCH_MISMATCH" in problems && "FS_NOT_FOUND" in problems) { problems }
+    check(!File(directory, "untouched.txt").exists() && chain.readText() == "finished\n")
+    patch("*** Delete File: chain.txt\n*** Add File: chain.txt\n+again")
+    check(chain.readText() == "again\n")
+    val broken = object : WorkspaceStorage by root {
+        override fun deleteFile(path: String) = error("fixture deletion failed")
+    }
+    val mover = TextTools(broken, null) {}
+    mover.invokeTool("read", "chain.txt")
+    val committed = mutableListOf<String>()
+    val report = runCatching {
+        mover.call("apply_patch", JSONObject().put("input",
+            "*** Begin Patch\n*** Add File: done.txt\n+done\n*** Update File: chain.txt\n*** Move to: moved.txt\n" +
+            "@@\n again\n*** Add File: skipped.txt\n+later\n*** End Patch"), {}, { path, _, _ -> committed.add(path) })
+    }.exceptionOrNull() as PatchFailure
+    check(report.diagnostics.getJSONObject(1).getBoolean("destinationWritten"))
+    check(report.diagnostics.getJSONObject(2).getString("status") == "skipped")
+    val reportText = report.message.orEmpty()
+    check("1 of 3" in reportText && "Failed:" in reportText && "Destination moved.txt was written" in reportText &&
+        "Not executed:" in reportText && "skipped.txt" in reportText) { report }
+    check(committed == listOf("done.txt", "moved.txt") && chain.exists() &&
+        File(directory, "moved.txt").readText() == "again\n" && !File(directory, "skipped.txt").exists())
+    val window = File(directory, "window.txt")
+    window.writeText("")
+    check(read(window.name).contains("<content>\n(End of file - total 0 lines)"))
+    rejected("FS_NOT_FOUND") { call("read", "file_path" to window.name, "offset" to 2) }
+    rejected("INVALID_ARGUMENT") { call("read", "file_path" to window.name, "limit" to 2001) }
+    window.writeText("\uFEFFone\r\ntwo\rthree\n\n")
+    check(read(window.name).contains("1: one\n2: two\rthree\n3: \n\n(End of file - total 3 lines)"))
+    window.writeText("x".repeat(8191) + "\r\nnext\n" + "a".repeat(2000) + "\r\n")
+    val across = read(window.name)
+    check(across.contains("... (line truncated to 2000 chars)\n2: next\n3: " + "a".repeat(2000) + "\n\n("))
+    window.writeText(("中".repeat(2000) + "\n").repeat(9))
+    check(read(window.name).contains("(Output capped. Showing lines 1-8. Use offset=9 to continue.)"))
+    window.writeText(("a".repeat(1999) + "\n").repeat(25) + "b".repeat(1200) + "\nextra")
+    check(read(window.name).contains("Showing lines 1-26. Use offset=27"))
+    window.writeBytes(byteArrayOf(0, 1))
+    rejected("FS_NOT_TEXT") { read(window.name) }
+    window.writeBytes(byteArrayOf(0xc3.toByte()))
+    rejected("FS_NOT_TEXT") { read(window.name) }
+    window.bufferedWriter().use { writer ->
+        val chunk = "x".repeat(8192)
+        repeat(1024) { writer.write(chunk) }
+        writer.write("\nlast")
+    }
+    check(call("read", "file_path" to window.name, "offset" to 2).contains("2: last"))
+    var checks = 0
+    rejected("read cancelled") {
+        TextTools(root, null) { if (++checks == 5) error("read cancelled") }.invokeTool("read", window.name)
+    }
+    rejected("PATCH_CONFLICT") { patch("*** Add File: conflict\n+x\n*** Add File: conflict/child\n+y") }
+    rejected("PATCH_CONFLICT") { patch("*** Add File: conflict/child\n+y\n*** Add File: conflict\n+x") }
+    check(!File(directory, "conflict").exists())
+    val nestedFile = File(directory, "new/folder/crlf.txt")
+    call("write", "file_path" to "new/folder/crlf.txt", "content" to "one\r\ntwo\r\nthree")
+    call("edit", "file_path" to "new/folder/crlf.txt", "old_string" to "one\ntwo", "new_string" to "a\nb")
+    check(nestedFile.readText() == "a\r\nb\r\nthree")
+    rejected("FS_EDIT_NOT_FOUND") {
+        call("edit", "file_path" to "new/folder/crlf.txt", "old_string" to "absent", "new_string" to "x")
+    }
     val slow = object : WorkspaceStorage by root {
         override fun listFolder(path: String): List<String> {
             Thread.sleep(5000)

@@ -243,6 +243,23 @@ const readWorkspaceFileChange = (value: unknown): WorkspaceFileChange | undefine
   return undefined
 }
 
+const readPatchDiagnostic = (value: unknown): import('./types.js').PatchDiagnostic | undefined => {
+  if (!isRecord(value) || typeof value.index !== 'number' || typeof value.patchLine !== 'number' ||
+      !isIndex(value.index) || !isIndex(value.patchLine) ||
+      !isString(value.kind) || !isString(value.path)) {
+    return undefined
+  }
+  const { index, patchLine, kind, path, status } = value
+  if (status !== 'refused' && status !== 'completed' && status !== 'skipped' &&
+      status !== 'failed' && status !== 'unknown') {
+    return undefined
+  }
+  return { index, patchLine, kind, path, status,
+    destination: isString(value.destination) ? value.destination : undefined,
+    message: isString(value.message) ? value.message : undefined,
+    destinationWritten: value.destinationWritten === true || undefined }
+}
+
 export const readRecordedTool = (value: unknown) => {
   if (!isRecord(value) || !isString(value.id) || !isString(value.name) ||
     !isString(value.input) || !isString(value.output) || typeof value.isError !== 'boolean') {
@@ -251,6 +268,8 @@ export const readRecordedTool = (value: unknown) => {
   return { id: value.id, name: value.name, input: value.input, output: value.output, isError: value.isError,
     activityId: isString(value.activityId) ? value.activityId : undefined,
     outputRef: isString(value.outputRef) ? value.outputRef : undefined,
+    patchDiagnostics: Array.isArray(value.patchDiagnostics)
+      ? value.patchDiagnostics.map(readPatchDiagnostic).filter((item) => item !== undefined) : undefined,
     workspaceChanges: Array.isArray(value.workspaceChanges)
       ? value.workspaceChanges.map(readWorkspaceFileChange).filter((change) => change !== undefined) : undefined,
     workspaceChange: value.isError ? undefined : readWorkspaceFileChange(value.workspaceChange) }

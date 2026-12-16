@@ -2,20 +2,25 @@ package app.pocketdsh
 
 import org.json.JSONArray
 import org.json.JSONObject
-import java.io.InputStreamReader
-import java.security.DigestInputStream
 import java.security.MessageDigest
 
 internal class TextTools(private val workspace: WorkspaceStorage?, private val home: WorkspaceStorage?,
-                         private val searchTimeoutMs: Long = 30_000, private val active: () -> Unit) {
-    private val observed = mutableMapOf<String, ByteArray>()
+                         private val searchTimeoutMs: Long = 30_000, observation: JSONObject? = null,
+                         private val active: () -> Unit) {
+    private val observed = FileObservations.open(observation, workspace, home)
+
+    fun forget(label: String) {
+        synchronized(observed) {
+            observed.keys.removeAll { it == label || it.startsWith("$label/") }
+        }
+    }
     private val specs = mapOf(
-        "read" to ("file_path offset? limit?" to "Read numbered UTF-8 lines. offset is 1-based, limit defaults to 2000."),
-        "write" to ("file_path content" to "Create or replace a UTF-8 file. Read existing files first. Prefer edit for targeted changes."),
-        "edit" to ("file_path old_string new_string replace_all?" to "Read first. Replace unique literal text, or set replace_all to replace all matches."),
+        "read" to ("file_path offset? limit?" to "Read numbered UTF-8 lines. offset is 1-based, limit defaults to 2000 and cannot exceed it."),
+        "write" to ("file_path content" to "Create or replace a UTF-8 file, creating missing parent folders. Read existing files first unless already observed in this branch. Prefer edit for targeted changes."),
+        "edit" to ("file_path old_string new_string replace_all?" to "Reuse a prior read in this branch if unchanged, otherwise read first. Replace unique literal text, or set replace_all to replace all matches."),
         "glob" to ("pattern path?" to "Find files by glob, e.g. **/*.kt. Optional path is a directory."),
         "grep" to ("pattern path? include?" to "Find numbered lines by regular expression. Use ripgrep-compatible syntax. path is a file or directory; include is a glob."),
-        "apply_patch" to ("input" to "Read existing files first. Wrap in *** Begin Patch and *** End Patch. Use *** Add File: path with + lines, *** Delete File: path, or *** Update File: path with optional *** Move to: path and @@ hunks (space context, - removed, + added). Preflighted, but I/O failures may leave earlier changes applied.")
+        "apply_patch" to ("input" to "Read existing files first. Wrap in *** Begin Patch and *** End Patch. Use *** Add File: path with + lines, *** Delete File: path, or *** Update File: path with optional *** Move to: path and at least one hunk, including for moves; @@ marks hunks (space context, - removed, + added). Prior reads in this branch carry over. Preflighted, but I/O failures may leave earlier changes applied.")
     )
     fun handles(name: String) = name in specs
     fun declarations(openAI: Boolean) = specs.mapNotNull { (name, spec) ->
@@ -56,33 +61,17 @@ internal class TextTools(private val workspace: WorkspaceStorage?, private val h
         }
         val offset = number("offset", 1)
         val limit = number("limit", 2000)
-        val hash = MessageDigest.getInstance("SHA-256")
-        val body = StringBuilder()
-        var bytes = 0
-        var total = 0
-        var end = offset - 1
-        val label = file.label
-        check(file.root.exists(file.path)) { "FS_NOT_FOUND: $label" }
-        DigestInputStream(file.root.open(file.path), hash).use { input ->
-            InputStreamReader(input, Charsets.UTF_8.newDecoder()).buffered().forEachLine { line ->
-                active()
-                require('\u0000' !in line) { "FS_BINARY: $label" }
-                total++
-                if (total >= offset && total - offset < limit && end == total - 1) {
-                    val text = "$total: " + line.take(2000) + (if (line.length > 2000) " … [truncated]" else "") + "\n"
-                    bytes += text.toByteArray().size
-                    if (bytes <= 50 * 1024) {
-                        body.append(text)
-                        end = total
-                    }
-                }
-            }
+        require(limit <= 2000) { "INVALID_ARGUMENT: limit must be less than or equal to 2000" }
+        if (!file.root.exists(file.path)) {
+            observed[file.label] = null
+            error("FS_NOT_FOUND: " + file.label)
         }
-        require(offset <= maxOf(total, 1)) { "FS_NOT_FOUND: offset $offset exceeds $total lines." }
-        observed[label] = hash.digest()
-        val footer = if (end < total) "(Showing lines $offset-$end of $total. Use offset=${end + 1} to continue.)"
-            else "(End of file - total $total lines)"
-        return "<path>$label</path>\n<type>file</type>\n<content>\n$body\n$footer\n</content>"
+        val hash = MessageDigest.getInstance("SHA-256")
+        val result = file.root.open(file.path).use {
+            readWindow(it, hash, file.label, offset, limit, active)
+        }
+        observed[file.label] = hash.digest()
+        return result
     }
 
     private fun digest(text: String) = MessageDigest.getInstance("SHA-256").digest(text.toByteArray())
@@ -90,10 +79,11 @@ internal class TextTools(private val workspace: WorkspaceStorage?, private val h
         val label = file.label
         check(file.root.canWriteWorkspace()) { "FS_READ_ONLY: $label" }
         if (!file.root.exists(file.path)) {
-            check(label !in observed) { "FS_CHANGED: $label disappeared." }
+            check(observed[label] == null) { "FS_CHANGED: $label disappeared." }
             return null
         }
-        val hash = observed[label] ?: error("FS_NOT_READ: read $label before changing it.")
+        check(label in observed) { "FS_NOT_READ: read $label before changing it." }
+        val hash = observed[label] ?: error("FS_CHANGED: $label appeared. Read it first.")
         val text = file.root.open(file.path).use { WorkspaceFiles.readText(it, MAX_BYTES) }
         check(hash.contentEquals(digest(text))) { "FS_CHANGED: read $label again." }
         return text
@@ -125,56 +115,88 @@ internal class TextTools(private val workspace: WorkspaceStorage?, private val h
             return read(file, args).also { touch(file.label) }
         }
         return synchronized(WorkspaceFiles) {
-            val changes = if (name == "apply_patch") planPatch(args.getString("input")) { current(target(it)) }
-            else {
-                val path = args.getString("file_path")
-                val before = current(target(path))
-                val after = if (name == "write") args.getString("content") else {
-                    val old = args.getString("old_string")
-                    val new = args.getString("new_string")
-                    require(old.isNotEmpty() && old != new) { "INVALID_ARGUMENT: provide distinct text and a non-empty old_string." }
-                    checkNotNull(before) { "FS_NOT_FOUND: $path" }
-                    val index = before.indexOf(old)
-                    check(index >= 0) { "FS_NO_MATCH: old_string was not found. Read $path again." }
-                    if (args.opt("replace_all") == true) before.replace(old, new) else {
-                        check(before.indexOf(old, index + old.length) < 0) { "FS_MULTIPLE_MATCHES: add context or use replace_all." }
-                        before.replaceFirst(old, new)
-                    }
+            fun validate(change: TextChange) {
+                require((change.after?.toByteArray()?.size ?: 0) <= MAX_BYTES) { "FS_TOO_LARGE: " + change.path }
+                val file = target(change.path)
+                if (change.before == null) {
+                    val parent = file.path.substringBeforeLast('/', "")
+                    if (parent.isNotEmpty() && file.root.exists(parent)) file.root.listFolder(parent)
                 }
-                listOf(TextChange(path, before, after))
             }
-            val targets = changes.map { target(it.path) }
-            require(targets.map { it.label }.distinct().size == changes.size) { "PATCH_CONFLICT: repeated target." }
-            require(targets.all { it.root === targets.first().root }) { "PATCH_CONFLICT: use separate patches per root." }
-            for ((i, change) in changes.withIndex()) {
-                require((change.after?.toByteArray()?.size ?: 0) <= MAX_BYTES) { "FS_TOO_LARGE: ${change.path}" }
-                val file = targets[i]
-                val parent = file.path.substringBeforeLast('/', "")
-                if (parent.isNotEmpty() && change.before == null) file.root.listFolder(parent)
-            }
-            for ((i, change) in changes.withIndex()) {
+            fun commit(change: TextChange) {
                 active()
-                val file = targets[i]
+                val file = target(change.path)
                 check(current(file) == change.before) { "FS_CHANGED: ${file.label}" }
                 if (change.after == null) {
                     file.root.deleteFile(file.path)
-                    observed.remove(file.label)
+                    observed[file.label] = null
                 } else {
-                    WorkspaceFiles.writeText(file.root, file.path, change.after, maxBytes = MAX_BYTES)
+                    if (change.before == null) {
+                        val missing = mutableListOf<String>()
+                        var parent = file.path.substringBeforeLast('/', "")
+                        while (parent.isNotEmpty() && !file.root.exists(parent)) {
+                            active()
+                            missing.add(parent)
+                            parent = parent.substringBeforeLast('/', "")
+                        }
+                        for (dir in missing.asReversed()) {
+                            active()
+                            check(file.root.createFolder(dir) == dir) { "FS_IO_ERROR: provider renamed $dir" }
+                        }
+                    }
+                    WorkspaceFiles.writeText(file.root, file.path, change.after, maxBytes = MAX_BYTES,
+                        checkPrevious = { check(it == change.before) { "FS_CHANGED: " + file.label } })
                     observed[file.label] = digest(change.after)
                 }
                 touch(file.label)
                 record(file.label, change.before.version(), change.after.version())
             }
-            val path = targets.first().label
-            when (name) {
-                "edit" -> if (args.opt("replace_all") == true) "The file $path has been updated. All occurrences were successfully replaced."
-                    else "The file $path has been updated successfully."
-                "write" -> {
-                    val verb = if (changes.first().before == null) "Created" else "Updated"
-                    "<path>$path</path>\n<type>file</type>\n<content>\n$verb file\n</content>"
+            if (name == "apply_patch") {
+                var root: WorkspaceStorage? = null
+                val plan = planPatch(args.getString("input"), resolve = { raw ->
+                    val file = target(raw)
+                    require(root == null || file.root === root) { "PATCH_CONFLICT: use separate patches per root." }
+                    root = file.root
+                    file.label
+                }, validate = ::validate) { current(target(it)) }
+                return@synchronized executePatch(plan, ::commit) { change ->
+                    current(target(change.path)) == change.before
                 }
-                else -> "Applied patch:\n" + targets.joinToString("\n") { it.label }
+            }
+            val path = args.getString("file_path")
+            val before = current(target(path))
+            val after = if (name == "write") args.getString("content") else {
+                val old = args.getString("old_string")
+                val new = args.getString("new_string")
+                require(old.isNotEmpty() && old != new) { "INVALID_ARGUMENT: provide distinct text and a non-empty old_string." }
+                checkNotNull(before) { "FS_NOT_FOUND: $path" }
+                val content = before.removePrefix("\uFEFF").replace("\r\n", "\n")
+                val needle = old.replace("\r\n", "\n")
+                val replacement = new.replace("\r\n", "\n")
+                var matches = 0
+                var index = content.indexOf(needle)
+                while (index >= 0) {
+                    matches++
+                    index = content.indexOf(needle, index + needle.length)
+                }
+                check(matches != 0) { "FS_EDIT_NOT_FOUND: old_string was not found in \"$path\"" }
+                check(matches == 1 || args.opt("replace_all") == true) {
+                    "FS_AMBIGUOUS_EDIT: old_string matched $matches times in \"$path\"; provide a more specific old_string or set replace_all to true"
+                }
+                restoreLineEndings(before, content.replace(needle, replacement))
+            }
+            val change = TextChange(target(path).label, before, after)
+            validate(change)
+            commit(change)
+            val label = change.path
+            when (name) {
+                "edit" -> if (args.opt("replace_all") == true) "The file $label has been updated. All occurrences were successfully replaced."
+                    else "The file $label has been updated successfully."
+                "write" -> {
+                    val verb = if (before == null) "Created" else "Updated"
+                    "<path>$label</path>\n<type>file</type>\n<content>\n$verb file\n</content>"
+                }
+                else -> error("Unknown text tool.")
             }
         }
     }
