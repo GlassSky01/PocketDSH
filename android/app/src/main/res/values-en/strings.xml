@@ -3,6 +3,8 @@
     <string name="stream_running">Receiving the model reply</string>
     <string name="stream_finished">Model request finished</string>
     <string name="waiting_channel">Agent input</string>
-    <string name="waiting_approval">A file operation needs approval. Tap to review.</string>
+    <string name="waiting_approval">An operation needs approval. Tap to review.</string>
     <string name="waiting_question">A task needs your answer. Tap to review.</string>
+    <string name="job_running">Running background commands</string>
+    <string name="job_finished">Background command ended</string>
 </resources>

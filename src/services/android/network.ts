@@ -29,7 +29,9 @@ export type AndroidFileTools = {
   outputRefs?: string[]
   fileObservation?: { session: string; reply: string; parent?: string }
   goal?: import('../chat/types.js').Goal
-  origin?: 'user' | 'goal' | 'recovery'
+  origin?: 'user' | 'goal' | 'recovery' | 'job'
+  shell?: boolean
+  jobReplies?: string[]
   checkpoint?: boolean
   filePolicy?: 'workspace-write' | 'ask' | 'request-write' | 'read-only'
   imageInput?: boolean
@@ -38,7 +40,7 @@ export type AndroidFileTools = {
   skillUserText?: string
   searchTimeoutMs?: number
   sampleOverCapGlobResults?: boolean
-  mcpServers?: { name: string; url: string; token?: string }[]
+  mcpServers?: { id: string; name: string; url: string; token?: string }[]
   clock?: RequestClock
   runtimeContext?: { text: string; sections: unknown; retained: boolean }
 }

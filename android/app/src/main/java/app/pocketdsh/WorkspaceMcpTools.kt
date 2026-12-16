@@ -1,26 +1,147 @@
 package app.pocketdsh
 
-import android.util.Log
 import org.json.JSONArray
 import org.json.JSONObject
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 
-internal class WorkspaceMcpTools : AutoCloseable {
+/** A lease belongs to one model loop. Idle leases retain no request or Activity callback. */
+internal object McpConnections {
+    class Slot(val id: String, val scope: String, val config: String) {
+        var client: WorkspaceMcp? = null
+        var tools = emptyList<WorkspaceMcp.Tool>()
+        var attempts = 0
+        var retryAt = 0L
+        var refreshAt = 0L
+        var generation = 0L
+        @Volatile var invalid = false
+        @Volatile var state = "connecting"
+        @Volatile var count = 0
+        var leased = true
+    }
+
+    private val pool = mutableListOf<Slot>()
+    private val cleanup = Executors.newSingleThreadScheduledExecutor { task ->
+        Thread(task, "PocketDSH-MCP-idle").apply { isDaemon = true }
+    }
+
+    @Synchronized
+    fun acquire(scope: String, entry: JSONObject): Slot {
+        val id = entry.optString("id", entry.getString("name"))
+        val key = entry.toString()
+        val slot = pool.firstOrNull { !it.leased && !it.invalid && it.id == id && it.scope == scope && it.config == key }
+            ?: Slot(id, scope, key).also { pool.add(it) }
+        slot.leased = true
+        slot.generation++
+        return slot
+    }
+
+    private fun retire(slot: Slot) {
+        pool.remove(slot)
+        slot.client?.let { cleanup.execute { runCatching { it.close() } } }
+    }
+
+    @Synchronized
+    fun release(slot: Slot) {
+        slot.client?.ensureActive = {}
+        if (slot.client?.disconnected == true) slot.state = "retrying"
+        slot.leased = false
+        if (slot.invalid || slot.scope.isBlank()) return retire(slot)
+        val version = slot.generation
+        cleanup.schedule({
+            synchronized(this) {
+                if (!slot.leased && slot.generation == version && slot in pool) retire(slot)
+            }
+        }, 5, TimeUnit.MINUTES)
+        while (pool.count { !it.leased } > 16) retire(pool.first { !it.leased })
+    }
+
+    @Synchronized
+    fun reset(id: String? = null, scope: String? = null): JSONObject {
+        for (slot in pool.filter { (id == null || it.id == id) && (scope == null || it.scope == scope) }) {
+            slot.invalid = true
+            if (!slot.leased) retire(slot)
+        }
+        return JSONObject()
+    }
+
+    @Synchronized
+    fun status() = JSONObject().apply {
+        for (slot in pool.filterNot { it.invalid }.sortedBy { it.leased }) {
+            put(slot.id, JSONObject().put("state", slot.state).put("count", slot.count))
+        }
+    }
+}
+
+internal class WorkspaceMcpTools(private val scope: String = "") : AutoCloseable {
     private val clients = linkedMapOf<String, WorkspaceMcp>()
     private val tools = linkedMapOf<String, Pair<WorkspaceMcp, WorkspaceMcp.Tool>>()
+    private val slots = linkedMapOf<String, McpConnections.Slot>()
+    private var active: () -> Unit = {}
 
     fun connect(config: JSONArray?, ensureActive: () -> Unit) {
+        active = ensureActive
         for (entry in config?.objects().orEmpty().take(4)) {
-            ensureActive()
-            val client = runCatching { WorkspaceMcp(entry, ensureActive) }.getOrNull() ?: continue
-            if (client.name in clients) continue
+            val name = entry.optString("name")
+            if (name.isBlank() || name in slots) continue
+            slots[name] = McpConnections.acquire(scope, entry)
+        }
+        refresh(force = true)
+    }
+
+    private fun connect(slot: McpConnections.Slot) {
+        slot.state = if (slot.attempts > 0) "reconnecting" else "connecting"
+        val client = WorkspaceMcp(JSONObject(slot.config), active)
+        slot.client = client
+        slot.tools = client.initialize()
+    }
+
+    fun refresh(force: Boolean = false) {
+        val now = System.nanoTime()
+        clients.clear()
+        tools.clear()
+        for ((name, slot) in slots) {
+            active()
+            if (force && slot.attempts >= 10) slot.attempts = 0
+            if (slot.invalid || slot.attempts >= 10 || slot.attempts > 0 && now < slot.retryAt) continue
+            val old = slot.client
             try {
-                val definitions = client.initialize()
-                clients[client.name] = client
-                definitions.forEach { tools.putIfAbsent(it.name, client to it) }
+                if (old == null || old.disconnected) {
+                    runCatching { old?.close() }
+                    connect(slot)
+                } else {
+                    old.ensureActive = active
+                    if (force || old.dirty || now >= slot.refreshAt) {
+                        try {
+                            slot.tools = old.listTools()
+                        } catch (error: Exception) {
+                            active()
+                            if (!old.disconnected) throw error
+                            runCatching { old.close() }
+                            connect(slot)
+                        }
+                    } else {
+                        clients[name] = old
+                        slot.tools.forEach { tools.putIfAbsent(it.name, old to it) }
+                        continue
+                    }
+                }
+                slot.attempts = 0
+                slot.refreshAt = System.nanoTime() + 30_000_000_000L
+                val client = checkNotNull(slot.client)
+                clients[name] = client
+                slot.tools.forEach { tools.putIfAbsent(it.name, client to it) }
+                slot.count = slot.tools.size
+                slot.state = "connected"
             } catch (_: Exception) {
-                runCatching { client.close() }
-                ensureActive()
-                Log.w("PocketDSH", "Could not connect to configured MCP server ${client.name}")
+                runCatching { slot.client?.close() }
+                slot.client = null
+                slot.count = 0
+                slot.state = "offline"
+                active()
+                val delay = minOf(30_000L, 500L shl slot.attempts++)
+                slot.retryAt = System.nanoTime() + delay * 1_000_000L
+                if (slot.attempts < 10) slot.state = "retrying"
             }
         }
     }
@@ -59,8 +180,12 @@ internal class WorkspaceMcpTools : AutoCloseable {
     fun contains(name: String) = name in tools || (name in resourceMethods && resourceServers.isNotEmpty())
 
     fun call(name: String, args: JSONObject): WorkspaceMcp.Result {
-        tools[name]?.let { (client, tool) -> return client.call(tool, args) }
+        tools[name]?.let { (client, tool) ->
+            check(slots[client.name]?.invalid == false && !client.disconnected) { "MCP connection is no longer available." }
+            return client.call(tool, args)
+        }
         val client = clients[args.getString("server")] ?: error("Unknown MCP resource server.")
+        check(slots[client.name]?.invalid == false && !client.disconnected) { "MCP connection is no longer available." }
         val params = JSONObject()
         for (key in listOf("cursor", "uri")) {
             if (args.has(key)) params.put(key, args.getString(key))
@@ -69,7 +194,8 @@ internal class WorkspaceMcpTools : AutoCloseable {
     }
 
     override fun close() {
-        clients.values.forEach { runCatching { it.close() } }
+        slots.values.forEach(McpConnections::release)
+        slots.clear()
     }
 
     companion object {

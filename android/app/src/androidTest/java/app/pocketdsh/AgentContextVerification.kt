@@ -56,6 +56,7 @@ internal fun verifyAgentContext(cache: File) {
     verifyUserQuestions()
     verifyApprovals(cache)
     verifyGoalsAndCheckpoints(cache)
+    verifyShell(cache)
     verifySkills(cache)
     verifyDeliverables(cache)
     for (openAI in listOf(true, false)) {
@@ -127,6 +128,8 @@ internal fun verifyAgentContext(cache: File) {
         override fun moveFolder(path: String, destination: String) = error("Unexpected folder move")
     }
     val calls = mutableListOf<String>()
+    var catalogChanged = false
+    var mcpExpired = false
     URL.setURLStreamHandlerFactory { scheme ->
         if (scheme != "https") null else object : URLStreamHandler() {
             override fun openConnection(url: URL): HttpURLConnection = object : HttpURLConnection(url) {
@@ -148,6 +151,10 @@ internal fun verifyAgentContext(cache: File) {
                         check(getRequestProperty("MCP-Protocol-Version") == "2025-06-18")
                     }
                     calls.add(method)
+                    if (mcpExpired && method == "tools/call") {
+                        mcpExpired = false
+                        return 404
+                    }
                     return if (rpc.has("id")) 200 else 202
                 }
                 override fun getInputStream(): java.io.InputStream {
@@ -162,8 +169,13 @@ internal fun verifyAgentContext(cache: File) {
                         }
                         else -> error("Unexpected MCP method")
                     }
+                    if (catalogChanged && rpc.getString("method") == "tools/list") {
+                        result.getJSONArray("tools").getJSONObject(0).put("name", "replacement")
+                    }
+                    val notify = if (catalogChanged && rpc.getString("method") == "tools/call")
+                        "data: {\"jsonrpc\":\"2.0\",\"method\":\"notifications/tools/list_changed\"}\n\n" else ""
                     val response = JSONObject().put("jsonrpc", "2.0").put("id", rpc.getInt("id")).put("result", result)
-                    return "data: $response\n\n".byteInputStream()
+                    return (notify + "data: $response\n\n").byteInputStream()
                 }
             }
         }
@@ -201,11 +213,15 @@ internal fun verifyAgentContext(cache: File) {
                         check(result.getJSONObject(1).getString("text").contains("nested-guidance"))
                         check(result.getJSONObject(2).getString("text").contains("turn 1, step 2:"))
                         check(body.contains("preceding step context:"))
+                        catalogChanged = true
                         tool("mcp__test__lookup", """{"q":"demo"}""")
                     }
                     2 -> {
                         val result = messages.getJSONObject(messages.length() - 1).getJSONArray("content").getJSONObject(0)
                         check(result.getBoolean("is_error") && result.getString("content") == "fixture-tool-error")
+                        val names = request.getJSONArray("tools").objects().map { it.getString("name") }
+                        check("mcp__test__replacement" in names && "mcp__test__lookup" !in names)
+                        catalogChanged = false
                         JSONObject().put("type", "text").put("text", "Finished")
                     }
                     else -> error("Unexpected model step")
@@ -217,11 +233,33 @@ internal fun verifyAgentContext(cache: File) {
                 null
             }, source)
         check(agent.run("""{"system":"Fixture","messages":[{"role":"user","content":"Run fixture."}]}""") { events.add(JSONObject(it)) } == null)
-        check(calls == listOf("initialize", "notifications/initialized", "tools/list", "tools/call"))
+        check(calls == listOf("initialize", "notifications/initialized", "tools/list", "tools/call", "tools/list"))
         val injections = events.filter { it.optString("type") == "pocketdsh_context" }.map { it.getJSONObject("context") }
         check(injections.map { it.getJSONObject("source").getString("kind") } ==
-            listOf("agent-instructions", "runtime-context", "time-context", "agent-instructions", "time-context", "time-context"))
+            listOf("agent-instructions", "runtime-context", "time-context", "agent-instructions", "time-context", "mcp", "time-context"))
+        check(injections.single { it.getJSONObject("source").getString("kind") == "mcp" }
+            .getJSONObject("source").getJSONArray("blocks").objects().map { it.getString("type") } ==
+            listOf("tool-removal", "tool-addition"))
         check(injections.filter { it.has("clockStep") }.map { it.getInt("clockStep") } == listOf(1, 2, 3))
+        val config = options.getJSONArray("mcpServers")
+        val mcpBaseline = calls.size
+        WorkspaceMcpTools("reuse").use { it.connect(config) {} }
+        WorkspaceMcpTools("reuse").use { connection ->
+            connection.connect(config) {}
+            check(calls.drop(mcpBaseline).count { it == "initialize" } == 1)
+            mcpExpired = true
+            check(runCatching { connection.call("mcp__test__lookup", JSONObject().put("q", "demo")) }.isFailure)
+            connection.refresh()
+            check(calls.drop(mcpBaseline).count { it == "tools/call" } == 1)
+            check(calls.drop(mcpBaseline).count { it == "initialize" } == 2)
+            catalogChanged = true
+            connection.call("mcp__test__lookup", JSONObject().put("q", "demo"))
+            connection.refresh()
+            check(connection.contains("mcp__test__replacement") && !connection.contains("mcp__test__lookup"))
+            check(McpConnections.status().getJSONObject("test").getInt("count") == 1)
+            catalogChanged = false
+        }
+        McpConnections.reset("test")
         val earlier = 1_000_000L
         val clock = WorkspaceTimeContext(JSONObject().put("turn", 2).put("firstStep", 1)
             .put("browserTimeZones", JSONArray().put("UTC").put("Asia/Shanghai")).put("timeZone", "UTC")

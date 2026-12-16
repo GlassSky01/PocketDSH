@@ -1,9 +1,9 @@
 import { GlobalHomeSettings } from './GlobalHome.js'
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { useTranslate } from '../../i18n/index.js'
-import { isAndroidApp } from '../../services/android/bridge.js'
+import { callAndroid, isAndroidApp } from '../../services/android/bridge.js'
 import { getMcpToken, maxMcpServers,
-  saveAutoResume, saveFilePolicy, type FilePolicy, removeMcpServer, saveInstructionDirectory, saveMcpServer, saveTimeContext,
+  saveShell, saveJobWake, saveAutoResume, saveFilePolicy, type FilePolicy, removeMcpServer, saveInstructionDirectory, saveMcpServer, saveTimeContext,
   useAgentSettings, type McpServer } from '../../services/agentSettings.js'
 import { useWorkspaceSettings } from '../../services/workspaceSettings.js'
 import { resolveTimeZone } from '../../services/chat/timeContext.js'
@@ -12,8 +12,16 @@ import styles from './ModelsSettings.module.css'
 
 export const AgentSettings = () => {
   const t = useTranslate()
-  const { servers, filePolicy, autoResume } = useAgentSettings()
+  const { servers, filePolicy, autoResume, shell, jobWake } = useAgentSettings()
   const [editor, setEditor] = useState<McpServer | 'new' | null>(null)
+  const [status, setStatus] = useState<Record<string, { state: string; count: number }>>({})
+  useEffect(() => {
+    if (!isAndroidApp || !servers.length) {return}
+    const refresh = () => void callAndroid<typeof status>('mcp.status', {}).then(setStatus).catch(() => {})
+    refresh()
+    const timer = window.setInterval(refresh, 3000)
+    return () => window.clearInterval(timer)
+  }, [servers])
   const [removing, setRemoving] = useState(false)
   const workspaces = useWorkspaceSettings((state) => state.custom)
   return (
@@ -43,6 +51,23 @@ export const AgentSettings = () => {
             }} />
             {t('autoRecovery')}
           </label>
+          <label className={styles.presetChoice}>
+            <input type="checkbox" checked={shell} onChange={(event) => {
+              void saveShell(event.target.checked).catch(() => showToast({ type: 'error', key: 'agentSaveFailed' }))
+            }} />
+            {t('shellEnable')}
+          </label>
+          <small>{t('shellWarning')}</small>
+          {shell && <label className={styles.presetChoice}>
+            <input type="checkbox" checked={jobWake} onChange={(event) => {
+              try {saveJobWake(event.target.checked)} catch {showToast({ type: 'error', key: 'agentSaveFailed' })}
+            }} />
+            {t('jobWake')}
+          </label>}
+          {shell && <button className={styles.secondaryButton} type="button" onClick={() => {
+            void callAndroid('shell.reset', {}).then(() => showToast({ key: 'shellResetDone' }))
+              .catch(() => showToast({ type: 'error', key: 'agentSaveFailed' }))
+          }}>{t('shellReset')}</button>}
           <GlobalHomeSettings />
           <WorkspaceDirectorySettings />
           <header className={styles.sectionHeader}>
@@ -55,6 +80,10 @@ export const AgentSettings = () => {
                 <div className={styles.rowHead}>
                   <div className={styles.rowIdentity}>
                     <strong>{server.name}</strong>
+                    <small>{status[server.id]?.state === 'connected'
+                      ? t('mcpConnected') + ' · ' + status[server.id].count
+                      : t(!status[server.id] ? 'mcpIdle' : status[server.id].state === 'offline' ? 'mcpOffline'
+                        : status[server.id].state === 'connecting' ? 'mcpConnecting' : 'mcpRetrying')}</small>
                     <span className={styles.rowTag}>{server.workspace
                       ? workspaces.find(({ id }) => id === server.workspace)?.name || t('agentMissingWorkspace')
                       : t('agentAllWorkspaces')}</span>

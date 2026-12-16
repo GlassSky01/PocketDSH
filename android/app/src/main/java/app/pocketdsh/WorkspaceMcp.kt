@@ -5,8 +5,8 @@ import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URI
 
-/** A turn-scoped Streamable HTTP MCP client. All network targets come from user settings. */
-internal class WorkspaceMcp(config: JSONObject, private val ensureActive: () -> Unit) : AutoCloseable {
+/** A session-scoped Streamable HTTP MCP client. All network targets come from user settings. */
+internal class WorkspaceMcp(config: JSONObject, var ensureActive: () -> Unit) : AutoCloseable {
     val name = config.getString("name").also { require(it.matches(Regex("[a-zA-Z0-9_-]{1,20}"))) }
     private val endpoint = URI(config.getString("url")).also {
         require(it.scheme == "https" && it.host != null && it.userInfo == null && it.fragment == null &&
@@ -16,6 +16,11 @@ internal class WorkspaceMcp(config: JSONObject, private val ensureActive: () -> 
     private var session: String? = null
     private var protocol: String? = null
     private var requestId = 0
+    private var hasTools = false
+    var dirty = false
+        private set
+    var disconnected = false
+        private set
 
     var instructions = ""
         private set
@@ -36,7 +41,13 @@ internal class WorkspaceMcp(config: JSONObject, private val ensureActive: () -> 
         val capabilities = result.getJSONObject("capabilities")
         resources = capabilities.has("resources")
         instructions = utf8Prefix(result.optString("instructions").trim(), 32_768)
-        if (!capabilities.has("tools")) return emptyList()
+        hasTools = capabilities.has("tools")
+        return listTools()
+    }
+
+    fun listTools(): List<Tool> {
+        dirty = false
+        if (!hasTools) return emptyList()
         val tools = linkedMapOf<String, Tool>()
         val cursors = mutableSetOf<String>()
         var cursor = ""
@@ -94,7 +105,12 @@ internal class WorkspaceMcp(config: JSONObject, private val ensureActive: () -> 
     private fun rpc(method: String, params: JSONObject): JSONObject {
         val id = ++requestId
         val payload = JSONObject().put("jsonrpc", "2.0").put("method", method).put("params", params).put("id", id)
-        val response = checkNotNull(send(payload, id))
+        val response = try {
+            checkNotNull(send(payload, id))
+        } catch (error: Exception) {
+            disconnected = true
+            throw error
+        }
         val error = response.optJSONObject("error")
         check(error == null) { utf8Prefix(error?.optString("message").orEmpty(), 2048) }
         return response.getJSONObject("result")
@@ -121,6 +137,10 @@ internal class WorkspaceMcp(config: JSONObject, private val ensureActive: () -> 
             connection.setFixedLengthStreamingMode(bytes.size)
             connection.outputStream.use { it.write(bytes) }
             val status = connection.responseCode
+            if (status == 404 && session != null) {
+                session = null
+                error("MCP session expired. No result received. Verify the operation before retrying.")
+            }
             check(status in 200..299) { "MCP server $name returned HTTP $status." }
             connection.getHeaderField("Mcp-Session-Id")?.let {
                 require(it.length <= 256 && it.all { char -> char.code in 33..126 })
@@ -144,7 +164,8 @@ internal class WorkspaceMcp(config: JSONObject, private val ensureActive: () -> 
                         if (field.startsWith("data:")) body.append(field.removePrefix("data:").removePrefix(" ")).append('\n')
                         if (field.isEmpty() && body.isNotEmpty()) {
                             val event = JSONObject(body.toString())
-                            if (event.has("id") && event.optInt("id") == id) return@use event
+                            if (event.optString("method") == "notifications/tools/list_changed") dirty = true
+                            if (!event.has("method") && event.has("id") && event.optInt("id") == id) return@use event
                             body.clear()
                         }
                     } else line.append(char.toChar())

@@ -1,0 +1,96 @@
+package app.pocketdsh
+
+import org.json.JSONObject
+import java.io.File
+import java.util.UUID
+
+internal fun verifyShell(cache: File) {
+    val executable = System.getProperty("pocketdsh.test.sh") ?: when {
+        File("/system/bin/sh").isFile -> "/system/bin/sh"
+        File("/bin/sh").isFile -> "/bin/sh"
+        else -> return
+    }
+    check(File(executable).canExecute()) { "Missing test shell: $executable" }
+    val dir = File(cache, "shell-${UUID.randomUUID()}").apply { check(mkdir()) }
+    try {
+        val suffix = "\n[status: completed, exit code 0]"
+        val text = "a".repeat(40_000) + suffix
+        val preview = WorkspaceToolOutputs(File(dir, "outputs"), null).job(text)
+        check(preview.ref != null && preview.text.endsWith(suffix) && preview.inline(text).endsWith(suffix))
+        for (openAI in listOf(false, true)) {
+            val definitions = ShellJobs.declarations(openAI, dir.path).map { it.optJSONObject("function") ?: it }
+            check(definitions.map { it.getString("name") }.toSet() == ShellJobs.controls + "android_shell")
+            val schema = definitions.first().getJSONObject(if (openAI) "parameters" else "input_schema")
+            check(schema.getJSONArray("required").length() == 1)
+            check(schema.getJSONObject("properties").getJSONObject("run_in_background").getString("type") == "boolean")
+        }
+        File(dir, "sub").mkdir()
+        AndroidShell("fixture", dir, executable).use { shell ->
+            check(runCatching { shell.run("echo denied > marker", {}) { false } }.isFailure)
+            check(!File(dir, "marker").exists())
+            val first = shell.run("cd sub && export VALUE='persisted'", {}) { true }
+            check(!first.isError && shell.cwd.endsWith("/sub")) { first.content }
+            val second = shell.run("printf '%s' \"\$VALUE\"", {}) { it.getString("directory").endsWith("/sub") }
+            check(second.content.endsWith("persisted")) { second.content }
+            check(shell.run("false", {}) { true }.isError)
+            val multiline = shell.run("echo 'first'\necho 'second' >&2", {}) { true }
+            check("first" in multiline.content && "second" in multiline.content)
+            val timeout = runCatching { shell.run("sleep 1", {}, 80) { true } }.exceptionOrNull()
+            check(timeout is ToolTimeoutError)
+            check(runCatching { shell.run("echo after", {}) { true } }.isFailure)
+        }
+        AndroidShell("jobs", dir, executable).use { shell ->
+            fun launch(command: String) = shell.run(command, {}, background = true) {
+                it.getBoolean("run_in_background") && it.getString("command") == command
+            }.content.substringAfterLast(' ')
+            fun read(id: String, timeout: Long = 5000) = ShellJobs.call("jobs", "job_output",
+                JSONObject().put("job_id", id).put("wait", true).put("timeout_ms", timeout)) {}
+            check(runCatching { shell.run("echo blocked", {}, background = true) { false } }.isFailure)
+            check(ShellJobs.call("jobs", "job_list", JSONObject()) {} == "(no background jobs)")
+            val first = launch("printf out; printf err >&2; exit 3")
+            check(first in ShellJobs.call("jobs", "job_list", JSONObject()) {})
+            check(runCatching { ShellJobs.call("other", "job_kill", JSONObject().put("job_id", first)) {} }.isFailure)
+            check(runCatching { ShellJobs.inspect("other", first) }.isFailure)
+            check(read(first) == "out\n[stderr]\nerr\n[status: failed, exit code 3]")
+            val retained = ShellJobs.inspect("jobs", first).getString("output")
+            check("out" in retained && "err" in retained)
+            check(!ShellJobs.claim("jobs", first))
+            check(read(first).startsWith("(no new output)"))
+            check(ShellJobs.notices("jobs").isEmpty())
+            val second = launch("exec sleep 4")
+            check("[status: running]" in read(second, 10))
+            check(ShellJobs.call("jobs", "job_kill", JSONObject().put("job_id", second)) {}.startsWith("requested"))
+            check("[status: killed]" in read(second))
+            val third = launch("printf 'hello'")
+            val deadline = System.nanoTime() + 5_000_000_000L
+            while (ShellJobs.running() && System.nanoTime() < deadline) Thread.sleep(10)
+            check(ShellJobs.notices("jobs", setOf("other-branch")).isEmpty())
+            check(!ShellJobs.claim("other", third))
+            check(ShellJobs.claim("jobs", third) && !ShellJobs.claim("jobs", third))
+            check(ShellJobs.inspect("jobs", third).getString("output") == "hello")
+            check(ShellJobs.notices("jobs").single().endsWith("Output:\nhello"))
+            check(ShellJobs.notices("jobs").isEmpty())
+            check(ShellJobs.inspect("jobs", third).getString("output") == "hello")
+            check(read(third).startsWith("(no new output)"))
+            val large = launch("i=0; while [ \"\$i\" -lt 300 ]; do printf 1234567890; i=\$((i+1)); done")
+            val end = System.nanoTime() + 5_000_000_000L
+            while (ShellJobs.running() && System.nanoTime() < end) Thread.sleep(10)
+            check(ShellJobs.notices("jobs").single().endsWith("with job_output."))
+            check(read(large).startsWith("1234567890".repeat(300)))
+            launch("exec sleep 4")
+            AndroidShell.reset("jobs")
+            check(!ShellJobs.running())
+            check(ShellJobs.call("jobs", "job_list", JSONObject()) {} == "(no background jobs)")
+        }
+        AndroidShell("cancel", dir, executable).use { shell ->
+            val start = System.nanoTime()
+            val error = runCatching {
+                shell.run("sleep 1", { check(System.nanoTime() - start < 100_000_000) { "cancelled" } }, 3000) { true }
+            }.exceptionOrNull()
+            check(error?.message == "cancelled")
+            check(runCatching { shell.run("echo after", {}) { true } }.isFailure)
+        }
+    } finally {
+        dir.deleteRecursively()
+    }
+}

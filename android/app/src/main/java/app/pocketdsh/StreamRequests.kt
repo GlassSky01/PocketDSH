@@ -35,8 +35,17 @@ internal object StreamRequests {
             val sharedStorage = it.optBoolean("sharedStorage") && SharedStorageFiles.isGranted()
             val home = runCatching { GlobalHome(context.applicationContext).storage() }.getOrNull()
             val logs = File(context.filesDir, "workspace-runs").apply { mkdirs() }
-            val assets = context.applicationContext.assets
-            WorkspaceRun(storage, sharedStorage, File(logs, "$id.jsonl"), it, home) {
+            val appContext = context.applicationContext
+            val shell = if (it.optBoolean("shell") && it.optString("filePolicy") != "read-only" &&
+                File("/system/bin/sh").canExecute()) {
+                val session = it.getJSONObject("fileObservation").getString("session")
+                val direct = storage?.searchDirectory()?.let(::File)?.takeIf { path -> path.isDirectory && path.canRead() }
+                val cwd = direct ?: File(context.cacheDir, "shell/" + java.util.UUID.nameUUIDFromBytes(session.toByteArray()))
+                    .apply { check(isDirectory || mkdirs() || isDirectory) }
+                AndroidShell.acquire(session, cwd)
+            } else null
+            val assets = appContext.assets
+            WorkspaceRun(storage, sharedStorage, File(logs, "$id.jsonl"), it, home, shell) {
                 assets.open("skills/pocketdsh-doc/README.md").bufferedReader().use { reader -> reader.readText() }
             }
         }
@@ -129,6 +138,7 @@ internal object StreamRequests {
         val journal: File,
         val options: JSONObject,
         val home: WorkspaceStorage?,
+        val shell: AndroidShell?,
         val documentation: () -> String,
     )
 
@@ -221,7 +231,7 @@ internal object StreamRequests {
 
         private fun runWorkspace(run: WorkspaceRun): Boolean {
             val shared = if (run.sharedStorage) SharedStorageFiles(::ensureActive) else null
-            val agent = WorkspaceAgent(run.storage, shared, run.journal, run.options, ::ensureActive, ::exchange, ::streamTurn, run.home, questions, run.documentation)
+            val agent = WorkspaceAgent(run.storage, shared, run.journal, run.options, ::ensureActive, ::exchange, ::streamTurn, run.home, questions, run.documentation, run.shell)
             val observers = listOfNotNull(run.storage, run.home).filterIsInstance<DocumentWorkspaceStorage>()
                 .mapNotNull { runCatching { it.watchChanges(agent::invalidateSkills) }.getOrNull() }
             val error = try {

@@ -43,6 +43,17 @@ internal class WorkspaceToolOutputs(private val directory: File, refs: JSONArray
         }
     }
 
+    /** Keep the job status visible even when the output body goes into a reference. */
+    fun job(text: String): Preview {
+        val saved = keep(text, 8192)
+        if (saved.text == text) return saved
+        val status = text.substringAfterLast("\n[status: ", "")
+        if (status.isEmpty()) return saved
+        val suffix = "\n[status: $status"
+        val model = saved.inline(text)
+        return Preview(saved.text + suffix, saved.ref, if (model == text) model else model + suffix)
+    }
+
     /** Save the sorted, unsampled result before applying either display budget. */
     fun search(tool: String, full: String, path: String, sample: Boolean): Preview {
         val partial = full.endsWith("[Results limited. Narrow the search path.]")

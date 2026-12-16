@@ -81,3 +81,27 @@ test('a surviving service is reattached without reading or acknowledging its liv
   assert.deepEqual(await recoverSessions(live), [])
   assert.equal(live[0].request, 'still-running')
 })
+
+const { canWakeJob } = await import('../src/services/chat/jobWake.ts')
+const jobRequest = { role: 'user', id: 'u' }
+const jobReply = { role: 'assistant', id: 'r', status: 'done', stopReason: 'end_turn' }
+
+test('job wake requires a successful turn on the launching branch', () => {
+  assert.equal(canWakeJob([jobRequest, jobReply], 'r'), true)
+  assert.equal(canWakeJob([jobRequest, jobReply], 'another-branch'), false)
+  for (const patch of [{ status: 'stopped' }, { status: 'error' }, { status: 'streaming' },
+    { stopReason: 'max_tokens' }, { recovery: {} }]) {
+    assert.equal(canWakeJob([jobRequest, { ...jobReply, ...patch }], 'r'), false)
+  }
+  assert.equal(canWakeJob([{ ...jobRequest, origin: 'recovery' }, jobReply], 'r'), false)
+})
+
+test('job wake stops after four automatic turns until new human input', () => {
+  const history = [jobRequest, jobReply]
+  for (let i = 0; i < 4; i++) {
+    assert.equal(canWakeJob(history, 'r'), true)
+    history.push({ ...jobRequest, origin: 'job' }, { ...jobReply, id: 'wake-' + i })
+  }
+  assert.equal(canWakeJob(history, 'r'), false)
+  assert.equal(canWakeJob([...history, jobRequest, jobReply], 'r'), true)
+})

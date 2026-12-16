@@ -17,6 +17,7 @@ internal class WorkspaceAgent(
     private val home: WorkspaceStorage? = null,
     private val questions: UserQuestions? = null,
     private val documentation: (() -> String)? = null,
+    private val shell: AndroidShell? = null,
 ) {
     private val filePolicy = options.optString("filePolicy", "workspace-write").also {
         require(it in setOf("workspace-write", "ask", "read-only", "request-write"))
@@ -36,7 +37,7 @@ internal class WorkspaceAgent(
     private data class ToolCall(val id: String, val name: String, val args: JSONObject?)
 
     fun run(input: String, emit: (String) -> Unit): AgentResponse? =
-        WorkspaceMcpTools().use {
+        WorkspaceMcpTools(options.optJSONObject("fileObservation")?.optString("session").orEmpty()).use {
             it.connect(options.optJSONArray("mcpServers"), ensureActive)
             run(input, emit, it)
         }
@@ -51,17 +52,17 @@ internal class WorkspaceAgent(
         val changes = WorkspaceChanges(diffDirectory)
         val outputs = WorkspaceToolOutputs(File(journal.parentFile, "outputs"), options.optJSONArray("outputRefs"))
         outputs.expire()
-        val pluginPrompt = mcp.prompt()
-        if (pluginPrompt.isNotEmpty()) {
-            if (openAI) {
-                val system = request.getJSONArray("messages").getJSONObject(0)
-                system.put("content", listOf(system.optString("content"), pluginPrompt).filter(String::isNotEmpty)
-                    .joinToString("\n\n"))
-            } else {
-                request.put("system", listOf(request.optString("system"), pluginPrompt).filter(String::isNotEmpty)
-                    .joinToString("\n\n"))
-            }
+        val system = if (openAI) request.getJSONArray("messages").getJSONObject(0) else request
+        val systemField = if (openAI) "content" else "system"
+        val basePrompt = system.optString(systemField)
+        var pluginPrompt = ""
+        fun refreshPrompt() {
+            val next = mcp.prompt()
+            if (next == pluginPrompt) return
+            pluginPrompt = next
+            system.put(systemField, listOf(basePrompt, next).filter(String::isNotEmpty).joinToString("\n\n"))
         }
+        refreshPrompt()
         val workspace = options.optString("id")
         val prior = options.optJSONObject("instructions")
         val instructionEnabled = storage != null || prior != null || home != null
@@ -86,6 +87,14 @@ internal class WorkspaceAgent(
         if (storage != null || home != null) textTools.declarations(openAI, filePolicy != "read-only").forEach(existing::put)
         val imageEnabled = options.optBoolean("imageInput") && (storage != null || home != null)
         if (storage != null || home != null) existing.put(Deliverables.declaration(openAI))
+        val terminal = shell?.takeIf { questions != null && filePolicy != "read-only" }
+        val jobReplies = options.optJSONArray("jobReplies")?.let { replies ->
+            buildSet {
+                add(options.getJSONObject("fileObservation").getString("reply"))
+                for (i in 0 until replies.length()) add(replies.getString(i))
+            }
+        }
+        if (terminal != null) ShellJobs.declarations(openAI, terminal.cwd).forEach(existing::put)
         val available = buildList {
             if (imageEnabled) add(Tool("read_image",
                 "Read a PNG/JPEG/WebP/GIF file and return the image itself. Large images are downscaled automatically; do not install image libraries or create thumbnails to inspect an image.",
@@ -119,7 +128,9 @@ internal class WorkspaceAgent(
                     .put("description", "Explain why this exact operation needs write access, in the user's language."))
             }
         }
-        mcp.declarations(openAI).forEach(existing::put)
+        val baseCount = existing.length()
+        var definitions = mcp.declarations(openAI)
+        definitions.forEach(existing::put)
         var outputToolDeclared = outputs.available
         if (outputToolDeclared) {
             existing.put(outputDefinition.declaration(openAI))
@@ -169,10 +180,37 @@ internal class WorkspaceAgent(
                 "Use get_goal for the exact id and revision before any update. Only mark complete after verification. " +
                 "An automatic round is not a direct user request. Do not start a replacement goal automatically.")
         }
+        fun refreshMcp() {
+            mcp.refresh()
+            refreshPrompt()
+            val next = mcp.declarations(openAI)
+            fun keys(entries: List<JSONObject>) = entries.associate { item ->
+                (item.optJSONObject("function") ?: item).getString("name") to item.toString()
+            }
+            val before = keys(definitions)
+            val after = keys(next)
+            if (before == after) return
+            val changes = JSONArray()
+            for ((name, value) in before) if (after[name] != value) {
+                changes.put(JSONObject().put("type", "tool-removal").put("toolName", name))
+            }
+            for ((name, value) in after) if (before[name] != value) {
+                changes.put(JSONObject().put("type", "tool-addition").put("toolName", name))
+            }
+            while (existing.length() > baseCount) existing.remove(existing.length() - 1)
+            definitions = next
+            next.forEach(existing::put)
+            if (outputToolDeclared) existing.put(outputDefinition.declaration(openAI))
+            request.put("tools", existing)
+            emit(JSONObject().put("type", "pocketdsh_context").put("context", JSONObject()
+                .put("id", java.util.UUID.randomUUID().toString()).put("at", System.currentTimeMillis()).put("text", "")
+                .put("source", JSONObject().put("kind", "mcp").put("blocks", changes))).toString())
+        }
         val repeats = ToolRepeats()
         var step = 0
         while (true) {
             ensureActive()
+            if (step > 0) refreshMcp()
             context.prepare()
             restoreCompactedInstructions()
             ensureActive()
@@ -181,6 +219,13 @@ internal class WorkspaceAgent(
             clock?.sample(clock.firstStep + step)?.let { reading ->
                 context.appendStepContext(reading.text)
                 emit(reading.event().toString())
+            }
+            if (terminal != null) for (notice in ShellJobs.notices(terminal.session, jobReplies)) {
+                context.appendStepContext(notice)
+                emit(JSONObject().put("type", "pocketdsh_context").put("context", JSONObject()
+                    .put("id", java.util.UUID.randomUUID().toString()).put("at", System.currentTimeMillis())
+                    .put("text", notice).put("source", JSONObject().put("kind", "tool-jobs").put("form", "notice")
+                        .put("summary", notice.substringBefore(". Output:").take(240)))).toString())
             }
             var turn = WorkspaceTurn(openAI, blockOffset, emit)
             val error = try {
@@ -267,7 +312,18 @@ internal class WorkspaceAgent(
                             check(approved) { "The user rejected this file operation. Do not retry it another way." }
                         }
                     }
-                    if (mcp.contains(call.name)) mcp.call(call.name, checkNotNull(call.args))
+                    if (call.name == "android_shell") {
+                        check(terminal != null && questions != null) { "Android shell unavailable." }
+                        val command = checkNotNull(call.args).get("command") as String
+                        val background = call.args.has("run_in_background") && call.args.get("run_in_background") as Boolean
+                        terminal.run(command, ensureActive, background = background,
+                            reply = options.getJSONObject("fileObservation").getString("reply")) { details ->
+                            questions.approve(call.name, details).also { approval = if (it) "approved" else "rejected" }
+                        }
+                    } else if (call.name in ShellJobs.controls) {
+                        check(terminal != null) { "Android shell unavailable." }
+                        WorkspaceMcp.Result(ShellJobs.call(terminal.session, call.name, checkNotNull(call.args), ensureActive), false)
+                    } else if (mcp.contains(call.name)) mcp.call(call.name, checkNotNull(call.args))
                     else if (textTools.handles(call.name)) WorkspaceMcp.Result(
                         textTools.call(call.name, if (filePolicy == "request-write" && call.name in mutations)
                             JSONObject(call.args.toString()).apply { remove("sandbox_permissions"); remove("justification") }
@@ -325,7 +381,7 @@ internal class WorkspaceAgent(
                 paths.forEach(::touch)
                 repeats.observe(call.name, call.args)?.let { reminders.add(it) }
                 ensureActive()
-                if (call.name in setOf("rename_workspace_folder", "move_workspace_folder", deleteFolderDefinition.name) ||
+                if (call.name in setOf("android_shell", "rename_workspace_folder", "move_workspace_folder", deleteFolderDefinition.name) ||
                     fileChanges.objects().any { change ->
                         val path = change.optString("path")
                         path.startsWith(".dsh/skills/") || path.startsWith("~/.dsh/skills/")
@@ -337,6 +393,7 @@ internal class WorkspaceAgent(
                 emit(activity.put("status", if (toolOutput.isError) "failed" else "done")
                     .put("durationMs", finished - toolStartedAt).toString())
                 val preview = if (call.name in setOf("read_tool_output", UserQuestions.NAME, "get_goal", "create_goal", "update_goal")) WorkspaceToolOutputs.Preview(toolOutput.content)
+                    else if (!toolOutput.isError && call.name == "job_output") outputs.job(toolOutput.content)
                     else if (!toolOutput.isError && call.name in setOf("glob", "grep")) {
                         outputs.search(call.name, toolOutput.content, call.args?.optString("path").orEmpty(),
                             options.optBoolean("sampleOverCapGlobResults", false))
@@ -362,7 +419,7 @@ internal class WorkspaceAgent(
                 val trace = JSONObject().put("step", step + 1).put("tool", call.name).put("ok", !toolOutput.isError)
                     .put("errorCode", timeout?.code)
                 trace.put("approval", outcome.approval)
-                if (call.name != "search_shared_files" && call.name != "read_shared_file" && !call.name.startsWith("mcp__")) {
+                if (call.name !in ShellJobs.controls && call.name != "android_shell" && call.name != "search_shared_files" && call.name != "read_shared_file" && !call.name.startsWith("mcp__")) {
                     trace.put("result", preview.text)
                 }
                 journal.appendText(trace.toString() + "\n")

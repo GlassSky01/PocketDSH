@@ -100,6 +100,22 @@ internal class AndroidBridge(private val activity: MainActivity, private val web
                                 JSONObject()
                             }
                             "checkpoint.list", "checkpoint.read", "checkpoint.ack" -> StreamRequests.checkpoint(activity, method, args)
+                            "agent.release" -> {
+                                val scope = args.optString("session").takeIf { it.isNotEmpty() }
+                                AndroidShell.reset(scope)
+                                McpConnections.reset(scope = scope)
+                            }
+                            "jobs.list" -> ShellJobs.snapshot()
+                            "jobs.inspect" -> ShellJobs.inspect(args.getString("session"), args.getString("job_id"))
+                            "jobs.claim" -> ShellJobs.claim(args.getString("session"), args.getString("job_id"))
+                            "jobs.stop" -> ShellJobs.call(args.getString("session"), "job_kill",
+                                JSONObject().put("job_id", args.getString("job_id")).put("reason", "Stopped by user")) {}
+                            "shell.reset" -> {
+                                AndroidShell.reset(args.optString("session").takeIf { it.isNotEmpty() })
+                                JSONObject()
+                            }
+                            "mcp.status" -> McpConnections.status()
+                            "mcp.reset" -> McpConnections.reset(args.getString("id"))
                             "network.start" -> StreamRequests.start(activity, args)
                             "network.decide" -> StreamRequests.decide(args)
                             "network.waitingSession" -> JSONObject().put("session", activity.takeWaitingSession())

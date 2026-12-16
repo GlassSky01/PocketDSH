@@ -2,6 +2,7 @@ import clsx from 'clsx'
 import { useIsMobile } from '../../app/viewport.js'
 import { useTranslate } from '../../i18n/index.js'
 import type { Session } from '../../services/chat/types.js'
+import { JobsPanel } from './JobsPanel.js'
 import { TaskPanel } from './TaskPanel.js'
 import { QuestionPanel } from './QuestionPanel.js'
 import { ChatInput } from '../chatInput/ChatInput.js'
@@ -39,6 +40,7 @@ export const SessionView = ({
         streaming={streaming}
         footer={
           <div className={styles.inputContainer}>
+            <JobsPanel key={session.id} session={session.id} />
             <TaskPanel session={session} streaming={streaming} />
             <QuestionPanel session={session.id} />
             <ChatInput sessionId={session.id} />

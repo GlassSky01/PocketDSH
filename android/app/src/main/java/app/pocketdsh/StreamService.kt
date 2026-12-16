@@ -25,6 +25,12 @@ class StreamService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        ShellJobs.onFinished = { main.post {
+            if (ShellJobs.onFinished != null) {
+                notifyFinished(JOB_FINISHED, R.string.job_finished)
+                finishIfIdle()
+            }
+        } }
         getSystemService(NotificationManager::class.java).createNotificationChannel(
             NotificationChannel(CHANNEL, getString(R.string.stream_channel), NotificationManager.IMPORTANCE_LOW)
         )
@@ -34,7 +40,7 @@ class StreamService : Service() {
         startForeground(RUNNING, notification(getString(R.string.stream_running), true))
         val id = intent?.getStringExtra("id")
         if (id == null) {
-            if (running.isEmpty()) stopSelf()
+            finishIfIdle()
             return START_NOT_STICKY
         }
         if (!running.add(id)) return START_NOT_STICKY
@@ -49,16 +55,27 @@ class StreamService : Service() {
             }
             main.post {
                 running.remove(id)
-                if (running.isEmpty()) {
-                    if (success && (Build.VERSION.SDK_INT < 33 || checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED)) {
-                        getSystemService(NotificationManager::class.java).notify(FINISHED, notification(getString(R.string.stream_finished), false))
-                    }
-                    stopForeground(STOP_FOREGROUND_REMOVE)
-                    stopSelf()
-                }
+                if (success && running.isEmpty()) notifyFinished(FINISHED, R.string.stream_finished)
+                finishIfIdle()
             }
         }
         return START_NOT_STICKY
+    }
+
+    private fun notifyFinished(id: Int, message: Int) {
+        if (Build.VERSION.SDK_INT < 33 || checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED) {
+            getSystemService(NotificationManager::class.java).notify(id, notification(getString(message), false))
+        }
+    }
+
+    private fun finishIfIdle() {
+        if (running.isNotEmpty()) return
+        if (ShellJobs.running()) {
+            startForeground(RUNNING, notification(getString(R.string.job_running), true))
+        } else {
+            stopForeground(STOP_FOREGROUND_REMOVE)
+            stopSelf()
+        }
     }
 
     override fun onTimeout(startId: Int, fgsType: Int) {
@@ -68,6 +85,9 @@ class StreamService : Service() {
 
     override fun onDestroy() {
         running.forEach { StreamRequests.fail(it, "Android stopped the background service.") }
+        ShellJobs.onFinished = null
+        main.removeCallbacksAndMessages(null)
+        if (ShellJobs.running()) ShellJobs.reset(null)
         executor.shutdownNow()
         super.onDestroy()
     }
@@ -92,6 +112,7 @@ class StreamService : Service() {
         private const val CHANNEL = "model-requests"
         private const val RUNNING = 101
         private const val FINISHED = 102
+        private const val JOB_FINISHED = 104
     }
 }
 

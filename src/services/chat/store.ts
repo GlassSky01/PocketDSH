@@ -1,3 +1,5 @@
+import { watchJobs, type Job } from '../android/jobs.js'
+import { canWakeJob } from './jobWake.js'
 import { fromGoalResult, nextRound } from './goals.js'
 import { recoverSessions, acknowledge, type LiveRun } from './recovery.js'
 import { create } from 'zustand'
@@ -21,7 +23,7 @@ import {
   useUploads,
 } from '../attachments.js'
 import { useSettings } from '../settings.js'
-import { isAndroidApp } from '../android/bridge.js'
+import { callAndroid, isAndroidApp } from '../android/bridge.js'
 import { getSharedStorageStatus } from '../android/sharedStorage.js'
 import { getSystemPrompt } from '../presetSettings.js'
 import { getMcpServers, useAgentSettings } from '../agentSettings.js'
@@ -374,6 +376,7 @@ export const initChat = (): Promise<void> => {
       if (epoch === historyEpoch) {
         set({ ready: true, sessions: sortSessions(summaries) })
         for (const run of live) {void reconnectRun(run)}
+        watchJobs(wakeJob)
         if (live.length) {selectSession(live[0].session)}
         if (interrupted.length) {
           selectSession(interrupted[0])
@@ -505,6 +508,7 @@ export const replaceHistory = async (write: () => Promise<void>): Promise<number
     unsavedSessions.clear()
     pendingFiles.clear()
     clearAllDrafts()
+    if (isAndroidApp) {await callAndroid('agent.release', {}).catch(() => {})}
     set({
       ready: true,
       initError: false,
@@ -663,6 +667,7 @@ const removeSessionData = async (id: string): Promise<boolean> => {
       return false
     }
     await db.deleteSession(id)
+    if (isAndroidApp) {void callAndroid('agent.release', { session: id }).catch(() => {})}
     if (epoch !== historyEpoch) {
       return true
     }
@@ -1222,8 +1227,10 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
       ? { id: workspaceId, sharedStorage, compaction: contextPolicy(model), mcpServers,
           goal: getSession(sessionId)?.goal,
           origin: request.question.origin ?? 'user' as const,
+          shell: useAgentSettings.getState().shell && request.question.origin !== 'recovery',
+          jobReplies: useAgentSettings.getState().shell ? previousReplies.map((reply) => reply.id) : undefined,
           checkpoint: !request.prefix,
-          filePolicy: request.question.origin === 'recovery' && policy === 'workspace-write' ? 'ask' as const : policy,
+          filePolicy: (request.question.origin === 'recovery' || request.question.origin === 'job') && policy === 'workspace-write' ? 'ask' as const : policy,
           imageInput: model.image ?? supportsFiles,
           skillUserText: request.prefix || request.question.origin ? undefined : request.question.content,
           skillCatalog: previousReplies.findLast((reply) => reply.contextInjections?.some(isSkillCatalog))
@@ -1565,6 +1572,7 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
 
 export const setFilePolicy = (id: string, filePolicy: Session['filePolicy']) => {
   if (getStreamController(id)) {return}
+  if (isAndroidApp) {void callAndroid('shell.reset', { session: id }).catch(() => {})}
   updateSession(id, (session) => ({ ...session, filePolicy }))
   persist(id)
 }
@@ -1576,7 +1584,7 @@ function disarmGoal(id: string) {
   }
 }
 
-function followUp(id: string, content: string, origin: 'goal' | 'recovery') {
+function followUp(id: string, content: string, origin: 'goal' | 'recovery' | 'job') {
   const session = getSession(id)
   if (!session || getStreamController(id) || deletingSessions.has(id) || get().importingHistory ||
       !getSessionModelConnection(id).apiKey) {return}
@@ -1586,6 +1594,25 @@ function followUp(id: string, content: string, origin: 'goal' | 'recovery') {
   updateSession(id, (s) => ({ ...appendBranch(s, history.at(-1)?.id ?? null, [question, reply]), updatedAt: Date.now() }))
   persist(id)
   return streamReply(id, reply, { history, question })
+}
+
+async function wakeJob(job: Job) {
+  const id = job.session
+  if (!get().ready || get().importingHistory || getStreamController(id) || deletingSessions.has(id)) {return}
+  await ensureSessionLoaded(id)
+  const eligible = () => {
+    const settings = useAgentSettings.getState()
+    const session = getSession(id)
+    return settings.shell && settings.jobWake && session && !getStreamController(id) &&
+      !deletingSessions.has(id) && !get().importingHistory && getSessionModelConnection(id).apiKey &&
+      (session.filePolicy ?? settings.filePolicy) !== 'read-only' && session.goal?.activation !== 'armed' &&
+      canWakeJob(getVisibleMessages(session), job.reply)
+  }
+  if (!eligible()) {return}
+  const claimed = await callAndroid<boolean>('jobs.claim', { session: id, job_id: job.id })
+  if (claimed && eligible()) {
+    void followUp(id, 'A background job finished. Review the completion notice, collect any needed output and report relevant results. Do not repeat completed work.', 'job')
+  }
 }
 
 async function runGoalRound(id: string, expectedReply: string) {

@@ -7,6 +7,8 @@ import { defaultTimeContext, readTimeContextOptions, type TimeContextOptions } f
 export type McpServer = { id: string; name: string; url: string; workspace?: string }
 export type FilePolicy = 'workspace-write' | 'ask' | 'request-write' | 'read-only'
 type AgentSettings = {
+  jobWake: boolean
+  shell: boolean
   autoResume: boolean
   filePolicy: FilePolicy
   servers: McpServer[]
@@ -16,7 +18,7 @@ type AgentSettings = {
 
 export const maxMcpServers = 4
 const storageKey = 'pocket-dsh:agent.v1'
-const defaults: AgentSettings = { autoResume: false, filePolicy: 'workspace-write', servers: [], instructionDirectories: {},
+const defaults: AgentSettings = { jobWake: false, shell: false, autoResume: false, filePolicy: 'workspace-write', servers: [], instructionDirectories: {},
   timeContext: defaultTimeContext }
 const validInstructionDirectory = (path: string) => path === '.' || (path.length <= 1024 &&
   path.split('/').length <= 12 && path.split('/').every((part) =>
@@ -37,6 +39,8 @@ export const useAgentSettings = create<AgentSettings>(() => {
   try {
     const saved = JSON.parse(localStorage.getItem(storageKey) ?? 'null') as Partial<AgentSettings> | null
     return {
+      jobWake: saved?.jobWake === true,
+      shell: saved?.shell === true,
       autoResume: saved?.autoResume === true,
       filePolicy: saved?.filePolicy === 'request-write' || saved?.filePolicy === 'ask' || saved?.filePolicy === 'read-only' ? saved.filePolicy : 'workspace-write',
       timeContext: readTimeContextOptions(saved?.timeContext),
@@ -57,6 +61,13 @@ const persist = (state: AgentSettings) => {
   localStorage.setItem(storageKey, JSON.stringify(state))
   useAgentSettings.setState(state)
 }
+
+export const saveShell = async (shell: boolean) => {
+  persist({ ...useAgentSettings.getState(), shell })
+  if (!shell) {await callAndroid('shell.reset', {})}
+}
+
+export const saveJobWake = (jobWake: boolean) => persist({ ...useAgentSettings.getState(), jobWake })
 
 export const saveAutoResume = (autoResume: boolean) => persist({ ...useAgentSettings.getState(), autoResume })
 
@@ -109,6 +120,7 @@ export const saveMcpServer = async (server: Omit<McpServer, 'id'>, token: string
     }
     throw error
   }
+  if (existing) {await callAndroid('mcp.reset', { id }).catch(() => {})}
   return true
 }
 
@@ -120,6 +132,7 @@ export const removeMcpServer = async (id: string) => {
   try {
     const state = useAgentSettings.getState()
     persist({ ...state, servers: state.servers.filter((server) => server.id !== id) })
+    await callAndroid('mcp.reset', { id }).catch(() => {})
   } catch (error) {
     if (token) {
       await saveAndroidKey(`mcp:${id}`, token)
@@ -130,4 +143,4 @@ export const removeMcpServer = async (id: string) => {
 
 export const getMcpServers = (workspace?: string) => useAgentSettings.getState().servers
   .filter((server) => !server.workspace || server.workspace === workspace)
-  .map(({ id, name, url }) => ({ name, url, token: getMcpToken(id) || undefined }))
+  .map(({ id, name, url }) => ({ id, name, url, token: getMcpToken(id) || undefined }))

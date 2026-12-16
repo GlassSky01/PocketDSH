@@ -8,12 +8,16 @@ export function QuestionPanel({ session }: { session: string }) {
   if (!batch) {return null}
   if (batch.approval) {
     const goal = batch.approval.tool.endsWith('_goal')
-    const title = t(goal ? 'goalApprove' : 'fileApproval')
+    const shell = batch.approval.tool === 'android_shell'
+    const background = shell && batch.approval.arguments.run_in_background === true
+    const title = background ? t('shellBackgroundReview') : t(goal ? 'goalApprove' : shell ? 'shellReview' : 'fileApproval')
     return (
       <section className={styles.panel} key={batch.token} aria-label={title}>
         <div className={styles.approval}>
           <strong>{title} · {batch.approval.tool}</strong>
-          <pre>{JSON.stringify(batch.approval.arguments, null, 2)}</pre>
+          {shell && <p>{t('shellWarning')}</p>}
+          <pre>{shell ? String(batch.approval.arguments.directory) + '\n$ ' + String(batch.approval.arguments.command)
+            : JSON.stringify(batch.approval.arguments, null, 2)}</pre>
         </div>
         {batch.failed && <div role="alert">{t('askFailed')}</div>}
         <footer>
