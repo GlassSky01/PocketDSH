@@ -189,7 +189,7 @@ class MainActivity : Activity() {
 
     @Suppress("DEPRECATION")
     internal fun openSharedStorageSettings(result: () -> Unit) {
-        check(Build.VERSION.SDK_INT >= 30) { "Shared storage access requires Android 11 or later." }
+        if (Build.VERSION.SDK_INT < 30) error("Shared storage access requires Android 11 or later.")
         check(sharedStorageSettings == null) { "Storage settings are already open." }
         sharedStorageSettings = result
         try {

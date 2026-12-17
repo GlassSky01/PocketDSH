@@ -13,13 +13,16 @@
 
     <application
         android:allowBackup="false"
+        android:fullBackupContent="false"
         android:dataExtractionRules="@xml/data_extraction_rules"
         android:icon="@drawable/ic_pocketdsh"
         android:label="@string/app_name"
         android:theme="@style/Theme.PocketDSH"
         android:usesCleartextTraffic="true">
+        <!-- MainActivity overrides onBackPressed below API 33. -->
         <activity
             android:name=".MainActivity"
+            tools:targetApi="33"
             android:configChanges="keyboardHidden|orientation|screenSize|screenLayout|smallestScreenSize|uiMode"
             android:enableOnBackInvokedCallback="true"
             android:exported="true"

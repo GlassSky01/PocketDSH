@@ -1,6 +1,8 @@
 package app.pocketdsh
 
+import android.content.ComponentCallbacks2
 import android.content.Context
+import android.content.res.Configuration
 import android.os.Handler
 import android.os.Looper
 import androidx.webkit.WebViewCompat
@@ -19,8 +21,36 @@ import java.util.concurrent.TimeUnit
 
 /** Reuse only the static loader. Each invocation gets a fresh Worker and virtual filesystem. */
 internal class ScriptWorker(private val context: Context, private val active: () -> Unit) {
-    private class Renderer(val view: WebView) {
+    /** Only an idle loader is registered. Active scripts must keep running
+     * when the UI is hidden, including when the phone is locked. */
+    private class Renderer(val view: WebView) : ComponentCallbacks2, Runnable {
         var error: java.util.concurrent.atomic.AtomicReference<Throwable>? = null
+
+        fun park() {
+            check(idle?.get() == null)
+            idle = java.lang.ref.WeakReference(this)
+            view.context.applicationContext.registerComponentCallbacks(this)
+            main.postDelayed(this, 60_000)
+        }
+
+        fun detach() {
+            if (idle?.get() !== this) return
+            idle = null
+            main.removeCallbacks(this)
+            view.context.applicationContext.unregisterComponentCallbacks(this)
+        }
+
+        override fun run() {
+            if (idle?.get() === this) {
+                detach()
+                view.destroy()
+            }
+        }
+
+        override fun onConfigurationChanged(newConfig: Configuration) = Unit
+        @Deprecated("Compatibility callback on older devices")
+        override fun onLowMemory() = run()
+        override fun onTrimMemory(level: Int) = run()
     }
     private var renderer: Renderer? = null
     private val failure = java.util.concurrent.atomic.AtomicReference<Throwable>()
@@ -43,9 +73,8 @@ internal class ScriptWorker(private val context: Context, private val active: ()
         val acquired = CountDownLatch(1)
         post {
             if (!dedicated) {
-                renderer = idle
-                idle = null
-                main.removeCallbacks(expire)
+                renderer = idle?.get()
+                renderer?.detach()
                 renderer?.error = failure
             }
             acquired.countDown()
@@ -128,8 +157,7 @@ internal class ScriptWorker(private val context: Context, private val active: ()
                         if (host.error != null) {
                             host.error = null
                             if (!dedicated && healthy && failure.get() == null) {
-                                idle = host
-                                main.postDelayed(expire, 60_000)
+                                host.park()
                             } else host.view.destroy()
                         }
                     }
@@ -180,7 +208,7 @@ internal class ScriptWorker(private val context: Context, private val active: ()
         override fun onRenderProcessGone(view: WebView, detail: android.webkit.RenderProcessGoneDetail): Boolean {
             host.error?.set(IllegalStateException("Bash renderer stopped."))
             host.error = null
-            if (idle === host) idle = null
+            host.detach()
             view.destroy()
             return true
         }
@@ -192,11 +220,6 @@ internal class ScriptWorker(private val context: Context, private val active: ()
         private val workflows = java.util.concurrent.Semaphore(2, true)
         private val slot = java.util.concurrent.Semaphore(1, true)
         private val main = Handler(Looper.getMainLooper())
-        private var idle: Renderer? = null
-        private val expire = Runnable {
-            val host = idle
-            idle = null
-            host?.view?.destroy()
-        }
+        private var idle: java.lang.ref.WeakReference<Renderer>? = null
     }
 }

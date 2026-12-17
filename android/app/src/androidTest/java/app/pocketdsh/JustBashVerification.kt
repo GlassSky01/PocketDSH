@@ -552,6 +552,10 @@ internal class JustBashVerification(private val test: Instrumentation) : AutoClo
             val loaded = SystemClock.elapsedRealtime() - start
             expect("python -c 'import helper; print(helper.value)'", "中文\n")
             val python = SystemClock.elapsedRealtime() - start - loaded
+            test.runOnMainSync {
+                (context.applicationContext as android.app.Application)
+                    .onTrimMemory(android.content.ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN)
+            }
             expect("printf '一' | python3 -c 'import sys; print(sys.stdin.read()+\"二\")' | " +
                 "js -e 'console.log(require(\"fs\").readFileSync(0).trim())'", "一二\n")
             val update = "python3 -c 'open(\"note.md\",\"w\").write(\"已修改\")'"
@@ -566,7 +570,7 @@ internal class JustBashVerification(private val test: Instrumentation) : AutoClo
                 .exceptionOrNull()?.message?.contains("skipped file") == true)
             check(binary.readBytes().contentEquals(byteArrayOf(0, 1, 2)))
             check(runCatching { script("python -c 'open(\"/system/build.prop\")'") }.isFailure)
-            return "PASS: guest scripts, imports, UTF-8 pipeline, permissions and skipped files. JS cold $loaded ms, Python $python ms.\n"
+            return "PASS: guest scripts, imports, loader restart after memory trim, UTF-8 pipeline, permissions and skipped files. JS cold $loaded ms, Python $python ms.\n"
         } finally {
             dir.deleteRecursively()
         }
