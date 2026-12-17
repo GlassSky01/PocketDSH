@@ -119,6 +119,19 @@ internal fun verifyShell(cache: File) {
             check("[status: running]" in read(second, 10))
             check(ShellJobs.call("jobs", "job_kill", JSONObject().put("job_id", second)) {}.startsWith("requested"))
             check("[status: killed]" in read(second))
+            if (File("/system/bin/setsid").canExecute()) {
+                val group = launch("(sleep 2; echo survived > leaked) & echo ready > ready; wait")
+                val limit = System.nanoTime() + 5_000_000_000L
+                while (!File(dir, "ready").exists() && System.nanoTime() < limit) Thread.sleep(10)
+                check(File(dir, "ready").isFile)
+                ShellJobs.call("jobs", "job_kill", JSONObject().put("job_id", group)) {}
+                check("[status: killed]" in read(group))
+                val detached = launch("(sleep 1; echo survived > orphan) & echo done")
+                check("completed" in read(detached))
+                Thread.sleep(2200)
+                check(!File(dir, "leaked").exists()) { "A cancelled native command left descendants" }
+                check(!File(dir, "orphan").exists()) { "A completed native command left descendants" }
+            }
             val third = launch("printf 'hello'")
             val deadline = System.nanoTime() + 5_000_000_000L
             while (ShellJobs.running() && System.nanoTime() < deadline) Thread.sleep(10)

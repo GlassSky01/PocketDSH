@@ -96,13 +96,12 @@ internal object ShellJobs {
 
     @Synchronized fun start(owner: String, executable: String, directory: File, command: String, reply: String): String {
         check(jobs.values.count { it.live } < 4) { "Four jobs already running. Collect or stop one first." }
-        val child = ProcessBuilder(executable, "-c", command).directory(directory)
-            .apply { environment().remove("ENV"); environment().remove("BASH_ENV") }.start()
+        val child = ShellProcess.start(listOf(executable, "-c", command), directory)
         return register(owner, command, reply, null, child)
     }
 
     private fun register(owner: String, command: String, reply: String,
-                         work: ((() -> Unit) -> WorkspaceMcp.Result)?, child: Process?, changes: JSONArray = JSONArray(),
+                         work: ((() -> Unit) -> WorkspaceMcp.Result)?, child: ShellProcess?, changes: JSONArray = JSONArray(),
                          early: String = "", promoted: PromotedCommand? = null): String {
         check(jobs.values.count { it.live } < 4) { "Four jobs already running. Collect or stop one first." }
         if (jobs.size >= 32) jobs.remove(jobs.values.first { !it.live }.id)?.discard()
@@ -113,7 +112,7 @@ internal object ShellJobs {
             job.launch(early, promoted)
         } catch (error: Throwable) {
             jobs.remove(job.id)
-            child?.destroyForcibly()
+            child?.close()
             throw error
         }
         return "Started background job " + job.id
@@ -163,7 +162,7 @@ internal object ShellJobs {
         return job.read()
     }
 
-    private class Job(val owner: String, val command: String, val child: Process?, val reply: String,
+    private class Job(val owner: String, val command: String, val child: ShellProcess?, val reply: String,
                       var work: ((() -> Unit) -> WorkspaceMcp.Result)?, private var changes: JSONArray) {
         val label = command.trim().lineSequence().first().take(160)
         private val startedAt = System.currentTimeMillis()
@@ -263,14 +262,14 @@ internal object ShellJobs {
                     if (code == 0) result = "completed"
                     reason = "exit code $code"
                 } else {
-                    child.destroyForcibly()
+                    child.close()
                     reason = "runtime limit exceeded"
                 }
                 out.join(1000)
                 err.join(1000)
                 if (out.isAlive || err.isAlive) synchronized(this@Job) { dropped = true }
             } finally {
-                if (child?.isAlive == true) child.destroyForcibly()
+                if (child?.isAlive == true) child.close()
                 synchronized(this@Job) {
                     if (status == "stopping") status = "killed" else {
                         status = result
@@ -291,7 +290,7 @@ internal object ShellJobs {
             if (!live) return "job $id had already finished " + line()
             status = "stopping"
             detail = reason.orEmpty().take(160).replace('\n', ' ').replace('\r', ' ')
-            child?.destroyForcibly()
+            child?.close()
             return "requested cancellation of job $id"
         }
 

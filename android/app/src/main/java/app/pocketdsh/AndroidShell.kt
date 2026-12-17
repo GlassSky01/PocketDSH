@@ -15,7 +15,7 @@ internal class AndroidShell(
     private val context: android.content.Context? = null,
 ) : AutoCloseable {
     private var sandbox: ShellState? = null
-    @Volatile private var process: Process? = null
+    @Volatile private var process: ShellProcess? = null
     @Volatile private var closed = false
     @Volatile var lastUse = System.nanoTime()
         private set
@@ -197,10 +197,8 @@ internal class AndroidShell(
                 val directory = if (cwd == start.absolutePath) start else File(cwd)
                 WorkspaceMcp.Result(ShellJobs.start(session, executable, directory, command, reply), false)
             }
-            val child = process ?: ProcessBuilder(executable, "-s").directory(start).redirectErrorStream(true)
-                .apply { environment().remove("ENV"); environment().remove("BASH_ENV") }
-                .start().also { process = it }
-            if (closed) { child.destroyForcibly(); error("Shell has been disabled or reset.") }
+            val child = process ?: ShellProcess.start(listOf(executable, "-s"), start, mergeError = true).also { process = it }
+            if (closed) { child.close(); error("Shell has been disabled or reset.") }
             val output = NativeOutput()
             try {
                 if (promote) return waitOrPromote(child, command, reply, timeout, output, active)
@@ -246,7 +244,7 @@ internal class AndroidShell(
 
     private data class NativeResult(val status: Int, val directory: String)
 
-    private fun executeNative(child: Process, command: String, output: NativeOutput,
+    private fun executeNative(child: ShellProcess, command: String, output: NativeOutput,
                               checkActive: () -> Unit): NativeResult {
         val marker = "pdsh_" + UUID.randomUUID().toString().replace("-", "")
         val quoted = command.replace("'", "'\\''")
@@ -290,7 +288,7 @@ internal class AndroidShell(
     }
 
     // The reader owns the marker protocol. Transfer that same reader and process, never replay the command.
-    private fun waitOrPromote(child: Process, command: String, reply: String, wait: Long,
+    private fun waitOrPromote(child: ShellProcess, command: String, reply: String, wait: Long,
                               output: NativeOutput, active: () -> Unit): WorkspaceMcp.Result {
         val reader = nativeReaders.submit<NativeResult> {
             executeNative(child, command, output) { check(!Thread.currentThread().isInterrupted) }
@@ -327,7 +325,7 @@ internal class AndroidShell(
                     } finally {
                         output.discard()
                         reader.cancel(true)
-                        child.destroyForcibly()
+                        child.close()
                     }
                 }
                 process = null
@@ -344,7 +342,7 @@ internal class AndroidShell(
 
     override fun close() {
         closed = true
-        process?.destroyForcibly()
+        process?.close()
     }
 
     companion object {
