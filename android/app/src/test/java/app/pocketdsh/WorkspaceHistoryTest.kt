@@ -236,6 +236,64 @@ class WorkspaceHistoryTest {
         assertTrue(history.trash(root, null).isEmpty() && history.review(owner).items.isEmpty())
     }
 
+    @Test fun consecutiveBinaryWritesKeepOnlyTheOriginalAndAnyDeletedVersion() {
+        val path = ShellPath(root, "image", "image")
+        val initial = ByteArray(300_000) { it.toByte() }
+        root.write("image") { it.write(initial) }
+        var latest = initial
+        repeat(8) { i ->
+            val updated = BinaryFiles.patch(latest, byteArrayOf(-1), i)
+            batch { put(path, latest, updated) }
+            latest = updated
+        }
+        val dir = File(directory, "history")
+        assertTrue(dir.listFiles()!!.sumOf { it.length() } < initial.size + 8192L)
+        val review = history.review(owner)
+        assertEquals(initial.size.toLong(), review.items.single().bytes)
+        batch { put(path, latest, null) }
+        history.restore(root, null, history.trash(root, null).single().id)
+        assertArrayEquals(latest, read("image"))
+        assertThrows(IllegalStateException::class.java) { history.undo(root, null, owner, review.revision) }
+        history.undo(root, null, owner, history.review(owner).revision)
+        assertArrayEquals(initial, read("image"))
+        assertTrue(history.review(owner).items.isEmpty() && history.trash(root, null).isEmpty())
+        assertTrue(dir.listFiles()!!.sumOf { it.length() } < 2 * initial.size + 8192L)
+    }
+
+    @Test fun compactedBatchKeepsIndependentOriginsAcrossGrantsAndMissingFiles() {
+        write("a","first")
+        batch { save("a", "next"); save("b", "new"); save("a", "global", home) }
+        batch { save("a", "later"); save("b", "later"); save("c", "created"); save("a","edited",home) }
+        val review = history.review(owner)
+        assertEquals(4, history.undo(root, home, owner, review.revision))
+        assertEquals("first", text("a"))
+        assertTrue(!root.exists("b") && !root.exists("c") && !home.exists("a"))
+        assertTrue(history.review(owner).items.isEmpty())
+    }
+
+    @Test fun missingOriginalNeverTurnsACompactedEditIntoADeletion() {
+        write("a","old")
+        batch { save("a","one") }
+        val original = File(directory, "history").listFiles()!!.single()
+        batch { save("a","two") }
+        assertTrue(original.delete())
+        assertThrows(IllegalStateException::class.java) { history.review(owner) }
+        assertEquals("two", text("a"))
+    }
+
+    @Test fun fullTurnStillAllowsUndoAndBlocksAnAdditionalWrite() {
+        write("a","start")
+        repeat(256) { i -> batch { save("a", i.toString()) } }
+        assertThrows(IllegalStateException::class.java) { batch { save("a","too many") } }
+        assertEquals("255", text("a"))
+        val revision = history.review(owner).revision
+        assertEquals(1, history.undo(root, null, owner, revision))
+        assertEquals("start", text("a"))
+        assertTrue(history.review(owner).items.isEmpty())
+        batch(next) { save("a", "next turn") }
+        assertEquals("next turn", text("a"))
+    }
+
     @Test fun expiredTurnsAreCleanedWithoutTouchingPendingRecovery() {
         write("x", "old")
         batch { save("x",null) }

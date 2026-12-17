@@ -34,6 +34,7 @@ internal class WorkspaceHistory(
         val id get() = log.id + "-" + index
 
         fun original(): ByteArray? {
+            check(size != HASH_ONLY) { "BACKUP_DAMAGED" }
             if (size < 0) return null
             val bytes = ByteArray(size)
             RandomAccessFile(log.file, "r").use { source -> source.seek(start); source.readFully(bytes) }
@@ -48,6 +49,7 @@ internal class WorkspaceHistory(
         const val MAX_BYTES = 128L * 1024 * 1024
         private const val MAX_BATCH = 32L * 1024 * 1024
         private const val MAX_LOGS = 256
+        private const val HASH_ONLY = -2
         private val filename = Regex("""([0-9]{1,18})_([0-9a-f]{64})_([0-9a-f-]{36})[.](undo|inverse|move)""")
         private fun hash(bytes: ByteArray) = WorkspaceTransaction.digest(bytes).gitHex()
         fun owner(session: String?, reply: String?): Owner? {
@@ -71,6 +73,48 @@ internal class WorkspaceHistory(
 
     fun trim() = synchronized(WorkspaceFiles) { logs(); Unit }
 
+    // A continuation only needs its two hashes. Keep the first preimage of
+    // the turn and the actual bytes of every deletion (the recycle bin may
+    // need a newer version than the turn undo). Never compact a pending log.
+    private fun redundant(log: Log, previous: Log?): List<Entry> {
+        if (log.move) return emptyList()
+        if (log.inverse) return entries(log).filter { it.size > 0 }
+        if (previous == null || previous.inverse) return emptyList()
+        val updates = entries(log).filter { it.size > 0 && it.after != null }
+        if (updates.isEmpty()) return emptyList()
+        val prior = entries(previous).associateBy { it.key }
+        return updates.filter { row ->
+            val old = prior[row.key]
+            old != null && !old.folder && old.global == row.global && old.after == row.before
+        }
+    }
+
+    /** Copy the journal metadata and any required originals, omitting only
+     * known duplicate payloads. The rollback journal stays intact until commit. */
+    private fun compact(source: File, target: File, duplicates: List<Entry>) {
+        RandomAccessFile(source, "r").use { input ->
+            RandomAccessFile(target, "rw").use { output ->
+                output.setLength(0)
+                val buffer = ByteArray(32_768)
+                fun copyUntil(end: Long) {
+                    check(end >= input.filePointer)
+                    while (input.filePointer < end) {
+                        val count = minOf(buffer.size.toLong(), end - input.filePointer).toInt()
+                        input.readFully(buffer, 0, count)
+                        output.write(buffer, 0, count)
+                    }
+                }
+                for (entry in duplicates) {
+                    copyUntil(entry.start - Int.SIZE_BYTES)
+                    output.writeInt(HASH_ONLY)
+                    input.seek(entry.start + entry.size)
+                }
+                copyUntil(input.length())
+                output.fd.sync()
+            }
+        }
+    }
+
     internal fun finish(owner: Owner, pending: File) {
         check(Thread.holdsLock(WorkspaceFiles))
         check(history.isDirectory || history.mkdirs())
@@ -82,25 +126,40 @@ internal class WorkspaceHistory(
             owner.move -> "move"
             else -> "undo"
         }
-        val dest = File(history, "${at}_${owner.turn}_${UUID.randomUUID()}.$suffix")
-        var bytes = current.sumOf { it.file.length() } + pending.length()
-        var count = current.size + 1
-        val evict = mutableListOf<File>()
-        for (group in current.groupBy { it.turn }.values.sortedBy { it.last().at }) {
-            if (bytes <= MAX_BYTES && count <= MAX_LOGS) break
-            if (group.first().turn == owner.turn) continue
-            for (log in group) {
-                bytes -= log.file.length()
-                count--
-                evict.add(log.file)
+        val id = UUID.randomUUID().toString()
+        val dest = File(history, "${at}_${owner.turn}_$id.$suffix")
+        val log = Log(pending, at, owner.turn, owner.inverse, id, owner.move)
+        val duplicates = redundant(log, current.lastOrNull { it.turn == owner.turn })
+        val reduced = File(directory, "$id.tmp").takeIf { duplicates.isNotEmpty() }
+        try {
+            if (reduced != null) compact(pending, reduced, duplicates)
+            // Inverse records contain metadata only. A full history must not
+            // prevent the user from restoring the final allowed batch.
+            var bytes = current.sumOf { it.file.length() } + (reduced ?: pending).length()
+            var count = current.count { !it.inverse } + if (owner.inverse) 0 else 1
+            val evict = mutableListOf<File>()
+            for (group in current.groupBy { it.turn }.values.sortedBy { it.last().at }) {
+                if (bytes <= MAX_BYTES && count <= MAX_LOGS) break
+                if (group.first().turn == owner.turn) continue
+                for (old in group) {
+                    bytes -= old.file.length()
+                    if (!old.inverse) count--
+                    evict.add(old.file)
+                }
             }
+            check(owner.inverse || bytes <= MAX_BYTES && count <= MAX_LOGS) {
+                "[limit] Too many changes in this turn. Start a new turn before writing more files."
+            }
+            Files.move(pending.toPath(), dest.toPath(), StandardCopyOption.ATOMIC_MOVE)
+            // A crash between renames simply leaves a complete, larger backup.
+            // Nothing may fail the transaction once the pending marker is gone.
+            if (reduced != null) runCatching {
+                Files.move(reduced.toPath(), dest.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+            }
+            evict.forEach { runCatching { it.delete() } }
+        } finally {
+            if (reduced != null) runCatching { reduced.delete() }
         }
-        check(bytes <= MAX_BYTES && count <= MAX_LOGS) {
-            "[limit] Too many changes in this turn. Undo a smaller set of files."
-        }
-        Files.move(pending.toPath(), dest.toPath(), StandardCopyOption.ATOMIC_MOVE)
-        // Nothing may fail the transaction once the pending marker is gone.
-        evict.forEach { runCatching { it.delete() } }
     }
 
     // List metadata without bringing old file contents into memory. Validate
@@ -114,7 +173,7 @@ internal class WorkspaceHistory(
             workspacePath(key.path)
             val folder = input.readBoolean()
             val size = input.readInt()
-            check(size in -1..16_777_216 && (!folder || size <= 0))
+            check(size in HASH_ONLY..16_777_216 && (!folder || size in -1..0))
             val start = input.filePointer
             if (size > 0) input.seek(start + size)
             val after = if (input.readBoolean()) digest() else null
@@ -124,7 +183,7 @@ internal class WorkspaceHistory(
         items.mapNotNull { item ->
             val visible = input.readBoolean()
             val global = input.readBoolean()
-            val before = if (item.size < 0) null else digest()
+            val before = if (item.size == -1) null else digest()
             if (visible) item.copy(before = before, global = global) else null
         }.also { check(input.filePointer == input.length()) }
     }
@@ -162,7 +221,10 @@ internal class WorkspaceHistory(
             for (entry in rows) {
                 val earlier = changes[entry.key]
                 if (earlier == null) {
-                    if (!log.inverse) changes[entry.key] = Change(entry, entry)
+                    if (!log.inverse) {
+                        check(entry.size != HASH_ONLY) { "BACKUP_DAMAGED" }
+                        changes[entry.key] = Change(entry, entry)
+                    }
                 } else {
                     changes[entry.key] = Change(earlier.first, entry, earlier.conflict ||
                         earlier.last.after != entry.before || earlier.folder != entry.folder ||
