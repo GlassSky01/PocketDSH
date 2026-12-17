@@ -3,6 +3,20 @@ import { editAnswer, submitQuestions, useQuestions } from '../../services/androi
 import { useChatStore } from '../../services/chat/store.js'
 import styles from './QuestionPanel.module.css'
 
+function FileRecoveryReview({ input }: { input: Record<string, unknown> }) {
+  const t = useTranslate()
+  const { path, previousBytes, folder } = input
+  return (
+    <>
+      <pre><bdi>{String(path)}{folder === true ? '/' : ''}</bdi></pre>
+      <p>{t('fileRecoveryHint')}</p>
+      {folder !== true && typeof previousBytes === 'number' &&
+        <p>{t('fileRecoveryOriginal', { size: previousBytes })}</p>}
+      <small>{t('fileRecoveryDeferred')}</small>
+    </>
+  )
+}
+
 function ScheduleReview({ session, input }: { session: string; input: Record<string, unknown> }) {
   const t = useTranslate()
   const chat = useChatStore((state) => state.sessions.find(({ id }) => id === input.targetSessionId))
@@ -34,17 +48,18 @@ export function QuestionPanel({ session }: { session: string }) {
   const batch = useQuestions((state) => state[session])
   if (!batch) {return null}
   if (batch.approval) {
+    const recovery = batch.approval.tool === 'workspace_recovery'
     const goal = batch.approval.tool.endsWith('_goal')
     const shell = batch.approval.tool === 'android_shell'
     const scoped = shell && batch.approval.arguments.sandbox_permissions === 'workspace-write'
     const background = shell && batch.approval.arguments.run_in_background === true
     const schedule = batch.approval.tool.startsWith('schedule_')
-    const title = schedule ? t('scheduleReview') : batch.approval.tool === 'session_send_message' ? t('sessionSendReview') :
+    const title = recovery ? t('fileRecoveryTitle') : schedule ? t('scheduleReview') : batch.approval.tool === 'session_send_message' ? t('sessionSendReview') :
       background ? t('shellBackgroundReview') : t(goal ? 'goalApprove' : shell ? 'shellReview' : 'fileApproval')
     return (
       <section className={styles.panel} key={batch.token} aria-label={title}>
         <div className={styles.approval}>
-          <strong>{batch.agent && batch.agent + ' · '}{title} · {batch.approval.tool}</strong>
+          <strong>{batch.agent && batch.agent + ' · '}{title}{!recovery && ' · ' + batch.approval.tool}</strong>
           {shell && <p>{t(scoped ? 'shellScopedReview' : 'shellWarning')}</p>}
           {shell && typeof batch.approval.arguments.justification === 'string' &&
             <p>{t(scoped ? 'agentFileWrite' : 'agentFullAccess')} · {batch.approval.arguments.justification}</p>}
@@ -52,14 +67,15 @@ export function QuestionPanel({ session }: { session: string }) {
             <pre>{batch.approval.arguments.changes.join('\n')}</pre>}
           {scoped && JSON.stringify(batch.approval.arguments.variables ?? {}) !== '{}' &&
             <pre>{JSON.stringify(batch.approval.arguments.variables, null, 2)}</pre>}
-          {schedule ? <ScheduleReview session={session} input={batch.approval.arguments} /> :
+          {recovery ? <FileRecoveryReview input={batch.approval.arguments} /> :
+          schedule ? <ScheduleReview session={session} input={batch.approval.arguments} /> :
           <pre>{shell ? String(batch.approval.arguments.directory) + '\n$ ' + String(batch.approval.arguments.command)
             : JSON.stringify(batch.approval.arguments, null, 2)}</pre>}
         </div>
         {batch.failed && <div role="alert">{t('askFailed')}</div>}
         <footer>
-          <button type="button" disabled={batch.busy} onClick={() => void submitQuestions(session, batch.token, true)}>{t('fileReject')}</button>
-          <button type="button" disabled={batch.busy} onClick={() => void submitQuestions(session, batch.token, false)}>{t('fileAllow')}</button>
+          <button type="button" disabled={batch.busy} onClick={() => void submitQuestions(session, batch.token, true)}>{t(recovery ? 'fileRecoveryPause' : 'fileReject')}</button>
+          <button type="button" disabled={batch.busy} onClick={() => void submitQuestions(session, batch.token, false)}>{t(recovery ? 'fileRecoveryKeep' : 'fileAllow')}</button>
         </footer>
       </section>
     )

@@ -16,6 +16,16 @@ internal class WorkspaceTransaction(private val directory: File, private val act
         val file: ShellPath, val before: ByteArray?, val after: ByteArray?, val folder: Boolean,
     )
 
+    /** UI-only metadata. Never expose the saved bytes or a directory identifier. */
+    data class RecoveryReview(val path: String, val previousBytes: Int?, val folder: Boolean)
+    private data class Kept(val journal: String, val root: String, val path: String)
+    private data class Conflict(val key: Kept, val review: RecoveryReview)
+    private class Changed(path: String) : IllegalStateException("File changed at $path. Manual recovery required.")
+
+    private data class Undo(
+        val file: ShellPath, val before: ByteArray?, val afterHash: ByteArray?, val folder: Boolean,
+    )
+
     var destination: String? = null
         private set
     var incomplete = false
@@ -50,6 +60,12 @@ internal class WorkspaceTransaction(private val directory: File, private val act
         val folder = file.copy(path = parent, label = file.label.substringBeforeLast('/'))
         parents(folder)
         put(folder, null, ByteArray(0), folder = true)
+    }
+
+    private fun RandomAccessFile.markAttempted(count: Int) {
+        seek(0)
+        writeInt(count)
+        fd.sync()
     }
 
     fun commit() = synchronized(WorkspaceFiles) {
@@ -97,18 +113,22 @@ internal class WorkspaceTransaction(private val directory: File, private val act
                         "Destination changed before write: " + file.label
                     }
                     active()
-                    marker.seek(0)
-                    marker.writeInt(i + 1)
-                    marker.fd.sync()
+                    marker.markAttempted(i + 1)
                     attempted++
                     if (folder) {
                         if (after == null) root.deleteFolder(file.path, false)
-                        else {
+                        else try {
                             val actual = root.createFolder(file.path)
                             if (actual != file.path) {
                                 runCatching { root.deleteFolder(actual, false) }
                                 error("Provider renamed folder: " + file.label)
                             }
+                        } catch (failure: Exception) {
+                            // A name collision can mean another app created this
+                            // directory. Never roll it back as our own.
+                            attempted--
+                            marker.markAttempted(attempted)
+                            throw failure
                         }
                     } else if (after == null) root.deleteFile(file.path)
                     else root.write(file.path) {
@@ -155,6 +175,7 @@ internal class WorkspaceTransaction(private val directory: File, private val act
             if (expected == null) return !root.exists(path)
             if (folder) {
                 if (root is DocumentWorkspaceStorage) return root.isFolder(path)
+                if (root is LocalHomeStorage) return root.isFolder(path)
                 if (!root.exists(path)) return false
                 root.listFolder(path)
                 return true
@@ -189,57 +210,97 @@ internal class WorkspaceTransaction(private val directory: File, private val act
 
         private fun restore(root: WorkspaceStorage, path: String, folder: Boolean, before: ByteArray?,
                             expected: ByteArray?, partial: ByteArray? = null) {
+            if (!folder && (root is DocumentWorkspaceStorage && root.isFolder(path) ||
+                root is LocalHomeStorage && root.isFolder(path))) throw Changed(path)
             if (matches(root, path, folder, before?.let(::digest))) return
-            check(matches(root, path, folder, expected, partial)) { "Newer change at $path. Manual recovery required." }
+            if (!matches(root, path, folder, expected, partial)) throw Changed(path)
             if (folder) {
-                if (before == null) root.deleteFolder(path, false)
-                else check(root.createFolder(path) == path)
+                if (before == null) {
+                    if (root.listFolder(path).isNotEmpty()) throw Changed(path)
+                    root.deleteFolder(path, false)
+                } else check(root.createFolder(path) == path)
             } else if (before == null) root.deleteFile(path)
             else root.write(path) { it.write(before) }
             check(matches(root, path, folder, before?.let(::digest))) { "Could not restore $path." }
         }
 
-        fun recover(directory: File, workspace: WorkspaceStorage?, home: WorkspaceStorage?, writable: Boolean) =
-            synchronized(WorkspaceFiles) {
-                val files = directory.listFiles() ?: return@synchronized
-                val roots = listOfNotNull(workspace, home).associateBy(::identity)
-                for (file in files) {
-                    if (file.extension == "tmp") {
-                        file.delete()
-                        continue
-                    }
-                    if (file.extension != "pending") continue
-                    val undo = mutableListOf<() -> Unit>()
-                    var absent = false
-                    DataInputStream(file.inputStream().buffered()).use { input ->
-                        val attempted = input.readInt()
-                        require(input.readInt() == MAGIC)
-                        val count = input.readInt()
-                        require(count in 1..512 && attempted in 0..count)
-                        var total = 0
-                        repeat(attempted) {
-                            val root = roots[input.readUTF()]
-                            val path = input.readUTF()
-                            workspacePath(path)
-                            val folder = input.readBoolean()
-                            val size = input.readInt()
-                            require(size in -1..16_777_216)
-                            total += maxOf(0, size)
-                            require(total <= 33_554_432)
-                            val before = if (size < 0) null else ByteArray(size).also { input.readFully(it) }
-                            val after = if (!input.readBoolean()) null else ByteArray(32).also { input.readFully(it) }
-                            if (root == null) absent = true
-                            else undo.add {
-                                check(writable && root.canWriteWorkspace()) { "Pending recovery requires write access." }
-                                restore(root, path, folder, before, after)
-                            }
+        /**
+         * Each approval keeps just one path in a specific interrupted operation.
+         * Release the file lock while waiting for the user. On resume, re-open
+         * the journal and re-check every grant and file before writing anything.
+         */
+        fun recover(directory: File, workspace: WorkspaceStorage?, home: WorkspaceStorage?, writable: Boolean,
+                    keepChanged: ((RecoveryReview) -> Boolean)? = null) {
+            val kept = mutableSetOf<Kept>()
+            while (true) {
+                val conflict = synchronized(WorkspaceFiles) {
+                    recoverNext(directory, workspace, home, writable, kept)
+                } ?: return
+                check(keepChanged?.invoke(conflict.review) == true) {
+                    "File recovery paused at " + conflict.review.path + ". Check the file and retry."
+                }
+                check(kept.add(conflict.key))
+            }
+        }
+
+        private fun recoverNext(directory: File, workspace: WorkspaceStorage?, home: WorkspaceStorage?,
+                                writable: Boolean, kept: Set<Kept>): Conflict? {
+            val files = directory.listFiles() ?: return null
+            val roots = listOfNotNull(workspace, home).associateBy(::identity)
+            for (file in files) {
+                if (file.extension == "tmp") {
+                    file.delete()
+                    continue
+                }
+                if (file.extension != "pending") continue
+                val undo = mutableListOf<Undo>()
+                var absent = false
+                DataInputStream(file.inputStream().buffered()).use { input ->
+                    val attempted = input.readInt()
+                    require(input.readInt() == MAGIC)
+                    val count = input.readInt()
+                    require(count in 1..512 && attempted in 0..count)
+                    var total = 0
+                    repeat(attempted) {
+                        val root = roots[input.readUTF()]
+                        val path = input.readUTF()
+                        workspacePath(path)
+                        val folder = input.readBoolean()
+                        val size = input.readInt()
+                        require(size in -1..16_777_216)
+                        total += maxOf(0, size)
+                        require(total <= 33_554_432)
+                        val before = if (size < 0) null else ByteArray(size).also { input.readFully(it) }
+                        val afterHash = if (!input.readBoolean()) null else ByteArray(32).also { input.readFully(it) }
+                        if (root == null) absent = true
+                        else {
+                            val label = if (root === home) "~/.dsh/$path" else path
+                            undo.add(Undo(ShellPath(root, path, label), before, afterHash, folder))
                         }
                     }
-                    if (absent && undo.isEmpty()) continue
-                    check(!absent) { "Reconnect the original workspace and global directory to recover an interrupted write." }
-                    undo.asReversed().forEach { it() }
-                    check(file.delete())
                 }
+                if (absent && undo.isEmpty()) continue
+                check(!absent) { "Reconnect the original workspace and global directory to recover an interrupted write." }
+                check(undo.isEmpty() || writable && undo.map { it.file.root }.distinct().all { it.canWriteWorkspace() }) {
+                    "Pending recovery requires write access."
+                }
+                for ((target, before, afterHash, folder) in undo.asReversed()) {
+                    val (root, path, label) = target
+                    val key = Kept(file.name, identity(root), path)
+                    if (key in kept) continue
+                    // A kept file also needs any of its newly-created parents.
+                    if (folder && before == null && kept.any {
+                        it.journal == key.journal && it.root == key.root && it.path.startsWith("$path/")
+                    }) continue
+                    try {
+                        restore(root, path, folder, before, afterHash)
+                    } catch (_: Changed) {
+                        return Conflict(key, RecoveryReview(label, before?.size, folder))
+                    }
+                }
+                check(file.delete())
             }
+            return null
+        }
     }
 }

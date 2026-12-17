@@ -53,22 +53,43 @@ internal class JustBashVerification(private val test: Instrumentation) : AutoClo
         check(storage.exists(parent + "renamed/inner/a.txt"))
         execute(storage, path, "rm -r renamed", "workspace-write")
         check(!storage.exists(parent + "renamed"))
-        var failed = false
-        val broken = object : WorkspaceStorage by storage {
-            override fun write(path: String, writer: (java.io.OutputStream) -> Unit) {
-                if (path == parent + "late.txt" && !failed) {
-                    failed = true
-                    storage.write(path) { it.write('x'.code) }
-                    error("Simulated partial provider write")
+        val late = parent + "late.txt"
+        for (different in listOf(false, true)) {
+            var failed = false
+            val broken = object : WorkspaceStorage by storage {
+                override fun write(path: String, writer: (java.io.OutputStream) -> Unit) {
+                    if (path == late && !failed) {
+                        failed = true
+                        val requested = java.io.ByteArrayOutputStream().also(writer).toByteArray()
+                        check(requested.decodeToString() == "later\n")
+                        storage.write(path) {
+                            if (different) it.write('x'.code) else it.write(requested, 0, 1)
+                        }
+                        error("Simulated partial provider write")
+                    }
+                    storage.write(path, writer)
                 }
-                storage.write(path, writer)
             }
+            val partial = runCatching {
+                execute(broken, path, "echo early > note.md; echo later > late.txt", "workspace-write")
+            }.exceptionOrNull()
+            check(failed && WorkspaceFiles.readText(storage, path) == original)
+            if (different) {
+                check(partial?.message?.contains("rollback incomplete") == true) { "Expected conflict: $partial" }
+                check(WorkspaceFiles.readText(storage, late) == "x")
+                var kept = false
+                WorkspaceTransaction.recover(context.fileTransactions, storage, null, true) {
+                    check(it.path == late && !kept && it.previousBytes == null)
+                    kept = true
+                    true
+                }
+                check(kept && WorkspaceFiles.readText(storage, late) == "x")
+                storage.deleteFile(late)
+            } else {
+                check(partial?.message == "Simulated partial provider write") { "Expected short write: $partial" }
+            }
+            check(!storage.exists(late))
         }
-        val partial = runCatching {
-            execute(broken, path, "echo early > note.md; echo later > late.txt", "workspace-write")
-        }
-        check(failed && partial.exceptionOrNull()?.message == "Simulated partial provider write")
-        check(WorkspaceFiles.readText(storage, path) == original && !storage.exists(parent + "late.txt"))
         measure(storage, "repository operations") { verifyGit(storage, path, parent) }
         measure(storage, "init and branches") { verifyFirstCommit(storage, parent) }
     }

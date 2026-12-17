@@ -161,6 +161,98 @@ class WorkspaceTransactionTest {
         unchanged()
     }
 
+    @Test fun failedFolderCreationNeverRemovesAnExistingName() {
+        for (renamed in listOf(false, true)) {
+            val storage = object : WorkspaceStorage by root {
+                override fun createFolder(path: String): String {
+                    root.createFolder(path)
+                    if (renamed) return root.createFolder("$path (1)")
+                    error("name already exists")
+                }
+            }
+            val tx = batch(storage)
+            assertThrows(IllegalStateException::class.java) { tx.commit() }
+            assertTrue(root.isFolder("nested"))
+            assertTrue(!root.exists("nested (1)"))
+            root.deleteFolder("nested", false)
+            unchanged()
+        }
+    }
+
+    @Test fun keepingAnExternalEditIsOptionalAndDoesNotHoldTheWorkspaceLock() {
+        interrupt()
+        write("last", "important change")
+        var reviews = 0
+        assertThrows(IllegalStateException::class.java) {
+            WorkspaceTransaction.recover(cache, root, null, true) {
+                reviews++
+                assertTrue(!Thread.holdsLock(WorkspaceFiles))
+                assertEquals(WorkspaceTransaction.RecoveryReview("last", null, false), it)
+                false
+            }
+        }
+        assertEquals(1, reviews)
+        assertEquals("important change", data("last"))
+        assertEquals("replacement", data("old"))
+        assertTrue(cache.listFiles()!!.single().extension == "pending")
+        WorkspaceTransaction.recover(cache, root, null, true) {
+            // Changes made while the question is open need a separate decision.
+            if (reviews++ == 1) write("old", "newer edit")
+            else assertEquals(WorkspaceTransaction.RecoveryReview("old", 5, false), it)
+            true
+        }
+        assertEquals(3, reviews)
+        assertEquals("important change", data("last"))
+        assertEquals("newer edit", data("old"))
+        assertEquals("restore me", data("removed"))
+        assertTrue(!root.exists("nested") && cache.listFiles()!!.isEmpty())
+    }
+
+    @Test fun keepingAFileAlsoPreservesItsParentsWithoutSkippingItsSiblings() {
+        interrupt()
+        write("nested/child/item", "edited after interruption")
+        val kept = mutableListOf<String>()
+        WorkspaceTransaction.recover(cache, root, null, true) { kept.add(it.path) }
+        assertEquals(listOf("nested/child/item"), kept)
+        assertEquals("edited after interruption", data("nested/child/item"))
+        assertEquals("first", data("old"))
+        assertTrue(!root.exists("last") && cache.listFiles()!!.isEmpty())
+    }
+
+    @Test fun recoveryNeverPromptsForADifferentGrantOrReadOnlyConversation() {
+        interrupt()
+        write("old", "newer")
+        val other = LocalHomeStorage(folder.newFolder("elsewhere"))
+        var asked = false
+        WorkspaceTransaction.recover(cache, other, null, true) { asked = true; true }
+        assertThrows(IllegalStateException::class.java) {
+            WorkspaceTransaction.recover(cache, root, null, false) { asked = true; true }
+        }
+        assertTrue(!asked && cache.listFiles()!!.isNotEmpty())
+        assertEquals("newer", data("old"))
+        WorkspaceTransaction.recover(cache, null, root, true) {
+            assertEquals("~/.dsh/old", it.path)
+            true
+        }
+        assertEquals("newer", data("old"))
+        assertTrue(cache.listFiles()!!.isEmpty())
+    }
+
+    @Test fun recoveryPreservesTypeChangesAndDirectoriesWithNewContents() {
+        interrupt()
+        root.deleteFile("old")
+        root.createFolder("old")
+        write("old/document", "new")
+        write("nested/child/foreign", "other")
+        val kept = mutableListOf<String>()
+        WorkspaceTransaction.recover(cache, root, null, true) { kept.add(it.path) }
+        assertEquals(listOf("nested/child", "old"), kept)
+        assertTrue(!root.exists("last") && !root.exists("nested/child/item"))
+        assertEquals("new", data("old/document"))
+        assertEquals("other", data("nested/child/foreign"))
+        assertTrue(cache.listFiles()!!.isEmpty())
+    }
+
     @Test fun completedTransactionDoesNotLeaveABackup() {
         batch(root).commit()
         assertTrue(cache.listFiles().isNullOrEmpty())

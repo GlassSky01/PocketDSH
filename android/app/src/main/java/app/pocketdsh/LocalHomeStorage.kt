@@ -24,6 +24,7 @@ internal class LocalHomeStorage(directory: File) : WorkspaceStorage {
     override fun runtimeDirectory() = location().takeIf { root.isDirectory && root.canRead() }
     override fun canWriteWorkspace() = root.canWrite()
     override fun exists(path: String) = file(path).exists()
+    internal fun isFolder(path: String) = file(path).isDirectory
     override fun byteSize(path: String) = file(path).length()
     override fun modifiedAt(path: String) = file(path).lastModified()
     fun deliverable(path: String) = file(path).also { require(it.isFile) { "Not a regular file." } }

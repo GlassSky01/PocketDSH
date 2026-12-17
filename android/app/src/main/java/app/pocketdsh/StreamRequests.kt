@@ -141,6 +141,24 @@ internal object StreamRequests {
         jobs[id]?.fail(message)
     }
 
+    // This review is local to the person who started the conversation. It is
+    // never registered as a tool or relayed to the provider.
+    internal fun recoverFiles(directory: File, storage: WorkspaceStorage?, home: WorkspaceStorage?,
+                              options: JSONObject, questions: UserQuestions, active: () -> Unit) {
+        val interactive = options.optString("origin") == "user" &&
+            !options.optJSONObject("fileObservation")?.optString("session").isNullOrBlank()
+        val writable = options.optString("filePolicy", "workspace-write") in
+            setOf("ask", "request-write", "workspace-write", ShellJobs.FULL_ACCESS)
+        active()
+        WorkspaceTransaction.recover(directory, storage, home, writable) { change ->
+            active()
+            interactive && questions.approve("workspace_recovery", JSONObject()
+                .put("path", change.path).put("folder", change.folder)
+                .put("previousBytes", change.previousBytes)).also { active() }
+        }
+        active()
+    }
+
     private data class WorkspaceRun(
         val storage: WorkspaceStorage?,
         val sharedStorage: Boolean,
@@ -249,8 +267,7 @@ internal object StreamRequests {
 
         private fun runWorkspace(run: WorkspaceRun): Boolean {
             try {
-                WorkspaceTransaction.recover(run.recovery, run.storage, run.home,
-                    run.options.optString("filePolicy") != "read-only")
+                recoverFiles(run.recovery, run.storage, run.home, run.options, questions, ::ensureActive)
             } catch (failure: Exception) {
                 throw WorkspaceStreamError("Interrupted file changes need recovery. " + failure.message.orEmpty())
             }

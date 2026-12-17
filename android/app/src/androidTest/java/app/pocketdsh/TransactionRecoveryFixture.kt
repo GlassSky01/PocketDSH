@@ -21,6 +21,7 @@ internal class TransactionRecoveryFixture(context: Context) {
     private val edited = File(workspace, "data/updated.bin")
     private val removed = File(workspace, "data/obsolete.txt")
     private val added = File(workspace, "new/sub/added.txt")
+    private val earlier = File(home, "earlier.txt")
     private val last = File(home, "last.txt")
 
     fun begin() {
@@ -29,6 +30,7 @@ internal class TransactionRecoveryFixture(context: Context) {
         edited.writeBytes(original)
         removed.writeText("deleted")
         untouched.writeText("not attempted")
+        earlier.writeText("before")
         last.writeText("original")
         val entered = CountDownLatch(1)
         val failed = AtomicReference<Throwable>()
@@ -59,6 +61,7 @@ internal class TransactionRecoveryFixture(context: Context) {
         batch.put(path("data/obsolete.txt"), "deleted".toByteArray(), null)
         batch.parents(path("new/sub/added.txt"))
         batch.put(path("new/sub/added.txt"), null, "added".toByteArray())
+        batch.put(ShellPath(global, "earlier.txt", "~/.dsh/earlier.txt"), "before".toByteArray(), "after".toByteArray())
         batch.put(ShellPath(paused, "last.txt", "~/.dsh/last.txt"), "original".toByteArray(), "changed".toByteArray())
         batch.put(path("unchanged.txt"), "not attempted".toByteArray(), null)
         thread(name = "PocketDSH-interruption-test", isDaemon = true) {
@@ -74,11 +77,45 @@ internal class TransactionRecoveryFixture(context: Context) {
         check(added.readText() == "added" && last.readText() == "changed" && untouched.exists())
     }
 
+    private fun reviewConflict(work: WorkspaceStorage, global: WorkspaceStorage) {
+        val options = org.json.JSONObject().put("origin", "user").put("filePolicy", "ask")
+            .put("fileObservation", org.json.JSONObject().put("session", "recovery-fixture"))
+        var allow = false
+        var approvals = 0
+        lateinit var gate: UserQuestions
+        gate = UserQuestions { waiting ->
+            if (waiting == true) {
+                val batch = checkNotNull(gate.snapshot())
+                val approval = batch.getJSONObject("approval")
+                check(approval.getString("tool") == "workspace_recovery")
+                val args = approval.getJSONObject("arguments")
+                check(args.getString("path") == "~/.dsh/last.txt" && args.getInt("previousBytes") == 8)
+                check(!args.getBoolean("folder") && args.length() == 3)
+                check(!Thread.holdsLock(WorkspaceFiles))
+                approvals++
+                gate.decide(batch.getString("token"), allow)
+            }
+        }
+        fun review() = StreamRequests.recoverFiles(journals, work, global, options, gate) {}
+        for (origin in listOf("schedule", "job", "relay", "goal", "recovery")) {
+            options.put("origin", origin)
+            check(runCatching { review() }.isFailure)
+            check(approvals == 0)
+        }
+        options.put("origin", "user")
+        check(runCatching { review() }.isFailure)
+        check(approvals == 1 && last.readText() == "external update" && added.exists())
+        allow = true
+        review()
+        check(approvals == 2 && last.readText() == "external update" && !added.exists())
+        check(journals.listFiles()!!.isEmpty())
+    }
+
     fun restore() {
         val work = LocalHomeStorage(workspace)
         val global = LocalHomeStorage(home)
         check(journals.listFiles()?.single()?.extension == "pending")
-        check(last.readText() == "changed" && added.exists())
+        check(earlier.readText() == "after" && last.readText() == "changed" && added.exists())
         // A missing second grant, read-only access or an intervening external
         // change must keep the undo data and leave the newer content untouched.
         check(runCatching { WorkspaceTransaction.recover(journals, work, null, true) }.isFailure)
@@ -87,11 +124,11 @@ internal class TransactionRecoveryFixture(context: Context) {
         check(runCatching { WorkspaceTransaction.recover(journals, work, global, true) }.isFailure)
         check(last.readText() == "external update" && edited.readBytes().contentEquals(modified))
         check(journals.listFiles()?.single()?.extension == "pending")
-        last.writeText("changed")
         untouched.writeText("external update on untouched file")
-        WorkspaceTransaction.recover(journals, work, global, true)
+        reviewConflict(work, global)
         check(journals.listFiles()?.isEmpty() == true)
-        check(last.readText() == "original" && edited.readBytes().contentEquals(original))
+        check(last.readText() == "external update" && edited.readBytes().contentEquals(original))
+        check(earlier.readText() == "before")
         check(removed.readText() == "deleted" && !File(workspace, "new").exists())
         check(untouched.readText() == "external update on untouched file")
         WorkspaceTransaction.recover(journals, work, global, true)
