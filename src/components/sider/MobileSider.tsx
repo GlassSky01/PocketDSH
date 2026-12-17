@@ -1,14 +1,15 @@
 import { useEffect, useLayoutEffect, useRef } from 'react'
-import { useChatStore } from '../../services/chat/store.js'
 import { hasBackLayer } from '../base/backLayer.js'
 import { useSearchPanel } from '../search/searchPanelState.js'
 import { closeMobileSider, openMobileSider, useMobileSider } from './mobileSiderState.js'
 import { Sider } from './Sider.js'
 import styles from './Sider.module.css'
 
-const swipeEdge = 52
 const swipeSlop = 10
 const swipeCommit = 64
+const flickMinimum = 20
+const flickSpeed = 0.5 // CSS pixels per millisecond
+const sampleWindow = 100
 const swipeExcluded = 'input, textarea, select, [contenteditable], pre, table'
 
 export const MobileSider = () => {
@@ -30,7 +31,7 @@ export const MobileSider = () => {
       return
     }
 
-    let swipe: { id: number; x: number; y: number; width: number; dragging: boolean } | undefined
+    let swipe: { id: number; x: number; y: number; width: number; dragging: boolean; samples: { x: number; time: number }[] } | undefined
     const reset = () => {
       swipe = undefined
       delete layer.dataset.dragging
@@ -50,8 +51,7 @@ export const MobileSider = () => {
         return
       }
       const touch = event.touches[0]
-      const inSession = useChatStore.getState().activeId !== null
-      if ((open && !layer.contains(target)) || (!open && inSession && touch.clientX > swipeEdge)) {
+      if (open && !layer.contains(target)) {
         return
       }
       swipe = {
@@ -60,6 +60,7 @@ export const MobileSider = () => {
         y: touch.clientY,
         width: drawer.offsetWidth,
         dragging: false,
+        samples: [{ x: touch.clientX, time: event.timeStamp }],
       }
     }
     const move = (event: TouchEvent) => {
@@ -81,6 +82,10 @@ export const MobileSider = () => {
         swipe.dragging = true
         layer.dataset.dragging = ''
       }
+      swipe.samples.push({ x: touch.clientX, time: event.timeStamp })
+      while (swipe.samples.length > 1 && event.timeStamp - swipe.samples[0].time > sampleWindow) {
+        swipe.samples.shift()
+      }
       event.preventDefault()
       const progress = (open ? 1 : 0) + dx / swipe.width
       layer.style.setProperty('--drawer-progress', String(Math.min(1, Math.max(0, progress))))
@@ -88,7 +93,13 @@ export const MobileSider = () => {
     const end = (event: TouchEvent) => {
       if (swipe?.dragging) {
         const touch = Array.from(event.changedTouches).find(({ identifier }) => identifier === swipe?.id)
-        if (touch && (touch.clientX - swipe.x) * (open ? -1 : 1) >= swipeCommit) {
+        const direction = open ? -1 : 1
+        const distance = touch ? (touch.clientX - swipe.x) * direction : 0
+        const sample = swipe.samples[0]
+        const elapsed = event.timeStamp - sample.time
+        const flick = touch && distance >= flickMinimum && elapsed > 0 && elapsed <= sampleWindow &&
+          (touch.clientX - sample.x) * direction / elapsed >= flickSpeed
+        if (distance >= swipeCommit || flick) {
           if (open) {
             closeMobileSider()
           } else {

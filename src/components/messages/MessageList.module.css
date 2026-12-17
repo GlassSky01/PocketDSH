@@ -33,5 +33,5 @@
   width: calc(var(--message-list-max-width) - 2 * var(--message-list-padding-horizontal));
   max-width: calc(100% - 40px);
   margin: 0 auto;
-  padding-bottom: 24px;
+  padding-bottom: 56px;
 }

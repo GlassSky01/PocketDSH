@@ -166,6 +166,7 @@ export type Session = {
   updatedAt: number
   /** 包含所有分支的消息，按创建顺序存储。 */
   messages: Message[]
+  presetId?: string
   filePolicy?: import('../agentSettings.js').FilePolicy
   goal?: Goal
   contextSummary?: ContextSummary

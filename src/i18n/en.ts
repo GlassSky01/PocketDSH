@@ -70,6 +70,8 @@ export const en = {
   agentMissingWorkspace: 'Workspace removed',
   agentInvalidMcp: 'Enter a unique server name and an HTTPS URL. Names may use letters, numbers, hyphens and underscores.',
   agentSaveFailed: 'Could not save agent settings. Try again.',
+  presetChoiceLabel: 'Preset',
+  presetTitle: 'Title',
   presetOfficial: 'Official preset',
   presetAdd: 'Add preset',
   presetEdit: 'Edit',

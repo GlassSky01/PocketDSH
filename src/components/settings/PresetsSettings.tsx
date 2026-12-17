@@ -5,7 +5,7 @@ import {
   officialPreset,
   removePreset,
   savePreset,
-  selectPreset,
+  nextPresetTitle,
   usePresetSettings,
   type PromptPreset,
 } from '../../services/presetSettings.js'
@@ -15,21 +15,9 @@ import styles from './ModelsSettings.module.css'
 
 const addingPreset = 'add'
 
-const presetTitle = (prompt: string) => {
-  const firstLine = prompt
-    .trimStart()
-    .split(/\r?\n/, 1)[0]
-    .replace(/^#{1,6}\s+/, '')
-    .trim()
-  const characters = Array.from(firstLine)
-  return characters.length > 48 ? `${characters.slice(0, 48).join('')}…` : firstLine
-}
-
 export const PresetsSettings = () => {
   const t = useTranslate()
   const custom = usePresetSettings((state) => state.custom)
-  const activeId = usePresetSettings((state) => state.activeId)
-  const radioGroup = useId()
   const [openId, setOpenId] = useState<string | null>(null)
   const [deleting, setDeleting] = useState<PromptPreset | null>(null)
   const withStorage = (operation: () => void) => {
@@ -39,9 +27,9 @@ export const PresetsSettings = () => {
       showToast({ type: 'error', key: 'presetSaveFailed' })
     }
   }
-  const save = (prompt: string, id?: string) =>
+  const save = (title: string, prompt: string, id?: string) =>
     withStorage(() => {
-      savePreset(prompt, id)
+      savePreset(title, prompt, id)
       setOpenId(null)
     })
 
@@ -54,20 +42,14 @@ export const PresetsSettings = () => {
         {[officialPreset, ...custom].map((preset) => {
           const official = preset.id === officialPreset.id
           const open = preset.id === openId
-          const name = official ? t('presetOfficial') : presetTitle(preset.prompt)
+          const name = official ? t('presetOfficial') : preset.title
           const action = t(official ? 'presetView' : 'presetEdit')
           return (
             <li key={preset.id} className={styles.rowCard}>
               <div className={styles.rowHead}>
-                <label className={clsx(styles.rowIdentity, styles.presetChoice)}>
-                  <input
-                    type="radio"
-                    name={radioGroup}
-                    checked={preset.id === activeId}
-                    onChange={() => withStorage(() => selectPreset(preset.id))}
-                  />
+                <div className={styles.rowIdentity}>
                   <strong title={name}>{name}</strong>
-                </label>
+                </div>
                 <div className={styles.rowActions}>
                   <button
                     type="button"
@@ -93,10 +75,11 @@ export const PresetsSettings = () => {
               {open ? (
                 <div className={styles.rowCardOpen}>
                   <PresetEditor
+                    initialTitle={name}
                     initialPrompt={preset.prompt}
                     readOnly={official}
                     onClose={() => setOpenId(null)}
-                    onSave={(prompt) => save(prompt, preset.id)}
+                    onSave={(title, prompt) => save(title, prompt, preset.id)}
                   />
                 </div>
               ) : null}
@@ -106,7 +89,7 @@ export const PresetsSettings = () => {
       </ul>
       {openId === addingPreset ? (
         <div className={styles.rowCardOpen}>
-          <PresetEditor onClose={() => setOpenId(null)} onSave={save} />
+          <PresetEditor initialTitle={nextPresetTitle(custom)} onClose={() => setOpenId(null)} onSave={save} />
         </div>
       ) : (
         <button
@@ -120,7 +103,7 @@ export const PresetsSettings = () => {
       )}
       {deleting ? (
         <Modal
-          title={`${t('delete')} ${presetTitle(deleting.prompt)}`}
+          title={`${t('delete')} ${deleting.title}`}
           closable
           onClose={() => setDeleting(null)}
           footer={
@@ -156,19 +139,22 @@ export const PresetsSettings = () => {
 }
 
 const PresetEditor = ({
+  initialTitle,
   initialPrompt = '',
   readOnly = false,
   onClose,
   onSave,
 }: {
+  initialTitle: string
   initialPrompt?: string
   readOnly?: boolean
   onClose: () => void
-  onSave: (prompt: string) => void
+  onSave: (title: string, prompt: string) => void
 }) => {
   const t = useTranslate()
   const promptId = useId()
   const fileInput = useRef<HTMLInputElement>(null)
+  const [title, setTitle] = useState(initialTitle)
   const [prompt, setPrompt] = useState(initialPrompt)
   const [importing, setImporting] = useState(false)
   const importPrompt = async (file: File) => {
@@ -190,11 +176,15 @@ const PresetEditor = ({
       className={styles.editor}
       onSubmit={(event) => {
         event.preventDefault()
-        if (!readOnly && !importing && prompt.trim()) {
-          onSave(prompt)
+        if (!readOnly && !importing && title.trim() && prompt.trim()) {
+          onSave(title, prompt)
         }
       }}
     >
+      <label className={styles.field}>
+        <span>{t('presetTitle')}</span>
+        <input value={title} readOnly={readOnly} required onChange={(event) => setTitle(event.currentTarget.value)} />
+      </label>
       <div className={styles.field}>
         <div className={styles.fieldHeading}>
           <label htmlFor={promptId}>{t('presetSystemPrompt')}</label>
@@ -241,7 +231,7 @@ const PresetEditor = ({
           <button
             type="submit"
             className={styles.primaryButton}
-            disabled={importing || !prompt.trim()}
+            disabled={importing || !title.trim() || !prompt.trim()}
           >
             {t('presetSave')}
           </button>

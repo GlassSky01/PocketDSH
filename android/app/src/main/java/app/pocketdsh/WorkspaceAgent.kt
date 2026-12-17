@@ -81,7 +81,7 @@ internal class WorkspaceAgent(
                 if (clientTool == null) existing.put(tool) else webTools.add(clientTool)
             }
         }
-        val web = WorkspaceWeb(ensureActive, exchange, request.optJSONObject("safety_check"))
+        val web = WorkspaceWeb(ensureActive, exchange)
         val textTools = TextTools(storage, home, options.optLong("searchTimeoutMs", 30_000).coerceIn(1, 300_000),
             options.optJSONObject("fileObservation"), ensureActive)
         if (storage != null || home != null) textTools.declarations(openAI, filePolicy != "read-only").forEach(existing::put)

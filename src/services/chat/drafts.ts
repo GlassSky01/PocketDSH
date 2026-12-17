@@ -19,7 +19,7 @@ export type DraftAttachment = {
 }
 
 type FilePolicy = import('../agentSettings.js').FilePolicy
-type Draft = { filePolicy?: FilePolicy; text: string; attachments: DraftAttachment[] }
+type Draft = { presetId?: string; filePolicy?: FilePolicy; text: string; attachments: DraftAttachment[] }
 
 export const EMPTY_DRAFT: Draft = { text: '', attachments: [] }
 
@@ -40,13 +40,16 @@ const updateDraft = (draftId: string, update: (draft: Draft) => Draft) =>
   useDrafts.setState((state) => {
     const draft = update(state.drafts.get(draftId) ?? EMPTY_DRAFT)
     const drafts = new Map(state.drafts)
-    if (draft.filePolicy || draft.text || draft.attachments.length > 0) {
+    if (draft.presetId || draft.filePolicy || draft.text || draft.attachments.length > 0) {
       drafts.set(draftId, draft)
     } else {
       drafts.delete(draftId)
     }
     return { drafts }
   })
+
+export const setDraftPreset = (draftId: string, presetId: string) =>
+  updateDraft(draftId, (draft) => ({ ...draft, presetId }))
 
 export const setDraftPolicy = (draftId: string, filePolicy: FilePolicy) =>
   updateDraft(draftId, (draft) => ({ ...draft, filePolicy }))

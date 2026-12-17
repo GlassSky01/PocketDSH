@@ -148,7 +148,8 @@ export const useAnchoredPosition = <T extends HTMLElement, F extends HTMLElement
       const { height } = floating.getBoundingClientRect()
       const resolved = resolveSide(spaceAbove, spaceBelow, side, height)
       applyPosition({
-        top: resolved === 'top' ? rect.top - offset - height : rect.bottom + offset,
+        top: clamp(resolved === 'top' ? rect.top - offset - height : rect.bottom + offset,
+          topEdge, Math.max(topEdge, bottomEdge - height)),
         left,
         maxWidth: widthLimit,
       })

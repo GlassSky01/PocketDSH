@@ -92,7 +92,7 @@ internal fun verifyAgentContext(cache: File) {
     val web = WorkspaceWeb({}, { call ->
         budgets.add(call.timeoutMs)
         error("fixture network failure")
-    }, null)
+    })
     check(runCatching { web.search("test") }.exceptionOrNull()?.message == "fixture network failure")
     check(runCatching { web.fetch("https://example.org/") }.exceptionOrNull()?.message == "fixture network failure")
     check(budgets == listOf(60_000L, 30_000L))

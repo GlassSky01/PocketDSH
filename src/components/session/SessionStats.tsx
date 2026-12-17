@@ -5,7 +5,7 @@ import { getSessionContext, getSessionStats } from '../../services/chat/sessionS
 import { compactTokens, promptTokens } from '../../services/chat/tokenUsage.js'
 import type { Session } from '../../services/chat/types.js'
 import { resolveModel, useModelSettings } from '../../services/modelSettings.js'
-import { getSystemPrompt, usePresetSettings } from '../../services/presetSettings.js'
+import { resolvePreset, usePresetSettings } from '../../services/presetSettings.js'
 import { useSettings } from '../../services/settings.js'
 import { useAnchoredPosition, useDismiss } from '../base/anchored.js'
 import { IconDatabaseOutline16, IconGaugeOutline16 } from '../base/icons.js'
@@ -96,7 +96,7 @@ export const SessionStats = ({ session }: { session: Session }) => {
   const t = useTranslate()
   const locale = useSettings((state) => state.locale)
   const models = useModelSettings()
-  const system = usePresetSettings(getSystemPrompt)
+  const system = usePresetSettings((state) => resolvePreset(session.presetId, state).prompt)
   const route = resolveModel(models, session.modelSelection)
   const stats = getSessionStats(session)
   const context = getSessionContext(session, system, route)

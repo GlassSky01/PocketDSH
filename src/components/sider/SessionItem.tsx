@@ -127,7 +127,7 @@ export const SessionItem = memo(function SessionItem({
         </span>
       </button>
       <div className={styles.action}>
-        <Menu
+        <Menu fullHeight
           options={[
             ...(session.archived
               ? []

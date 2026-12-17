@@ -23,7 +23,7 @@ import {
   useWorkspaceSettings,
   type Workspace,
 } from '../../services/workspaceSettings.js'
-import { newChat, removeSession, selectSession, useChatStore } from '../../services/chat/store.js'
+import { loadSidebarSession, newChat, removeSession, selectSession, useChatStore } from '../../services/chat/store.js'
 import type { SessionSummary } from '../../services/chat/types.js'
 import { Button } from '../base/Button.js'
 import { IconButton } from '../base/IconButton.js'
@@ -31,7 +31,7 @@ import { Menu, type MenuOption } from '../base/Menu.js'
 import { Modal } from '../base/Modal.js'
 import { showToast } from '../base/toastState.js'
 import { openSettings } from '../settings/settingsDialogState.js'
-import { closeMobileSider } from './mobileSiderState.js'
+import { closeMobileSider, useMobileSider } from './mobileSiderState.js'
 import { SessionItem } from './SessionItem.js'
 import { revealWorkspaceFolder } from './revealWorkspaceFolder.js'
 import styles from './Sider.module.css'
@@ -122,11 +122,47 @@ export const Sider = ({ mobile = false }: { mobile?: boolean }) => {
     }
   }
 
-  const openSession = (id: string, owner: string) => {
-    if (activateWorkspace(owner)) {
-      setExpanded((previous) => (previous.has(owner) ? previous : new Set([...previous, owner])))
-      selectSession(id)
-      closeMobileSider()
+  const [switching, setSwitching] = useState(false)
+  const pendingSwitch = useRef<AbortController | null>(null)
+  useEffect(() => {
+    const cancel = () => {
+      pendingSwitch.current?.abort()
+      pendingSwitch.current = null
+    }
+    const unsubscribe = mobile ? useMobileSider.subscribe(({ open }) => {
+      if (!open) {
+        cancel()
+        setSwitching(false)
+      }
+    }) : undefined
+    return () => {
+      unsubscribe?.()
+      cancel()
+    }
+  }, [mobile])
+
+  const openSession = async (id: string, owner: string) => {
+    if (pendingSwitch.current) {return}
+    const request = new AbortController()
+    pendingSwitch.current = request
+    setSwitching(true)
+    try {
+      const result = await loadSidebarSession(id)
+      if (request.signal.aborted || result === 'cancelled') {return}
+      if (result === 'failed') {
+        showToast({ key: 'sessionLoadFailed', type: 'error' })
+        return
+      }
+      if (activateWorkspace(owner)) {
+        setExpanded((previous) => (previous.has(owner) ? previous : new Set([...previous, owner])))
+        selectSession(id)
+        closeMobileSider()
+      }
+    } finally {
+      if (pendingSwitch.current === request) {
+        pendingSwitch.current = null
+        setSwitching(false)
+      }
     }
   }
 
@@ -240,7 +276,10 @@ export const Sider = ({ mobile = false }: { mobile?: boolean }) => {
   }, [])
 
   return (
-    <aside className={clsx(styles.sider, mobile && styles.mobile)} aria-label={t('sessionHistory')}>
+    <aside
+      ref={(node) => {if (node) {node.inert = switching}}}
+      aria-busy={switching}
+      className={clsx(styles.sider, mobile && styles.mobile)} aria-label={t('sessionHistory')}>
       <div className={styles.top}>
         <div className={styles.appName}>{t('appName')}</div>
         <IconButton
@@ -402,7 +441,7 @@ export const Sider = ({ mobile = false }: { mobile?: boolean }) => {
                       </button>
                       <div className={styles.folderActions}>
                         {options.length ? (
-                          <Menu options={options} variant="workspace">
+                          <Menu options={options} variant="workspace" fullHeight>
                             {({ open, toggle }) => (
                               <IconButton
                                 icon={<IconEllipsisOutline16 />}

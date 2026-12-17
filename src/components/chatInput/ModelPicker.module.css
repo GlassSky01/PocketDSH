@@ -1,5 +1,5 @@
 /* Composer picker layout adapted from DeepSeek Harness ModelSelect.module.css (MIT). */
-.trigger[aria-haspopup='dialog'] {
+.trigger[aria-haspopup] {
   flex-shrink: 1;
   min-width: 0;
   max-width: 235px;

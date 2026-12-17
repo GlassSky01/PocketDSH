@@ -29,7 +29,6 @@ private val webCalls = ToolDeadline("web", "WEB_BUSY: previous web requests are 
 internal class WorkspaceWeb(
     private val active: () -> Unit,
     private val exchange: (WebCall) -> WorkspaceAgent.AgentResponse,
-    private val safetyCheck: JSONObject?,
 ) {
     fun search(query: String): String {
         val value = query.trim()
@@ -103,7 +102,6 @@ internal class WorkspaceWeb(
             .put("stream", false).put("thinking", JSONObject().put("type", "disabled"))
             .put("messages", JSONArray().put(JSONObject().put("role", "user").put("content", prompt)))
             .put("tools", JSONArray().put(JSONObject().put("type", tool).put("name", tool)))
-        safetyCheck?.let { request.put("safety_check", it) }
         val call = WebCall(request.toString(), if (tool == "deepseek_web_search") 60_000 else 30_000)
         val response = webCalls.run(active, call.timeoutMs, call::cancel) { exchange(call) }
         check(response.status in 200..299) { "DeepSeek web lookup failed (HTTP ${response.status})." }

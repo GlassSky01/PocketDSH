@@ -3,12 +3,14 @@ import { Modal } from '../base/Modal.js'
 import { Button } from '../base/Button.js'
 import { memo, useCallback, useRef, useState } from 'react'
 import {
+  IconChevronDownOutline14,
   IconPaperclipOutline16,
   IconAddOutline16,
   IconDataOutline16,
   IconSendOutline16,
   IconStopFill16,
 } from '../base/icons.js'
+import { officialPreset, resolvePreset, usePresetSettings } from '../../services/presetSettings.js'
 import { useAgentSettings, type FilePolicy } from '../../services/agentSettings.js'
 import { isAndroidApp } from '../../services/android/bridge.js'
 import { useWorkspaceSettings } from '../../services/workspaceSettings.js'
@@ -19,7 +21,7 @@ import {
 } from '../../services/modelSettings.js'
 import { useIsMobile } from '../../app/viewport.js'
 import {
-  controlGoal, setFilePolicy, compactSession,
+  controlGoal, setSessionPreset, setFilePolicy, compactSession,
   getSessionModelConnection,
   sendMessage,
   stopReply,
@@ -33,7 +35,7 @@ import {
   prepareDraftMessage,
   removeDraftAttachment,
   retryDraftAttachment,
-  setDraftText, setDraftPolicy,
+  setDraftText, setDraftPreset, setDraftPolicy,
   useDrafts,
 } from '../../services/chat/drafts.js'
 import { stopReadAloud } from '../../services/speech/readAloud.js'
@@ -46,6 +48,7 @@ import { DraftAttachments } from './DraftAttachments.js'
 import { SkillMenu } from './SkillMenu.js'
 import { ModelPicker } from './ModelPicker.js'
 import { useTranslate } from '../../i18n/index.js'
+import picker from './ModelPicker.module.css'
 import styles from './ChatInput.module.css'
 
 const permissions = [
@@ -71,8 +74,36 @@ const MAX_DRAFT_FILE_BYTES = 128 * 1024
 /** 输入框与模型、附件、发送和停止入口。 */
 export const ChatInput = memo(function ChatInput({ sessionId }: { sessionId: string | null }) {
   const draftId = useWorkspaceSettings((state) => getDraftId(sessionId, state.activeId))
+  const t = useTranslate()
+  const presets = usePresetSettings()
+  const draftPreset = useDrafts((state) => state.drafts.get(draftId)?.presetId)
+  const sessionPreset = useChatStore((state) => sessionId ? state.sessionCache[sessionId]?.presetId : undefined)
+  const disabled = useChatStore((state) => state.importingHistory || !!(sessionId && state.streaming[sessionId]))
+  const selected = resolvePreset(sessionId ? sessionPreset : draftPreset ?? presets.activeId, presets)
+  const options = [officialPreset, ...presets.custom].map(({ id, title }) => ({
+    key: id,
+    label: id === officialPreset.id ? t('presetOfficial') : title,
+    icon: null,
+    selected: id === selected.id,
+    onSelect: () => sessionId ? setSessionPreset(sessionId, id) : setDraftPreset(draftId, id),
+  }))
+  const label = options.find((option) => option.selected)?.label
   // 切换目标时重置输入框 DOM 状态；文字与附件由草稿服务保留。
-  return <Input key={draftId} sessionId={sessionId} draftId={draftId} />
+  return <>
+    <div className={clsx(styles.preset, sessionId && styles.floatingPreset)}>
+      <Menu key={draftId} side="top" centered options={options}>
+        {({ open, toggle }) => (
+          <button type="button" className={clsx(styles.toggle, picker.trigger)}
+            aria-label={t('presetChoiceLabel') + ' · ' + label} aria-haspopup="menu" aria-expanded={open}
+            disabled={disabled} onClick={toggle}>
+            <span className={picker.triggerLabel}>{label}</span>
+            <span className={picker.triggerChevron}><IconChevronDownOutline14 /></span>
+          </button>
+        )}
+      </Menu>
+    </div>
+    <Input key={draftId} sessionId={sessionId} draftId={draftId} />
+  </>
 })
 
 const Input = ({ sessionId, draftId }: { sessionId: string | null; draftId: string }) => {

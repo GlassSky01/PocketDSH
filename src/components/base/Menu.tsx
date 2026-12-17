@@ -21,11 +21,15 @@ export const Menu = ({
   options,
   children,
   variant,
+  fullHeight,
+  centered,
   side,
 }: {
   options: MenuOption[]
   children: (props: { open: boolean; toggle: () => void }) => ReactNode
   variant?: 'workspace'
+  fullHeight?: boolean
+  centered?: boolean
   side?: Side
 }) => {
   const [open, setOpen] = useState(false)
@@ -33,7 +37,7 @@ export const Menu = ({
   // 左侧对齐并再左移 5px，让菜单文字与触发元素图标对齐
   const { anchorRef, floatingRef, position } = useAnchoredPosition<HTMLSpanElement, HTMLDivElement>(
     open,
-    { side, align: 'start', alignOffset: -5, offset: 4, maxHeight: 400 }
+    { side, align: centered ? 'center' : 'start', alignOffset: centered ? 0 : -5, offset: 4, maxHeight: fullHeight ? undefined : 400 }
   )
   useDismiss(open, [anchorRef, floatingRef], close)
   useLayoutEffect(() => {
@@ -53,7 +57,7 @@ export const Menu = ({
         ? createPortal(
             <div
               ref={floatingRef}
-              className={clsx(styles.menu, variant === 'workspace' && styles.workspaceMenu)}
+              className={clsx(styles.menu, fullHeight && styles.fullMenu, variant === 'workspace' && styles.workspaceMenu)}
               style={position ?? undefined}
               role="menu"
               onKeyDown={(event) => {
@@ -94,7 +98,7 @@ export const Menu = ({
                       }
                     }}
                   >
-                    <span className={styles.icon}>{option.icon}</span>
+                    {option.icon && <span className={styles.icon}>{option.icon}</span>}
                     <span className={styles.label}>{option.label}</span>
                     {option.selected ? <IconCheckOutline16 /> : null}
                   </button>

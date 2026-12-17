@@ -51,6 +51,18 @@
   border-top: 1px solid var(--dsw-alias-border-l2);
 }
 
+.fullMenu {
+  overflow: visible;
+}
+
+@media (max-height: 330px) {
+  .fullMenu .option {
+    padding-block: 1px;
+    line-height: 20px;
+    min-height: 26px;
+  }
+}
+
 .workspaceMenu {
   min-width: 172px;
   padding: 6px;

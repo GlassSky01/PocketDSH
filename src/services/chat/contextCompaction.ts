@@ -259,7 +259,6 @@ export const summarizeContext = async (
           },
         ],
         thinking: { type: 'disabled' },
-        safety_check: { level: 'high' },
         tools: [],
       },
       signal

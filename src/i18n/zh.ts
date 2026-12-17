@@ -68,6 +68,8 @@ export const zh = {
   agentMissingWorkspace: '工作区已移除',
   agentInvalidMcp: '请填写唯一的服务器名称和有效的 HTTPS 地址。名称可包含字母、数字、连字符和下划线。',
   agentSaveFailed: '无法保存 Agent 设置，请重试。',
+  presetChoiceLabel: '预设选项',
+  presetTitle: '标题',
   presetOfficial: '官方预设',
   presetAdd: '添加预设',
   presetEdit: '编辑',
