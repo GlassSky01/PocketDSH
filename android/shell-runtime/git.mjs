@@ -1,8 +1,10 @@
 import { checkPath, inspectGit, logRef, reflog, revision, stagedBlob } from './git-diff.mjs'
+import { history } from './git-history.mjs'
+import { planTag, tagQuery, tags } from './git-tags.mjs'
 import { matrix, status } from './git-status.mjs'
 import { commitOptions, planCommit } from './git-commit.mjs'
 import { Buffer } from 'buffer'
-import { isDescendent, writeBlob, writeTree, readCommit, readBlob, STAGE, TREE, walk, add, commit, getConfig, init, setConfig, remove, resetIndex, currentBranch, listBranches, listFiles, log, resolveRef } from 'isomorphic-git'
+import { isDescendent, writeBlob, writeTree, readCommit, readBlob, STAGE, TREE, walk, add, commit, getConfig, init, setConfig, remove, resetIndex, currentBranch, listBranches, listFiles, resolveRef } from 'isomorphic-git'
 
 const missing = () => { throw Object.assign(Error('Missing path'), { code: 'ENOENT' }) }
 const denied = async () => { throw Object.assign(Error('Git is read-only'), { code: 'EROFS' }) }
@@ -132,13 +134,12 @@ async function run(repo, [cmd, ...args]) {
       name.replace(/^refs\/heads\//, '') + '@{' + i + '}: ' + message)
   }
   if (cmd === 'log') {
-    const count = args.filter(arg => arg !== '--oneline').join(' ')
-    const match = /^(?:-n ?|-)([1-9]\d?)$/.exec(count)
-    if (count && !match) throw Error('Expected git log --oneline [-n 1..99]')
-    const commits = await log({ ...repo, depth: match ? Number(match[1]) : 10 })
-    return commits.map(({ oid, commit }) => oid.slice(0, 7) + ' ' + commit.message.split('\n')[0])
+    return history(repo, args)
   }
-  throw Error('Supported local Git commands: init, config, status, branch, switch, merge, stash, reset, reflog, rev-parse, ls-files, log, diff, show, add, restore, commit')
+  if (cmd === 'tag' && tagQuery(args)) {
+    return tags(repo, args)
+  }
+  throw Error('Supported local Git commands: init, config, status, branch, tag, switch, merge, stash, reset, reflog, rev-parse, ls-files, log, diff, show, add, restore, commit')
 }
 
 async function initialize(dir, args, drive) {
@@ -503,17 +504,15 @@ async function planReset(repo, current, request, pending, options, ref) {
   await request(mode === '--soft' ? 'gitSoftReset' : 'gitMixedReset', meta + 'ORIG_HEAD')
   const head = await resolveRef({ ...repo, ref })
   const spec = args[0] ?? 'HEAD'
-  const base = spec.replace(/(?:~\d{1,2}|\^)$/, '')
-  let name = spec
-  if (!/@\{\d+\}$/.test(spec) && !['HEAD', 'ORIG_HEAD'].includes(base) && !/^[0-9a-f]{7,40}$/.test(base)) {
+  const base = spec.replace(/(?:~\d{1,2}|\^\d{0,2})$/, '')
+  if (!/@\{\d+\}$/.test(base) && !['HEAD', 'ORIG_HEAD'].includes(base) && !/^[0-9a-f]{40}$/.test(base)) {
     const branch = base.replace(/^refs\/heads\//, '')
-    if (!(await listBranches(repo)).includes(branch)) throw Error('Unknown local branch: ' + base)
-    await request('gitWatch', meta + 'refs/heads/' + branch)
-    name = 'refs/heads/' + branch + spec.slice(base.length)
+    if ((await listBranches(repo)).includes(branch)) {
+      await request('gitWatch', meta + 'refs/heads/' + branch)
+    }
   }
-  const target = await revision(repo, name)
-  // A full-length SHA can resolve without an object. Validate before planning any write.
-  await readCommit({ ...repo, oid: target })
+  const raw = await revision(repo, spec)
+  const { oid: target } = await readCommit({ ...repo, oid: raw })
   if (mode === '--mixed') {
     const paths = await walk({ ...repo, trees: [TREE({ ref: target }), STAGE()],
       map: async (path, [entry, staged]) => {
@@ -598,7 +597,7 @@ async function planWrite(repo, args, request, drive, plan, cwd) {
   const meta = dir + '/.git/'
   const pending = new Map()
   const [cmd, ...options] = args
-  const branching = ['branch', 'switch', 'checkout', 'merge', 'stash', 'reset'].includes(cmd)
+  const branching = ['branch', 'tag', 'switch', 'checkout', 'merge', 'stash', 'reset'].includes(cmd)
   let paths = options.slice()
   const staged = cmd === 'restore' && paths[0] === '--staged'
   if (staged) paths.shift()
@@ -642,7 +641,9 @@ async function planWrite(repo, args, request, drive, plan, cwd) {
   const current = { ...repo, fs }
   let stdout = ''
   let committed
-  if (cmd === 'reset') stdout = await planReset(repo, current, request, pending, options, ref)
+  if (cmd === 'tag') {
+    stdout = await planTag(repo, current, request, pending, options)
+  } else if (cmd === 'reset') stdout = await planReset(repo, current, request, pending, options, ref)
   else if (cmd === 'stash') stdout = await planStash(repo, current, request, pending, options, ref)
   else if (branching) stdout = await planBranch(repo, current, request, pending, cmd, options, ref)
   else if (cmd === 'add') {
@@ -676,7 +677,7 @@ async function planWrite(repo, args, request, drive, plan, cwd) {
     pending.set(meta + ref, Buffer.from(committed.oid + '\n'))
     stdout = '[' + ref.slice(11) + ' ' + committed.oid.slice(0, 7) + '] ' + committed.subject + '\n'
   }
-  if (cmd !== 'stash') {
+  if (cmd !== 'stash' && cmd !== 'tag') {
     await planReflogs(repo, request, pending, ref, cmd, options, committed)
   }
   const entries = [...pending].map(([path, data]) => ({ path, bytes: data === null ? null : data.toString('base64') }))
@@ -701,6 +702,7 @@ export function gitCommand(request, dirty, drive, plan) {
       }
       if (args[0] === 'config') return await identity(repo, args.slice(1), plan, request)
       if (plan && (['add', 'restore', 'commit', 'switch', 'checkout', 'merge', 'stash', 'reset'].includes(args[0]) ||
+          (args[0] === 'tag' && !tagQuery(args.slice(1))) ||
           (args[0] === 'branch' && args.length > 1 && args[1] !== '--show-current'))) {
         const stdout = await planWrite(repo, args, request, drive, plan, ctx.cwd)
         return { exitCode: 0, stdout, stderr: '' }

@@ -126,7 +126,12 @@ Android Shell 默认关闭。开启后，模型可通过 `android_shell` 执行�
 | `git merge --ff-only topic`、`git merge topic` | 仅快进合并本地分支，保留当前分支名。已包含目标提交时不做修改，历史分叉时停止 |
 | `git branch -d topic` | 删除已合并到当前提交的本地分支。不支持强制删除、删除当前分支或删除已打包的引用 |
 | `git rev-parse [--short] [--verify] 提交` | 查看提交 ID，支持中文分支名、`HEAD~1` 和日志编号。`--verify` 检查提交可读。也可用 `--abbrev-ref HEAD`、`--show-toplevel` |
-| `git log --oneline -n 5` | 查看简短历史，默认 10 条，最多 99 条 |
+| `git log --oneline -n 5` | 查看简短历史，默认 10 条，最多 99 条。支持 `--skip=N`、`--reverse`、`--first-parent`、`--all` 和 `--decorate` |
+| `git log A..B -- src` | 按提交范围和路径筛选，支持 `--author=文本`、`--grep=文本`（字面匹配）、`--merges`、`--no-merges`，合并提交按第一父提交比较路径 |
+| `git log --format='%h %ai %an %s'` | 自定义输出，支持提交 ID、作者、提交者、时间、父提交和正文等常用字段 |
+| `git tag`、`git tag -l 'v*'` | 列出标签，也可用 `--points-at 提交` 和 `--contains 提交` |
+| `git tag v1 [提交]`、`git tag -a v2 -m "发布"` | 创建轻量或带说明的标签，默认指向 HEAD，不强制覆盖已有标签 |
+| `git tag -d v1` | 删除指定本地标签，保留同一引用文件中的其他标签、分支及提交 |
 | `git ls-files` | 列出索引中的文件 |
 | `git diff`、`git diff --cached` | 分别查看未暂存和已暂存的修改，`--staged` 等同于 `--cached` |
 | `git diff HEAD`、`git diff HEAD~1 HEAD` | 将指定提交与工作区比较，或比较两个提交 |

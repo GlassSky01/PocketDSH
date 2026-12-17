@@ -67,12 +67,19 @@ async function baseRevision(repo, name, entry) {
 }
 
 export async function revision(repo, ref) {
+  const peel = ref.endsWith('^{commit}')
+  if (peel) {
+    ref = ref.slice(0, -9)
+  }
   const parts = /^([\p{L}\p{N}_][\p{L}\p{N}_./-]*)(?:@\{(\d+)\})?(?:~(\d{1,2})|\^(\d{0,2}))?$/u.exec(ref)
   if (!parts || parts[1].includes('..')) {
     throw Error('Unsupported revision: ' + ref)
   }
   const [, name, entry, distance, parent] = parts
   let oid = await baseRevision(repo, checkPath(name), entry)
+  if (peel || parent === '0' || distance === '0') {
+    oid = (await readCommit({ ...repo, oid })).oid
+  }
   // ~N follows the first parent N times. ^N selects the Nth parent once.
   const nth = parent === '' ? 1 : Number(parent ?? 0)
   const steps = nth ? 1 : Number(distance ?? 0)

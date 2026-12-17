@@ -41,6 +41,16 @@ export function commitOptions(args) {
   return { amend, only, resetAuthor, allowEmpty: flags.has('--allow-empty'), message }
 }
 
+export async function identityForCommit(repo) {
+  const name = await getConfig({ ...repo, path: 'user.name' })
+  const email = await getConfig({ ...repo, path: 'user.email' })
+  if (!name || !email || /[<>\p{Cc}]/u.test(name + email)) {
+    throw Error('Set user.name and user.email in the local repository config first')
+  }
+  const now = new Date()
+  return { name, email, timestamp: Math.floor(now.getTime() / 1000), timezoneOffset: now.getTimezoneOffset() }
+}
+
 export async function planCommit(repo, ref, options) {
   const { amend, only, resetAuthor, allowEmpty } = options
   let previous
@@ -53,17 +63,11 @@ export async function planCommit(repo, ref, options) {
     })
     previous = (await readCommit({ ...repo, oid })).commit
   }
-  const name = await getConfig({ ...repo, path: 'user.name' })
-  const email = await getConfig({ ...repo, path: 'user.email' })
-  if (!name || !email || /[<>\p{Cc}]/u.test(name + email)) {
-    throw Error('Set user.name and user.email in the local repository config first')
-  }
+  const committer = await identityForCommit(repo)
   const message = options.message || previous?.message
   if (!message?.trim()) {
     throw Error('Empty commit message')
   }
-  const now = new Date()
-  const committer = { name, email, timestamp: Math.floor(now.getTime() / 1000), timezoneOffset: now.getTimezoneOffset() }
   const oid = await commit({
     ...repo, ref, amend, message, committer, noUpdateBranch: true, disallowEmpty: !allowEmpty,
     author: amend && !resetAuthor ? previous.author : committer,

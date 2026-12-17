@@ -268,6 +268,26 @@ internal class JustBashVerification(private val test: Instrumentation) : AutoClo
     private fun verifyAmend(storage: WorkspaceStorage, dir: String, path: String) {
         fun read(cmd: String) = execute(storage, path, cmd, "read-only")
         val ref = "$dir/.git/refs/heads/feature"
+        if (storage is LocalHomeStorage) {
+            val create = "git tag -a v1 -m '发布' HEAD^"
+            check(runCatching { read(create) }.isFailure)
+            execute(storage, path, create, "workspace-write")
+            check(read("git tag -l 'v*'") == "v1\n")
+            check(read("git rev-parse 'v1^{commit}'") == read("git rev-parse HEAD^"))
+            check(read("git log --format=%s v1..HEAD -- first.txt") == "feature\n")
+            val tag = "$dir/.git/refs/tags/v1"
+            val id = WorkspaceFiles.readText(storage, tag).trim()
+            val base = read("git rev-parse HEAD^").trim()
+            val packed = "$dir/.git/packed-refs"
+            WorkspaceFiles.writeText(storage, packed, "$base refs/tags/keep\n$id refs/tags/v1\n^$base\n")
+            storage.deleteFile(tag)
+            execute(storage, path, "git tag -d v1", "workspace-write")
+            check(WorkspaceFiles.readText(storage, packed) == "$base refs/tags/keep\n")
+            execute(storage, path, "git tag v1", "workspace-write")
+            execute(storage, path, "git tag -d v1", "workspace-write")
+            check(read("git tag") == "keep\n")
+            storage.deleteFile(packed)
+        }
         val initial = WorkspaceFiles.readText(storage, ref)
         val reword = "git commit --amend --only -m '修订标题'"
         val amend = "git commit --amend --no-edit"

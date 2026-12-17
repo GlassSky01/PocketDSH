@@ -12,6 +12,7 @@ internal class GitSnapshot(private val files: ShellFiles, private val active: ()
     private val writes = linkedMapOf<ShellPath, ByteArray?>()
     private val checkout = mutableSetOf<String>()
     private var targetRef: String? = null
+    private var tag: String? = null
     private var stash = false
     private var saving = false
     private var resetMode: String? = null
@@ -94,6 +95,15 @@ internal class GitSnapshot(private val files: ShellFiles, private val active: ()
         }
         val input = snapshot(key, name)
         if (op == "gitRead") return Base64.encodeToString(checkNotNull(input.before), Base64.NO_WRAP)
+        if (op == "gitTag") {
+            val root = checkNotNull(meta)
+            val ref = input.file.path.removePrefix(root.path + "/")
+            require(input.file.root === root.root && input.file.path == root.path + "/" + ref &&
+                tag == null && ref.startsWith("refs/tags/") && ref.length <= 138 &&
+                ref.split('/').none { it.startsWith('.') || it.endsWith('.') || it.endsWith(".lock") })
+            tag = ref
+            return input.before != null
+        }
         if (op == "gitAmend") {
             val root = checkNotNull(meta)
             val ref = checkNotNull(branch)
@@ -187,7 +197,7 @@ internal class GitSnapshot(private val files: ShellFiles, private val active: ()
                 continue
             }
             if (entry.isNull("bytes")) {
-                require(path == targetRef && entries.length() <= 2 && inputs[key]?.before != null)
+                require((path == targetRef || path == tag) && entries.length() <= 2 && inputs[key]?.before != null)
                 writes[inputs.getValue(key).file] = null
                 continue
             }
@@ -203,7 +213,22 @@ internal class GitSnapshot(private val files: ShellFiles, private val active: ()
                 path == "HEAD" -> {
                     require(targetRef != null && data.toString(Charsets.UTF_8) == "ref: $targetRef\n")
                 }
-                path == targetRef -> {
+                tag != null && path == "packed-refs" -> {
+                    val original = checkNotNull(inputs.getValue(key).before).toString(Charsets.UTF_8)
+                    val lines = Regex("[^\\n]*\\n|[^\\n]+$").findAll(original).map { it.value }.toMutableList()
+                    val ref = checkNotNull(tag)
+                    val row = lines.indexOfFirst {
+                        it.trimEnd().matches(Regex("[0-9a-f]{40} " + Regex.escape(ref)))
+                    }
+                    require(row >= 0)
+                    lines.removeAt(row)
+                    if (lines.getOrNull(row)?.startsWith('^') == true) {
+                        require(lines[row].trimEnd().matches(Regex("\\^[0-9a-f]{40}")))
+                        lines.removeAt(row)
+                    }
+                    require(data.contentEquals(lines.joinToString("").toByteArray()))
+                }
+                path == targetRef || path == tag -> {
                     require(key in inputs && inputs[key]?.before == null &&
                         data.toString(Charsets.UTF_8).matches(Regex("[0-9a-f]{40}\n")))
                 }
@@ -220,7 +245,21 @@ internal class GitSnapshot(private val files: ShellFiles, private val active: ()
             }
             writes[dest] = data
         }
-        if (amendFrom != null) {
+        if (tag != null) {
+            require(!stash && targetRef == null && resetMode == null && amendFrom == null && logs.isEmpty())
+            val pointer = inputs.getValue(prefix + tag).file
+            val packed = inputs.getValue(prefix + "packed-refs").file
+            if (writes[pointer] != null) {
+                require(previousRef(prefix, checkNotNull(tag)) == null)
+                require(writes.keys.all { it == pointer || it.path.startsWith(root.path + "/objects/") })
+            } else {
+                require(writes.keys.all { it == pointer || it == packed })
+                require((pointer in writes) == (inputs.getValue(prefix + tag).before != null))
+                val stored = inputs.getValue(prefix + "packed-refs").before?.toString(Charsets.UTF_8)
+                    ?.lineSequence()?.any { it.endsWith(" $tag") } == true
+                require(stored == (packed in writes))
+            }
+        } else if (amendFrom != null) {
             val tip = inputs.getValue(prefix + checkNotNull(branch)).file
             require(!stash && resetMode == null && targetRef == null && tip in writes)
             require(writes.keys.all { it == tip || it.path.startsWith(root.path + "/objects/") })
@@ -325,6 +364,10 @@ internal class GitSnapshot(private val files: ShellFiles, private val active: ()
     }
 
     fun describe(summary: JSONArray) {
+        tag?.let { ref ->
+            val creating = writes.any { it.key.path == checkNotNull(meta).path + "/" + ref && it.value != null }
+            summary.put("git tag " + (if (creating) "" else "-d ") + ref.removePrefix("refs/tags/"))
+        }
         amendFrom?.let { old ->
             val path = checkNotNull(meta).path + "/" + branch
             val next = checkNotNull(writes.entries.single { it.key.path == path }.value).toString(Charsets.UTF_8)
@@ -351,7 +394,7 @@ internal class GitSnapshot(private val files: ShellFiles, private val active: ()
         val logLocks = writes.keys.filter { it.path.startsWith(root.path + "/logs/") }
             .map { it.path.removePrefix(root.path + "/") + ".lock" }
         for (lock in logLocks + listOf("ORIG_HEAD.lock", "refs/stash.lock", "logs/refs/stash.lock", "config.lock", "index.lock", "HEAD.lock", "packed-refs.lock", "MERGE_HEAD", "CHERRY_PICK_HEAD",
-            "REVERT_HEAD", "rebase-apply", "rebase-merge", checkNotNull(branch) + ".lock") + listOfNotNull(targetRef?.let { "$it.lock" })) {
+            "REVERT_HEAD", "rebase-apply", "rebase-merge", checkNotNull(branch) + ".lock") + listOfNotNull(targetRef?.let { "$it.lock" }, tag?.let { "$it.lock" })) {
             active()
             check(!files.reader(root.root).exists(root.path + "/" + lock)) { "Repository busy: $lock" }
         }

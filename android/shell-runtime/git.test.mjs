@@ -139,7 +139,7 @@ function localRepository(t) {
   const request = async (op, key) => {
     assert.ok(key.startsWith('/work') && !key.includes('..'))
     const file = local(key)
-    if (op === 'gitSoftReset' || op === 'gitMixedReset' || op === 'gitBranch' || op === 'gitStash' || op === 'gitMerge' || op === 'gitCheckout') return existsSync(file)
+    if (op === 'gitTag' || op === 'gitSoftReset' || op === 'gitMixedReset' || op === 'gitBranch' || op === 'gitStash' || op === 'gitMerge' || op === 'gitCheckout') return existsSync(file)
     if (op === 'list') return readdirSync(file, { withFileTypes: true }).map(f => f.name + (f.isDirectory() ? '/' : ''))
     if (op === 'gitWatch' || op === 'gitAmend' || op === 'gitStage' || op === 'directory') {
       return true
@@ -526,5 +526,50 @@ test('empty workspace to first local commit, scoped add, ignored files and delet
   await assert.rejects(run(['stash', '-u']), /Nested repository/)
   await assert.rejects(run(['add', '.']), /Nested repository/)
   assert.deepEqual(readFileSync(join(dir, '.git/index')), index)
+  git('fsck', '--no-dangling')
+})
+
+test('local tags, packed refs and path/range log queries match native Git', async t => {
+  const { dir, git, run } = localRepository(t)
+  git('init', '-q', '-b', 'main')
+  git('config', 'core.autocrlf', 'false')
+  git('config', 'user.name', 'Tester')
+  git('config', 'user.email', 'tester@example.invalid')
+  for (const [file, title] of [['one', 'first'], ['two', 'second'], ['one', '再更新']]) {
+    writeFileSync(join(dir, file), title + '\n')
+    git('add', file)
+    git('commit', '-qm', title)
+  }
+  await run(['tag', 'v1', 'HEAD~2'])
+  await run(['tag', '-a', 'v2', 'HEAD~1', '-m', '标签说明'])
+  await run(['tag', 'v3'])
+  git('branch', 'retained', 'v2')
+  assert.equal(git('cat-file', '-t', 'v2'), 'tag\n')
+  assert.match(git('cat-file', '-p', 'v2'), /标签说明/)
+  for (const packed of [false, true]) {
+    if (packed) {
+      git('gc', '--quiet')
+    }
+    for (const flags of [['tag'], ['tag', '-l', 'v?'], ['tag', '--points-at', 'HEAD^'], ['tag', '--contains', 'v2'],
+      ['rev-parse', 'v2'], ['rev-parse', 'v2^0'], ['rev-parse', 'v2^{commit}'],
+      ['log', '--oneline', '--reverse', 'v1..v3'], ['log', '--oneline', '--skip=1', '--max-count=1'],
+      ['log', '--format=%h %s %ai %an <%ae> %ct %p'], ['log', '--oneline', '--', 'one'],
+      ['log', '--grep=second', '--pretty=format:%H%n%s'], ['log', '--oneline', '--first-parent', 'v2']]) {
+      assert.equal((await run(flags)).trimEnd(), git(...flags).trimEnd(), flags.join(' '))
+    }
+    await assert.rejects(run(['tag', 'v2']), /exists/)
+    for (const invalid of [['tag', '../x'], ['tag', '-a', 'no-message'], ['tag', '-d', 'not-found'],
+      ['tag', '-f', 'v1'], ['log', '--format=%x01'], ['log', '-n', '200'], ['log', '--', '../x']]) {
+      await assert.rejects(run(invalid))
+    }
+  }
+  const retained = git('rev-parse', 'retained')
+  await run(['tag', '-d', 'v2'])
+  assert.equal(git('tag'), 'v1\nv3\n')
+  assert.equal(git('rev-parse', 'retained'), retained)
+  await run(['tag', '-m', 'new', 'v4'])
+  await run(['reset', '--soft', 'v4'])
+  assert.equal(git('rev-parse', 'HEAD'), git('rev-parse', 'v4^0'))
+  await run(['tag', '-d', 'v4'])
   git('fsck', '--no-dangling')
 })
