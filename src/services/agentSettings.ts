@@ -12,6 +12,7 @@ export type McpServer = McpConfig & { id: string }
 export type McpRequestServer = ReturnType<typeof getMcpServers>[number]
 export type FilePolicy = 'workspace-write' | 'ask' | 'read-only' | 'danger-full-access'
 type AgentSettings = {
+  scheduleAccess: boolean
   sessionAccess: boolean
   jobWake: boolean
   shell: boolean
@@ -25,7 +26,7 @@ type AgentSettings = {
 
 export const maxMcpServers = 4
 const storageKey = 'pocket-dsh:agent.v1'
-const defaults: AgentSettings = { sessionAccess: false, jobWake: false, shell: false, autoResume: false, lastCreatedPolicy: 'workspace-write', legacyPolicy: 'workspace-write', servers: [], instructionDirectories: {},
+const defaults: AgentSettings = { scheduleAccess: false, sessionAccess: false, jobWake: false, shell: false, autoResume: false, lastCreatedPolicy: 'workspace-write', legacyPolicy: 'workspace-write', servers: [], instructionDirectories: {},
   timeContext: defaultTimeContext }
 const validInstructionDirectory = (path: string) => path === '.' || (path.length <= 1024 &&
   path.split('/').length <= 12 && path.split('/').every((part) =>
@@ -63,6 +64,7 @@ export const useAgentSettings = create<AgentSettings>(() => {
     const saved = JSON.parse(localStorage.getItem(storageKey) ?? 'null') as (Partial<AgentSettings> & { filePolicy?: unknown }) | null
     const legacyPolicy = resolveFilePolicy(saved?.legacyPolicy ?? saved?.filePolicy, defaults.legacyPolicy)
     return {
+      scheduleAccess: saved?.scheduleAccess === true,
       sessionAccess: saved?.sessionAccess === true,
       jobWake: saved?.jobWake === true,
       shell: saved?.shell === true,
@@ -92,6 +94,8 @@ export const saveShell = async (shell: boolean) => {
   persist({ ...useAgentSettings.getState(), shell })
   if (!shell) {await callAndroid('shell.reset', {})}
 }
+
+export const saveScheduleAccess = (scheduleAccess: boolean) => persist({ ...useAgentSettings.getState(), scheduleAccess })
 
 export const saveSessionAccess = async (sessionAccess: boolean) => {
   persist({ ...useAgentSettings.getState(), sessionAccess })

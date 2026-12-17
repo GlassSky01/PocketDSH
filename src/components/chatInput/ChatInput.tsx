@@ -13,7 +13,8 @@ import {
 import { officialPreset, resolvePreset, usePresetSettings } from '../../services/presetSettings.js'
 import { useAgentSettings, type FilePolicy } from '../../services/agentSettings.js'
 import { isAndroidApp } from '../../services/android/bridge.js'
-import { useWorkspaceSettings } from '../../services/workspaceSettings.js'
+import { calendarAvailable } from '../../services/chat/schedules.js'
+import { DEFAULT_WORKSPACE_ID, useWorkspaceSettings } from '../../services/workspaceSettings.js'
 import {
   resolveModel,
   supportsDeepSeekChatExtras,
@@ -46,6 +47,7 @@ import { showToast } from '../base/toastState.js'
 import { ACCEPT, useUploads } from '../../services/attachments.js'
 import { DraftAttachments } from './DraftAttachments.js'
 import { AgentPanel, AgentIcon } from './AgentPanel.js'
+import { ScheduleIcon, SchedulePanel } from './SchedulePanel.js'
 import { SkillMenu } from './SkillMenu.js'
 import { ModelPicker } from './ModelPicker.js'
 import { useTranslate } from '../../i18n/index.js'
@@ -126,6 +128,7 @@ const Input = ({ sessionId, draftId }: { sessionId: string | null; draftId: stri
   const lastCreated = useAgentSettings((state) => state.lastCreatedPolicy)
   const policy = session?.filePolicy ?? draft.filePolicy ?? lastCreated
   const [agentsOpen, setAgentsOpen] = useState(false)
+  const [calendarOpen, setCalendarOpen] = useState(false)
   const collaboration = sessionId ? session?.collaboration : draft.collaboration
   const workspace = useWorkspaceSettings((state) => state.custom.find((item) =>
     item.id === (sessionId ? session?.workspaceId : state.activeId))?.id)
@@ -315,6 +318,10 @@ const Input = ({ sessionId, draftId }: { sessionId: string | null; draftId: stri
               disabledReason: streaming ? t('contextCompactBusy') : undefined,
               onSelect: () => {setText(text.trim() ? text.trimEnd() + ' /' : '/'); textareaRef.current?.focus()},
             }] : []),
+            ...(isAndroidApp && calendarAvailable(session, workspace, DEFAULT_WORKSPACE_ID) ? [{
+              key: 'calendar', label: t('scheduledTasks'), icon: <ScheduleIcon />,
+              onSelect: () => setCalendarOpen(true),
+            }] : []),
             ...(sessionId === null ? [] : [{
               key: 'compact',
               icon: <IconDataOutline16 />,
@@ -400,6 +407,10 @@ const Input = ({ sessionId, draftId }: { sessionId: string | null; draftId: stri
           )}
         </div>
       </div>
+      {calendarOpen && session && <SchedulePanel session={session.id} workspace={workspace}
+        settings={{modelSelection: getSessionModelConnection(session.id).selection,
+          presetId: resolvePreset(session.presetId).id, filePolicy: policy}}
+        onClose={() => setCalendarOpen(false)} />}
       {agentsOpen && <AgentPanel session={sessionId} workspace={workspace} settings={collaboration} busy={streaming}
         change={(value) => sessionId ? setCollaboration(sessionId, value) : setDraftCollaboration(draftId, value)}
         onClose={() => setAgentsOpen(false)} />}

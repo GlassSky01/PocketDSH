@@ -8,4 +8,6 @@
     <string name="waiting_question">有任务等待回答，点按查看</string>
     <string name="job_running">正在运行后台命令</string>
     <string name="job_finished">后台命令已结束</string>
+    <string name="schedules">定时任务</string>
+    <string name="schedule_pending">定时消息已到达，点按打开应用处理</string>
 </resources>

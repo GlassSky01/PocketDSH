@@ -17,6 +17,7 @@ internal class AndroidBridge(private val activity: MainActivity, private val web
     private val executor = Executors.newSingleThreadExecutor()
     private val skillExecutor = Executors.newSingleThreadExecutor()
     private val available = WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)
+    private val schedules = ScheduleReceiver.store(activity)
     private val vault = KeyVault(activity.applicationContext)
     private val folders = WorkspaceFolderBindings(activity.applicationContext)
     private val vaultAvailable = available && WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)
@@ -86,7 +87,10 @@ internal class AndroidBridge(private val activity: MainActivity, private val web
                     }
                     return@listener
                 }
-                if (method == "network.start" && args.optBoolean("foreground")) requestNotifications()
+                if (method == "network.start" && args.optBoolean("foreground") ||
+                    method == "schedules.call" && args.optString("method") == "schedule_create" && !args.optBoolean("preview")) {
+                    requestNotifications()
+                }
                 val worker = if (method == "skills.list") skillExecutor else executor
                 worker.execute {
                     val result = JSONObject().put("callId", id)
@@ -106,14 +110,29 @@ internal class AndroidBridge(private val activity: MainActivity, private val web
                                 SessionLibrary(activity).clear()
                                 PendingTurns(activity).cancel(origin = "relay")
                             }
-                            "sessions.pending" -> PendingTurns(activity).list()
-                            "sessions.ack" -> PendingTurns(activity).ack(args.getString("id"))
+                            "schedules.call" -> {
+                                val scope = AgentScope(args.getString("session"), args.optString("workspace"))
+                                val tools = ScheduleTools(schedules, scope, args.optJSONObject("settings") ?: JSONObject(),
+                                    ScheduleReceiver::notifyChanges)
+                                tools.call(args.getString("method"), args.getJSONObject("input"), args.optBoolean("preview"))
+                            }
+                            "sessions.pending" -> {
+                                val inbox = schedules.pending(PendingTurns(activity).list())
+                                if (inbox.getJSONArray("entries").length() == 0) ScheduleReceiver.clearAlert(activity)
+                                inbox
+                            }
+                            "sessions.ack" -> {
+                                val delivery = args.getString("id")
+                                schedules.ack(delivery, args.optBoolean("delivered", true))
+                                PendingTurns(activity).ack(delivery)
+                            }
                             "agent.release" -> {
                                 val scope = args.optString("session").takeIf { it.isNotEmpty() }
                                 AndroidShell.reset(scope)
                                 AgentRuns.clear(activity, scope)
                                 SessionLibrary(activity).clear(scope)
                                 PendingTurns(activity).cancel(scope)
+                                schedules.clear(scope)
                                 McpConnections.reset(scope = scope)
                             }
                             "jobs.list" -> ShellJobs.snapshot()
@@ -150,7 +169,9 @@ internal class AndroidBridge(private val activity: MainActivity, private val web
                             "globalHome.status" -> GlobalHome(activity).status()
                             "globalHome.reset" -> GlobalHome(activity).reset().also { refreshWorkspaceBootstrap() }
                             "workspace.detachFolder" -> {
-                                folders.detach(args.getString("id"))
+                                val workspace = args.getString("id")
+                                folders.detach(workspace)
+                                schedules.detach(workspace)
                                 refreshWorkspaceBootstrap()
                                 JSONObject()
                             }

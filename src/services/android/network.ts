@@ -41,6 +41,7 @@ export type AndroidFileTools = {
   skillUserText?: string
   searchTimeoutMs?: number
   sampleOverCapGlobResults?: boolean
+  schedules?: import('../chat/schedules.js').ScheduleSettings
   collaboration?: import('../chat/types.js').Collaboration & {
     provider: string; models: string[]; efforts: string[]
   }

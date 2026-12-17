@@ -4,7 +4,7 @@ import { useEffect, useState } from 'react'
 import { useTranslate } from '../../i18n/index.js'
 import { callAndroid, isAndroidApp } from '../../services/android/bridge.js'
 import { getMcpToken, maxMcpServers,
-  saveShell, saveSessionAccess, saveJobWake, saveAutoResume, removeMcpServer, saveInstructionDirectory, saveMcpServer, saveTimeContext,
+  saveShell, saveSessionAccess, saveScheduleAccess, saveJobWake, saveAutoResume, removeMcpServer, saveInstructionDirectory, saveMcpServer, saveTimeContext,
   useAgentSettings, type McpServer } from '../../services/agentSettings.js'
 import { useWorkspaceSettings } from '../../services/workspaceSettings.js'
 import { resolveTimeZone } from '../../services/chat/timeContext.js'
@@ -13,7 +13,7 @@ import styles from './ModelsSettings.module.css'
 
 export const AgentSettings = () => {
   const t = useTranslate()
-  const { servers, autoResume, shell, jobWake, sessionAccess } = useAgentSettings()
+  const { servers, autoResume, shell, jobWake, sessionAccess, scheduleAccess } = useAgentSettings()
   const [editor, setEditor] = useState<McpServer | 'new' | null>(null)
   const [status, setStatus] = useState<Record<string, { state: string; count: number }>>({})
   useEffect(() => {
@@ -50,6 +50,13 @@ export const AgentSettings = () => {
             {t('sessionAccess')}
           </label>
           <small>{t('sessionAccessHint')}</small>
+          <label className={styles.presetChoice}>
+            <input type="checkbox" checked={scheduleAccess} onChange={(event) => {
+              try {saveScheduleAccess(event.target.checked)} catch {showToast({ type: 'error', key: 'agentSaveFailed' })}
+            }} />
+            {t('scheduleAccess')}
+          </label>
+          <small>{t('scheduleAccessHint')}</small>
           {shell && <label className={styles.presetChoice}>
             <input type="checkbox" checked={jobWake} onChange={(event) => {
               try {saveJobWake(event.target.checked)} catch {showToast({ type: 'error', key: 'agentSaveFailed' })}

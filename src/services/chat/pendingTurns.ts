@@ -5,6 +5,13 @@ export type PendingTurn = {
   source: string
   createdAt: number
   origin: 'relay' | 'schedule'
+  targetKind?: 'session' | 'new_once' | 'new'
+  title?: string
+  owner?: string
+  scheduledAt?: string
+  modelSelection?: import('../modelSettings.js').ModelSelection
+  presetId?: string
+  filePolicy?: 'read-only' | 'ask'
   content: string
 }
 
@@ -12,8 +19,8 @@ export type PendingTurn = {
  * ordered per session. An unacknowledged turn can be retried after restart. */
 export function createInbox(
   list: () => Promise<PendingTurn[]>,
-  accept: (entry: PendingTurn) => Promise<boolean>,
-  ack: (id: string) => Promise<unknown>,
+  accept: (entry: PendingTurn) => Promise<boolean | 'discard'>,
+  ack: (id: string, delivered: boolean) => Promise<unknown>,
 ) {
   let running: Promise<void> | undefined
   let repeat = false
@@ -23,7 +30,8 @@ export function createInbox(
       const busy = new Set<string>()
       for (const item of await list()) {
         if (busy.has(item.session)) {continue}
-        if (await accept(item)) {await ack(item.id)}
+        const outcome = await accept(item)
+        if (outcome) {await ack(item.id, outcome === true)}
         else {busy.add(item.session)}
       }
     } while (repeat)

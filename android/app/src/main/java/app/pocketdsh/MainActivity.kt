@@ -253,6 +253,8 @@ class MainActivity : Activity() {
 
     companion object {
         private var current: java.lang.ref.WeakReference<MainActivity>? = null
+        internal fun inForeground() = current?.get()?.hasWindowFocus() == true
+
         internal fun pendingTurnsChanged() {
             current?.get()?.webView?.evaluateJavascript("document.dispatchEvent(new Event('pocketdshturns'))", null)
         }

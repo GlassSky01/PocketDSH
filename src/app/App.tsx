@@ -9,6 +9,7 @@ import { useIsMobile, useMobileViewport, usePreventPageScroll } from './viewport
 import {
   bindChatPersistence,
   initChat,
+  flushPendingTurns,
   newChat,
   retrySaveSessions,
   selectSession,
@@ -70,8 +71,9 @@ export const App = () => {
   useEffect(() => {
     if (!isAndroidApp || !ready || importingHistory) {return}
     const openWaiting = () => {
-      void callAndroid<{ session?: string }>('network.waitingSession', {}).then(({ session }) => {
+      void callAndroid<{ session?: string }>('network.waitingSession', {}).then(async ({ session }) => {
         if (!session) {return}
+        if (!useChatStore.getState().sessions.some(({ id }) => id === session)) {await flushPendingTurns()}
         const target = useChatStore.getState().sessions.find(({ id }) => id === session)
         if (!target) {return}
         selectWorkspace(target.workspaceId ?? DEFAULT_WORKSPACE_ID)

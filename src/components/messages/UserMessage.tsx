@@ -63,7 +63,8 @@ export const UserMessage = memo(function UserMessage({
     return (
       <div className={styles.automatic}>
         <details>
-          <summary>{t(message.origin === 'job' ? 'jobFollowUp' : message.origin === 'goal' ? 'goalRoundLabel' : 'recoveryLabel')}</summary>
+          <summary>{t(message.origin === 'schedule' ? 'scheduledMessage' : message.origin === 'relay' ? 'relayMessage' :
+            message.origin === 'job' ? 'jobFollowUp' : message.origin === 'goal' ? 'goalRoundLabel' : 'recoveryLabel')}</summary>
           {message.content}
         </details>
         <BranchSwitcher versions={versions} disabled={busy} onSelect={onSelectVersion} />

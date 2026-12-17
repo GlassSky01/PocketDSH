@@ -48,6 +48,8 @@ class WorkspaceLockVerification : Instrumentation() {
     private var team = false
     private var agents = false
     private var workflow = false
+    private var schedules = false
+    private var panels = false
     private var guests = false
     private var recoveryTest: String? = null
 
@@ -65,6 +67,8 @@ class WorkspaceLockVerification : Instrumentation() {
         team = arguments?.getString("team") == "true"
         agents = arguments?.getString("agents") == "true"
         workflow = arguments?.getString("workflow") == "true"
+        schedules = arguments?.getString("schedules") == "true"
+        panels = arguments?.getString("panels") == "true"
         guests = arguments?.getString("guests") == "true"
         gitReplay = arguments?.getString("gitReplay") == "true"
         justBash = arguments?.getString("justBash") == "true"
@@ -89,6 +93,10 @@ class WorkspaceLockVerification : Instrumentation() {
                 report.putString("stream", verifyAgentGroup(targetContext))
             } else if (workflow) {
                 report.putString("stream", verifyWorkflow(targetContext))
+            } else if (schedules) {
+                report.putString("stream", verifySchedules(targetContext))
+            } else if (panels) {
+                report.putString("stream", verifyPanels())
             } else if (guests) {
                 report.putString("stream", JustBashVerification(this).use { it.verifyGuests() })
             } else if (gitReplay) {
@@ -289,11 +297,11 @@ class WorkspaceLockVerification : Instrumentation() {
         }
     }
 
-    private fun launch(): Activity = startActivitySync(
+    internal fun launch(): Activity = startActivitySync(
         Intent(targetContext, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
     )
 
-    private fun evaluate(activity: Activity, script: String): String? {
+    internal fun evaluate(activity: Activity, script: String): String? {
         val result = AtomicReference<String?>()
         val completed = CountDownLatch(1)
         runOnMainSync {
@@ -557,7 +565,7 @@ class WorkspaceLockVerification : Instrumentation() {
         return complete
     }
 
-    private fun awaitState(timeout: Long = 10_000, check: () -> Boolean): Boolean {
+    internal fun awaitState(timeout: Long = 10_000, check: () -> Boolean): Boolean {
         val deadline = SystemClock.elapsedRealtime() + timeout
         while (SystemClock.elapsedRealtime() < deadline) {
             if (check()) return true

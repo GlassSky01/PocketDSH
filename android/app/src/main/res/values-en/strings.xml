@@ -7,4 +7,6 @@
     <string name="waiting_question">A task needs your answer. Tap to review.</string>
     <string name="job_running">Running background commands</string>
     <string name="job_finished">Background command ended</string>
+    <string name="schedules">Scheduled tasks</string>
+    <string name="schedule_pending">A scheduled message is ready. Tap to open PocketDSH.</string>
 </resources>

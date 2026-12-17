@@ -288,7 +288,9 @@ const LocalToolRow = ({ step, streaming, isLast }: { step: LocalToolStep; stream
           </>}
           {step.result ? <>
             {step.result.approval && <>
-              <dt>{t(step.name === 'session_send_message' ? 'sessionSendReview' : step.name.endsWith('_goal') ? 'goalApprove' : step.name === 'android_shell' ? 'shellReview' : 'fileApproval')}</dt>
+              <dt>{t(step.name.startsWith('schedule_') ? 'scheduleReview' :
+                step.name === 'session_send_message' ? 'sessionSendReview' :
+                step.name.endsWith('_goal') ? 'goalApprove' : step.name === 'android_shell' ? 'shellReview' : 'fileApproval')}</dt>
               <dd>{t(step.result.approval === 'approved' ? 'fileAllow' : 'fileReject')}</dd>
             </>}
             <dt>{t('processToolOutput')}</dt>

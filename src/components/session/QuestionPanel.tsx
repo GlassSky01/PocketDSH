@@ -11,12 +11,14 @@ export function QuestionPanel({ session }: { session: string }) {
     const shell = batch.approval.tool === 'android_shell'
     const scoped = shell && batch.approval.arguments.sandbox_permissions === 'workspace-write'
     const background = shell && batch.approval.arguments.run_in_background === true
-    const title = batch.approval.tool === 'session_send_message' ? t('sessionSendReview') :
+    const schedule = batch.approval.tool.startsWith('schedule_')
+    const title = schedule ? t('scheduleReview') : batch.approval.tool === 'session_send_message' ? t('sessionSendReview') :
       background ? t('shellBackgroundReview') : t(goal ? 'goalApprove' : shell ? 'shellReview' : 'fileApproval')
     return (
       <section className={styles.panel} key={batch.token} aria-label={title}>
         <div className={styles.approval}>
           <strong>{batch.agent && batch.agent + ' · '}{title} · {batch.approval.tool}</strong>
+          {schedule && <p>{t('scheduleWarning')}</p>}
           {shell && <p>{t(scoped ? 'shellScopedReview' : 'shellWarning')}</p>}
           {shell && typeof batch.approval.arguments.justification === 'string' &&
             <p>{t(scoped ? 'agentFileWrite' : 'agentFullAccess')} · {batch.approval.arguments.justification}</p>}

@@ -277,7 +277,11 @@ internal object StreamRequests {
                     group.install(plugins)
                     group.enableWorkflows(app, plugins)
                 }
-                library?.install(plugins, run.options.optString("origin", "user") == "user")
+                val direct = run.options.optString("origin", "user") == "user"
+                if (direct) run.options.optJSONObject("schedules")?.let {
+                    ScheduleTools(ScheduleReceiver.store(app), plugins.scope, it, ScheduleReceiver::notifyChanges).install(plugins)
+                }
+                library?.install(plugins, direct)
                 agent.run(body, ::emitFrame)
             } finally {
                 group?.let(AgentRuns::release)

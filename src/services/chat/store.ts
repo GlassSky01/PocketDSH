@@ -1,4 +1,5 @@
 import { createSessionIndex } from './sessionIndex.js'
+import { calendarAvailable, matchesTarget, newScheduleSession } from './schedules.js'
 import { createInbox, type PendingTurn } from './pendingTurns.js'
 import { watchJobs, type Job } from '../android/jobs.js'
 import { canWakeJob } from './jobWake.js'
@@ -34,6 +35,7 @@ import { DEFAULT_WORKSPACE_ID, selectWorkspace, useWorkspaceSettings } from '../
 import {
   chooseModel,
   getModelConnection,
+  useModelSettings,
   modelReasoningEffort,
   supportsDeepSeekChatExtras,
   supportsDeepSeekReasoning,
@@ -153,6 +155,7 @@ export const setSessionModel = (id: string | null, modelSelection: ModelSelectio
   }
   updateSession(id, (session) => ({ ...session, modelSelection }))
   persist(id)
+  if (isAndroidApp) {refreshInbox()}
 }
 
 const getStreamController = (id: string) => {
@@ -1293,7 +1296,7 @@ const waitForRetry = (attempt: number, signal: AbortSignal) =>
 const streamReply = async (sessionId: string, initial: AssistantMessage, request: Request) => {
   const startedAt = performance.now()
   const controller = new AbortController()
-  const { provider, model, apiKey } = getSessionModelConnection(sessionId)
+  const { provider, model, apiKey, selection } = getSessionModelConnection(sessionId)
   const systemPrompt = getSystemPrompt(getSession(sessionId)?.presetId)
   const supportsFiles = supportsDeepSeekChatExtras(provider, model.id)
   const assignedWorkspace = getSession(sessionId)?.workspaceId
@@ -1315,7 +1318,8 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
   const outputRefs = previousReplies.flatMap((reply) => reply.toolResults?.flatMap(
     (result) => result.outputRef ? [result.outputRef] : []
   ) ?? []).slice(-128)
-  const policy = getSession(sessionId)?.filePolicy ?? useAgentSettings.getState().legacyPolicy
+  const policy = request.question.scheduledReadOnly ? 'read-only' :
+    getSession(sessionId)?.filePolicy ?? useAgentSettings.getState().legacyPolicy
   const origin = request.question.origin
   const collaboration = !origin ? getSession(sessionId)?.collaboration : undefined
   const delivered = origin === 'relay' || origin === 'schedule'
@@ -1323,6 +1327,10 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
     ((origin === 'recovery' || origin === 'job' || delivered) && policy === 'workspace-write')
   const fileTools = isAndroidApp
       ? { id: workspaceId, sharedStorage, compaction: contextPolicy(model), mcpServers, plugins: activePlugins(workspaceId),
+          schedules: !origin && useAgentSettings.getState().scheduleAccess &&
+            calendarAvailable(getSession(sessionId), workspaceId, DEFAULT_WORKSPACE_ID) ? {
+            modelSelection: selection, presetId: resolvePreset(getSession(sessionId)?.presetId).id, filePolicy: policy,
+          } : undefined,
           collaboration: collaboration ? {
             ...collaboration, provider: provider.id, models: provider.models.map((entry) => entry.id),
             efforts: supportsDeepSeekReasoning(provider) ? ['off','low','high','max'] : [],
@@ -1693,28 +1701,63 @@ function disarmGoal(id: string) {
   }
 }
 
+let deliveryTimer: number | undefined
+export type PendingSnapshot = { entries: PendingTurn[]; nextWake?: number }
+
 const inbox = createInbox(
-  () => callAndroid<PendingTurn[]>('sessions.pending', {}),
+  async () => {
+    window.clearTimeout(deliveryTimer)
+    if (document.visibilityState === 'hidden') {return []}
+    const { entries, nextWake } = await callAndroid<PendingSnapshot>('sessions.pending', {})
+    if (nextWake) {
+      deliveryTimer = window.setTimeout(refreshInbox, Math.max(250, Math.min(nextWake - Date.now(), 2147483647)))
+    }
+    return entries
+  },
   async (delivery) => {
-    if (!get().ready || get().importingHistory) {return false}
+    if (!get().ready || get().importingHistory || document.visibilityState === 'hidden') {return false}
     const id = delivery.session
     const epoch = historyEpoch
+    const scheduled = delivery.origin === 'schedule'
     if (deletingSessions.has(id) || getStreamController(id)) {return false}
-    const eligible = (summary: SessionSummary | undefined) => summary && !summary.archived && !summary.relation &&
-      (summary.workspaceId ?? DEFAULT_WORKSPACE_ID) === (delivery.workspace || DEFAULT_WORKSPACE_ID)
-    if (!eligible(get().sessions.find((item) => item.id === id))) {return true}
-    if (delivery.origin === 'relay' && (!useAgentSettings.getState().sessionAccess ||
+    const eligible = (summary: SessionSummary | undefined) =>
+      calendarAvailable(summary, delivery.workspace || undefined, DEFAULT_WORKSPACE_ID)
+    if (scheduled) {
+      if (Object.keys(get().streaming).length >= 3) {return false}
+      if (delivery.workspace && !useWorkspaceSettings.getState().custom.some((w) => w.id === delivery.workspace)) {
+        return false
+      }
+      const owner = get().sessions.find((s) => s.id === delivery.owner)
+      if (!eligible(owner) || deletingSessions.has(delivery.owner ?? '')) {return false}
+      if (!get().sessions.some((s) => s.id === id)) {
+        const next = newScheduleSession(delivery, DEFAULT_WORKSPACE_ID, Date.now())
+        if (!next) {return 'discard'}
+        const route = getModelConnection(useSettings.getState().apiKey, next.modelSelection)
+        if (!route.apiKey || !matchesTarget(delivery, route.selection) ||
+            (next.presetId && resolvePreset(next.presetId).id !== next.presetId)) {return false}
+        touchSession(id)
+        set((state) => ({
+          sessions: [toSessionSummary(next), ...state.sessions],
+          sessionCache: { ...state.sessionCache, [id]: next },
+        }))
+      }
+    }
+    if (!eligible(get().sessions.find((item) => item.id === id))) {return scheduled ? false : 'discard'}
+    if (!scheduled && (!useAgentSettings.getState().sessionAccess ||
       !get().sessions.some((s) => s.id === delivery.source &&
-        (s.workspaceId ?? DEFAULT_WORKSPACE_ID) === (delivery.workspace || DEFAULT_WORKSPACE_ID)))) {return true}
+        (s.workspaceId ?? DEFAULT_WORKSPACE_ID) === (delivery.workspace || DEFAULT_WORKSPACE_ID)))) {return 'discard'}
     await ensureSessionLoaded(id)
     const session = getSession(id)
     if (epoch !== historyEpoch || !session || get().importingHistory || getStreamController(id) ||
       deletingSessions.has(id) || !eligible(session)) {return false}
     if (session.messages.some((message) => message.id === delivery.id)) {return !!await persist(id)}
-    if (!getSessionModelConnection(id).apiKey || session.goal?.activation === 'armed' ||
-      (delivery.origin === 'relay' && !useAgentSettings.getState().sessionAccess)) {return false}
+    const route = getSessionModelConnection(id)
+    if (!route.apiKey || session.goal?.activation === 'armed' || document.hidden ||
+        (scheduled && !matchesTarget(delivery, route.selection)) ||
+        (!scheduled && !useAgentSettings.getState().sessionAccess)) {return false}
     const history = getVisibleMessages(session)
     const question: UserMessage = { id: delivery.id, role: 'user', content: delivery.content, files: [],
+      scheduledReadOnly: scheduled && delivery.filePolicy === 'read-only' || undefined,
       createdAt: Date.now(), origin: delivery.origin }
     const reply = createReply(id)
     updateSession(id, (s) => ({ ...appendBranch(s, history.at(-1)?.id ?? null, [question, reply]), updatedAt: Date.now() }))
@@ -1722,15 +1765,21 @@ const inbox = createInbox(
     void streamReply(id, reply, { history, question })
     return !!await saved
   },
-  (id) => callAndroid('sessions.ack', {id}),
+  (id, delivered) => callAndroid('sessions.ack', {id, delivered}),
 )
+
+export function flushPendingTurns() {
+  return inbox().catch(db.reportStorageError('deliver pending chat messages'))
+}
 function refreshInbox() {
-  void inbox().catch(db.reportStorageError('deliver pending chat messages'))
+  void flushPendingTurns()
 }
 function watchPendingTurns() {
   document.addEventListener('pocketdshturns', refreshInbox)
-  document.addEventListener('visibilitychange',refreshInbox)
-  window.addEventListener('focus',refreshInbox)
+  document.addEventListener('visibilitychange', refreshInbox)
+  window.addEventListener('focus', refreshInbox)
+  useModelSettings.subscribe(refreshInbox)
+  usePresetSettings.subscribe(refreshInbox)
   refreshInbox()
 }
 
