@@ -59,6 +59,9 @@ internal object ShellJobs {
                     getJSONObject("properties").remove("justification")
                 }
             }),
+    ) + controls(openAI)
+
+    fun controls(openAI: Boolean) = listOf(
         toolDeclaration(openAI, "job_list", "List running and finished background jobs in this conversation.",
             JSONObject("""{"type":"object","properties":{},"additionalProperties":false}""")),
         toolDeclaration(openAI, "job_output", "Read new output since the last read. Wait only if blocked. A wait timeout leaves the job running.",

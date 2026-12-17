@@ -23,6 +23,24 @@ internal class AgentPlugins(val scope: AgentScope) {
     private data class Tool(val description: String, val schema: JSONObject,
         val approval: ((JSONObject) -> JSONObject)?, val invoke: (JSONObject) -> String)
     var hooks: AgentHooks? = null
+    var workflows: AgentWorkflows? = null
+    var structuredOutput: JSONObject? = null
+        private set
+
+    fun requireStructuredOutput(schema: JSONObject) {
+        check(scope.role == "workflow")
+        ToolSchema.checkDefinition(schema)
+        prompt("structured_output", "Finish by calling structured_output exactly once with your final answer. " +
+            "A plain text response cannot satisfy this task.")
+        register("structured_output", "Return the final result using the exact supplied schema.", schema) { args ->
+            check(structuredOutput == null)
+            ToolSchema.checkValue(schema, args)
+            require(args.toString().toByteArray().size <= 65_536) { "Structured output exceeds 64 KiB." }
+            structuredOutput = args
+            "Structured output recorded."
+        }
+    }
+
     private val tools = linkedMapOf<String, Tool>()
     private val prompts = linkedMapOf<String, String>()
     private val contexts = linkedMapOf<String, () -> String>()

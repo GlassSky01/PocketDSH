@@ -100,7 +100,7 @@ internal class AndroidBridge(private val activity: MainActivity, private val web
                                 JSONObject()
                             }
                             "checkpoint.list", "checkpoint.read", "checkpoint.ack" -> StreamRequests.checkpoint(activity, method, args)
-                            "agents.snapshot", "agents.interrupt", "agents.send" -> AgentRuns.handle(activity, method, args)
+                            "agents.snapshot", "agents.interrupt", "agents.send", "agents.stopWorkflow" -> AgentRuns.handle(activity, method, args)
                             "sessions.index" -> SessionLibrary(activity).store(args)
                             "sessions.reset" -> {
                                 SessionLibrary(activity).clear()

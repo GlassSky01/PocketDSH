@@ -47,6 +47,7 @@ class WorkspaceLockVerification : Instrumentation() {
     private var sessionTools = false
     private var team = false
     private var agents = false
+    private var workflow = false
     private var guests = false
     private var recoveryTest: String? = null
 
@@ -63,6 +64,7 @@ class WorkspaceLockVerification : Instrumentation() {
         sessionTools = arguments?.getString("sessionTools") == "true"
         team = arguments?.getString("team") == "true"
         agents = arguments?.getString("agents") == "true"
+        workflow = arguments?.getString("workflow") == "true"
         guests = arguments?.getString("guests") == "true"
         gitReplay = arguments?.getString("gitReplay") == "true"
         justBash = arguments?.getString("justBash") == "true"
@@ -85,6 +87,8 @@ class WorkspaceLockVerification : Instrumentation() {
                 report.putString("stream", verifyTeamBoard())
             } else if (agents) {
                 report.putString("stream", verifyAgentGroup(targetContext))
+            } else if (workflow) {
+                report.putString("stream", verifyWorkflow(targetContext))
             } else if (guests) {
                 report.putString("stream", JustBashVerification(this).use { it.verifyGuests() })
             } else if (gitReplay) {

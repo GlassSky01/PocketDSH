@@ -42,7 +42,16 @@ type Panel = {
   active: boolean
   agents: Member[]
   tasks: Task[]
-  workflows: { id: string; name: string; status: Status; logs: string[]; error?: string }[]
+  workflows: {
+    id: string
+    name: string
+    description: string
+    status: Status
+    logs: string[]
+    error?: string
+    result?: string
+    agentsStarted: number
+  }[]
 }
 
 export const AgentIcon = () => (
@@ -90,6 +99,7 @@ export function AgentPanel({
   const [failure, setFailure] = useState(false)
   const [pending, setPending] = useState(false)
   const [confirming, setConfirming] = useState(false)
+  const [stopping, setStopping] = useState('')
   const [version, refresh] = useState(0)
   useEffect(() => {
     if (!session) {
@@ -119,14 +129,17 @@ export function AgentPanel({
       window.clearTimeout(timer)
     }
   }, [session, workspace, name, busy, version])
-  const action = async (method: 'agents.interrupt' | 'agents.send') => {
+  const action = async (
+    method: 'agents.interrupt' | 'agents.send' | 'agents.stopWorkflow',
+    target = name
+  ) => {
     setFailure(false)
     setPending(true)
     try {
       const result = await callAndroid(method, {
         session,
         workspace,
-        name,
+        name: target,
         message: message.trim(),
       })
       if (!result) {
@@ -139,6 +152,7 @@ export function AgentPanel({
       setFailure(true)
     } finally {
       setConfirming(false)
+      setStopping('')
       setPending(false)
     }
   }
@@ -186,7 +200,11 @@ export function AgentPanel({
           </div>
         )}
         {failure && <small role="alert">{t('collabError')}</small>}
-        {settings && data && !data.agents.length && !data.tasks.length && <p>{t('collabEmpty')}</p>}
+        {settings &&
+          data &&
+          !data.workflows.length &&
+          !data.agents.length &&
+          !data.tasks.length && <p>{t('collabEmpty')}</p>}
         {!!data?.tasks.length && (
           <section>
             <strong>
@@ -233,8 +251,28 @@ export function AgentPanel({
                 <summary>
                   {run.name} · {t(states[run.status])}
                 </summary>
-                <pre>{run.logs.join('\n')}</pre>
+                <small>
+                  {run.description} · {t('collabTasks')} {run.agentsStarted}
+                </small>
+                {!!run.logs.length && <pre>{run.logs.join('\n')}</pre>}
+                {run.result && <pre>{run.result}</pre>}
                 {run.error && <p>{run.error}</p>}
+                {data.active && run.status === 'running' && (
+                  <Button
+                    size="s"
+                    variant="dangerOutlined"
+                    disabled={pending}
+                    onClick={() => {
+                      if (stopping === run.id) {
+                        void action('agents.stopWorkflow', run.id)
+                      } else {
+                        setStopping(run.id)
+                      }
+                    }}
+                  >
+                    {t(stopping === run.id ? 'collabStopConfirm' : 'collabStop')}
+                  </Button>
+                )}
               </details>
             ))}
           </section>

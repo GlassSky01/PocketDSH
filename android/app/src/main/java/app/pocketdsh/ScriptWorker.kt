@@ -39,13 +39,15 @@ internal class ScriptWorker(private val context: Context, private val active: ()
     }
 
     @android.annotation.SuppressLint("SetJavaScriptEnabled")
-    private fun load() {
+    private fun load(dedicated: Boolean) {
         val acquired = CountDownLatch(1)
         post {
-            renderer = idle
-            idle = null
-            main.removeCallbacks(expire)
-            renderer?.error = failure
+            if (!dedicated) {
+                renderer = idle
+                idle = null
+                main.removeCallbacks(expire)
+                renderer?.error = failure
+            }
             acquired.countDown()
         }
         await(acquired)
@@ -82,7 +84,8 @@ internal class ScriptWorker(private val context: Context, private val active: ()
     private fun run(input: JSONObject, resolve: (String, String) -> Any): JSONObject {
         val payload = Base64.encodeToString(input.toString().toByteArray(), Base64.NO_WRAP)
         check(evaluate("run(JSON.parse(new TextDecoder().decode(decode('$payload'))))") == "\"started\"") { "Worker startup failed" }
-        val end = SystemClock.elapsedRealtime() + 32000
+        val budget = if (input.has("workflow")) 1_800_000L else 32_000L
+        val end = SystemClock.elapsedRealtime() + budget
         var next = "next()"
         var requests = 0
         while (SystemClock.elapsedRealtime() < end) {
@@ -90,7 +93,7 @@ internal class ScriptWorker(private val context: Context, private val active: ()
             next = "next()"
             if (value == "null") { Thread.sleep(10); continue }
             val json = JSONObject(JSONTokener(value).nextValue() as String)
-            if (json.optString("error") == "timeout") throw ToolTimeoutError(30000)
+            if (json.optString("error") == "timeout") throw ToolTimeoutError(if (input.has("workflow")) budget else 30_000L)
             check(!json.has("error")) { json.toString() }
             if (!json.has("id")) return json
             require(++requests <= 2048) { "[limit] Too many file requests." }
@@ -99,20 +102,24 @@ internal class ScriptWorker(private val context: Context, private val active: ()
             val encoded = Base64.encodeToString(response.toString().toByteArray(), Base64.NO_WRAP)
             next = "next('$encoded')"
         }
-        throw ToolTimeoutError(32000)
+        throw ToolTimeoutError(budget)
     }
 
     fun execute(input: JSONObject, resolve: (String, String) -> Any = { _, _ -> error("No file broker") }): JSONObject {
         check(Looper.myLooper() != Looper.getMainLooper())
         val deadline = SystemClock.elapsedRealtime() + 30000
-        while (!slot.tryAcquire(100, TimeUnit.MILLISECONDS)) {
+        // A workflow awaits children which may need the regular slot for
+        // local plugins or commands. Never hold that slot across an agent call.
+        val dedicated = input.has("workflow")
+        val permit = if (dedicated) workflows else slot
+        while (!permit.tryAcquire(100, TimeUnit.MILLISECONDS)) {
             active()
             if (SystemClock.elapsedRealtime() >= deadline) throw ToolTimeoutError(30000)
         }
         var healthy = false
         try {
             active()
-            load()
+            load(dedicated)
             return run(input, resolve).also { healthy = true }
         } finally {
             main.post {
@@ -120,14 +127,14 @@ internal class ScriptWorker(private val context: Context, private val active: ()
                     renderer?.let { host ->
                         if (host.error != null) {
                             host.error = null
-                            if (healthy && failure.get() == null) {
+                            if (!dedicated && healthy && failure.get() == null) {
                                 idle = host
                                 main.postDelayed(expire, 60_000)
                             } else host.view.destroy()
                         }
                     }
                     renderer = null
-                } finally { slot.release() }
+                } finally { permit.release() }
             }
         }
     }
@@ -182,6 +189,7 @@ internal class ScriptWorker(private val context: Context, private val active: ()
     }
 
     companion object {
+        private val workflows = java.util.concurrent.Semaphore(2, true)
         private val slot = java.util.concurrent.Semaphore(1, true)
         private val main = Handler(Looper.getMainLooper())
         private var idle: Renderer? = null

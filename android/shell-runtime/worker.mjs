@@ -1,3 +1,4 @@
+import { runWorkflow } from './workflow.mjs'
 import { runPlugin } from './plugin.mjs'
 import { fileBroker } from './broker.mjs'
 import { runScript } from './runtime.mjs'
@@ -10,6 +11,10 @@ self.onmessage = async ({ data }) => {
     return
   }
   try {
+    if (data.workflow) {
+      self.postMessage(await runWorkflow(data.workflow, request))
+      return
+    }
     if (data.plugin) {
       self.postMessage(await runPlugin(data.plugin))
       return

@@ -32,6 +32,7 @@ internal object AgentRuns {
         val group = checkNotNull(row) { "Agent group is no longer running." }
         val name = args.getString("name")
         return when (method) {
+            "agents.stopWorkflow" -> group.stopWorkflow(name)
             "agents.interrupt" -> group.interrupt("lead", name)
             "agents.send" -> JSONObject().put("id", group.steer(name, args.getString("message")))
             else -> error("Unknown agent operation.")

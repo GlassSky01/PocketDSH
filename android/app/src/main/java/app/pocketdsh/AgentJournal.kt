@@ -81,7 +81,28 @@ internal class AgentJournal(private val base: File, val scope: AgentScope) {
         summaries[file.name] = projection.toString()
     }
     fun workflows() = list(workflows)
-    fun saveWorkflow(record: JSONObject) = write(File(workflows, key(record.getString("id")) + ".json"), record.toString())
+    private fun runFile(id: String) = File(workflows, key(id) + ".json")
+    fun restoreWorkflows() = synchronized(lock) {
+        for (record in workflows()) if (record.optString("status") == "running") {
+            saveWorkflow(record.put("status", "interrupted").put("endedAt", System.currentTimeMillis()))
+        }
+    }
+
+    fun saveWorkflow(record: JSONObject) = synchronized(lock) {
+        val file = runFile(record.getString("id"))
+        if (!file.exists()) {
+            // Retain recent workflow diagnostics separately from continuable
+            // team members. One workflow can produce up to 64 one-shot children.
+            workflows().dropLast(31).forEach { AtomicFile(runFile(it.getString("id"))).delete() }
+            members().filter { it.optString("role") == "workflow" && it.optString("status") != "running" }
+                .dropLast(192).forEach {
+                    val expired = agent(it.getString("name"))
+                    AtomicFile(expired).delete()
+                    summaries.remove(expired.name)
+                }
+        }
+        write(file, record.toString())
+    }
 
     fun snapshot(active: Boolean = false, selected: String? = null): JSONObject {
         val entries = members(selected).map { record ->
@@ -90,10 +111,11 @@ internal class AgentJournal(private val base: File, val scope: AgentScope) {
             else if (!active) record.optJSONArray("turns")?.objects()?.forEach { turn ->
                 if (turn.optString("status") == "running") turn.put("status", "interrupted")
             }
+            record.remove("schema")
             record
         }
         val tasks = TeamBoard(tasks(), { false }) {}.snapshot()
-        val runs = workflows().takeLast(50).map {
+        val runs = workflows().map {
             if (!active && it.optString("status") == "running") it.put("status", "interrupted")
             it
         }

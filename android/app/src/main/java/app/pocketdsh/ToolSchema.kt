@@ -9,12 +9,13 @@ internal object ToolSchema {
     private val keys = setOf("type", "description", "properties", "required", "additionalProperties",
         "items", "enum", "const", "oneOf", "title", "default")
 
-    fun checkDefinition(schema: JSONObject) {
+    fun checkDefinition(schema: JSONObject, strict: Boolean = false) {
+        val allowed = if (strict) keys - setOf("description", "title", "default") else keys
         require(schema.optString("type") == "object" && schema.toString().length <= 16_384) { "Expected an object schema." }
         var remaining = 256
         fun visit(node: JSONObject, depth: Int) {
             require(depth <= 12 && --remaining >= 0) { "Schema exceeds its complexity limit." }
-            require(node.keys().asSequence().all { it in keys }) { "Unsupported schema keyword." }
+            require(node.keys().asSequence().all { it in allowed }) { "Unsupported schema keyword." }
             if (node.has("type")) require(node.optString("type") in types) { "Invalid schema type." }
             if (node.has("additionalProperties")) require(node.get("additionalProperties") is Boolean)
             if (node.has("properties")) {

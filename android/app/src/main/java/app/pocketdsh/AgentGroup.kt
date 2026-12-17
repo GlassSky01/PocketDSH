@@ -57,12 +57,15 @@ internal class AgentGroup(
     @Volatile private var closed = false
     private var activations = 0
     private var finishing = false
+    private var workflows: AgentWorkflows? = null
     private val board = if (!team) null else TeamBoard(journal.tasks(),
         { name -> synchronized(lock) { members[name]?.reusable == true } },
         { tasks -> synchronized(lock) { active(); journal.saveTasks(tasks) } })
 
     init {
+        journal.restoreWorkflows()
         for (record in journal.members(restore = true)) {
+            if (record.optString("role") == "workflow") continue
             val name = record.getString("name")
             val scope = AgentScope(record.getString("id"), lead.scope.workspace, record.getString("role"), name,
                 record.getInt("depth"))
@@ -82,6 +85,34 @@ internal class AgentGroup(
         check(plugins.scope == lead.scope)
         install(lead, null, plugins)
     }
+
+    fun enableWorkflows(app: android.content.Context, plugins: AgentPlugins) {
+        check(plugins.scope == lead.scope && workflows == null)
+        val controller = AgentWorkflows(app.applicationContext, journal, { active() },
+            startChild = { spec ->
+                synchronized(lock) {
+                    active()
+                    if (running() >= limit) null else {
+                        if (spec.has("provider") || spec.has("model")) {
+                            if (!spec.has("provider")) spec.put("provider", provider)
+                            if (!spec.has("model")) spec.put("model", model)
+                        }
+                        spawn(lead, spec, fork = false, workflow = true)
+                    }
+                }
+            },
+            stopChild = { name -> interrupt("lead", name) },
+            settled = { notice ->
+                synchronized(lock) {
+                    if (!closed && notice != null && lead.inbox.size < 256) enqueue(lead, notice)
+                    lock.notifyAll()
+                }
+            })
+        workflows = controller
+        controller.install(plugins)
+    }
+
+    fun stopWorkflow(id: String): Boolean = workflows?.cancel(id) == true
 
     private fun install(actor: Member, execution: Execution?, plugins: AgentPlugins) {
         val caller = actor.scope
@@ -198,9 +229,10 @@ internal class AgentGroup(
             active(execution)
             // A lead which ends its model turn early must still integrate pending
             // results. Wait off-network until there is something new to report.
-            while (actor.inbox.isEmpty() && members.values.any { member ->
-                    member.execution != null && (actor === lead || member.parent == actor.name)
-                }) {
+            while (actor.inbox.isEmpty() && ((actor === lead && workflows?.running == true) ||
+                    members.values.any { member ->
+                        member.execution != null && (actor === lead || member.parent == actor.name)
+                    })) {
                 active(execution)
                 lock.wait(150)
             }
@@ -267,6 +299,7 @@ internal class AgentGroup(
             .put("description", description).put("provider", provider).put("model", route(args)).put("effort", args.opt("reasoning_effort"))
             .put("readOnly", actor.record.optBoolean("readOnly") || args.optString("agent_preset") == "read-only")
             .put("turns", JSONArray())
+        if (workflow) record.put("runId", args.getString("runId")).put("schema", args.optJSONObject("schema"))
         val member = Member(scope, record, actor.name)
         val history = if (fork) forkHistory(checkNotNull(actor.current)) else JSONArray()
         val handle = start(member, prompt, history)
@@ -351,6 +384,7 @@ internal class AgentGroup(
             active(execution)
             val plugins = AgentPlugins(member.scope)
             install(member, execution, plugins)
+            member.record.optJSONObject("schema")?.let(plugins::requireStructuredOutput)
             runChild(Child(plugins, history, prompt, member.record.getString("model"),
                 member.record.optBoolean("readOnly"), execution.turn.getString("id"), { active(execution) },
                 member.record.optString("effort").takeIf(String::isNotBlank)))
@@ -378,6 +412,7 @@ internal class AgentGroup(
                 record.remove("turns")
                 member.current = null
                 member.execution = null
+                if (!member.reusable) members.remove(member.name)
                 val result = Outcome(answer.takeIf { status == "completed" }, status, execution.changes)
                 execution.result.complete(result)
                 val recipient = members[member.parent] ?: lead
@@ -415,6 +450,7 @@ internal class AgentGroup(
             members.values.mapNotNull { it.execution?.thread }
         }
         workers.forEach { it.interrupt(); disconnect(it) }
+        workflows?.close()
         val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(3)
         for (worker in workers) {
             val ms = TimeUnit.NANOSECONDS.toMillis(deadline - System.nanoTime())

@@ -275,6 +275,7 @@ internal object StreamRequests {
                     }
                     AgentRuns.attach(group)
                     group.install(plugins)
+                    group.enableWorkflows(app, plugins)
                 }
                 library?.install(plugins, run.options.optString("origin", "user") == "user")
                 agent.run(body, ::emitFrame)

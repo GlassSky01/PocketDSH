@@ -25,7 +25,7 @@ function next(reply) {
 function run(input) {
   if (worker || queue.length) return 'busy'
   let current = null
-  const timer = setTimeout(() => finish({ error: 'timeout' }), 30000)
+  const timer = setTimeout(() => finish({ error: 'timeout' }), input.workflow ? 1800000 : 30000)
   function finish(value) {
     if (worker !== current) return
     clearTimeout(timer)

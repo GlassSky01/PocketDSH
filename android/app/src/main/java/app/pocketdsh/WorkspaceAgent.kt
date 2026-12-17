@@ -98,6 +98,7 @@ internal class WorkspaceAgent(
             }
         }
         if (terminal != null) ShellJobs.declarations(openAI, terminal.cwd, filePolicy).forEach(existing::put)
+        else if (plugins.workflows != null) ShellJobs.controls(openAI).forEach(existing::put)
         val available = buildList {
             if (imageEnabled) add(Tool("read_image",
                 "Read a PNG/JPEG/WebP/GIF file and return the image itself. Large images are downscaled automatically; do not install image libraries or create thumbnails to inspect an image.",
@@ -270,6 +271,7 @@ internal class WorkspaceAgent(
             }
             val calls = if (turn.requestsTools) calls(message) else emptyList()
             if (calls.isEmpty()) {
+                check(!plugins.contains("structured_output")) { "Missing structured_output tool result." }
                 if (plugins.hooks?.continueAfter(turn.summary(), usage) == true) {
                     val assistant = message.put("role", "assistant")
                     val stepMessages = mutableListOf(assistant)
@@ -316,6 +318,7 @@ internal class WorkspaceAgent(
                     fileChanges.put(changes.record(path, before, after))
                 }
                 val result = runCatching {
+                    check(plugins.structuredOutput == null) { "The structured result was already accepted." }
                     if (call.name in mutations) {
                         check(filePolicy != "read-only") { "File changes are disabled in read-only mode." }
                         if (filePolicy == "request-write") {
@@ -346,11 +349,17 @@ internal class WorkspaceAgent(
                                 questions.approve(call.name, request).also { approval = if (it) "approved" else "rejected" }
                             }, textTools::observe, changes::record, ::record)
                     } else if (call.name in ShellJobs.controls) {
-                        check(terminal != null) { "Android shell unavailable." }
-                        val output = ShellJobs.call(terminal.session, call.name, checkNotNull(call.args), ensureActive)
-                        if (call.name == "job_output") ShellJobs.collectChanges(terminal.session, call.args.getString("job_id"))
-                            ?.objects()?.forEach(fileChanges::put)
-                        WorkspaceMcp.Result(output, false)
+                        val input = checkNotNull(call.args)
+                        val workflows = plugins.workflows?.control(call.name, input)
+                        val other = if (terminal == null || workflows != null && call.name != "job_list") null
+                            else ShellJobs.call(terminal.session, call.name, input, ensureActive)
+                        if (terminal != null && workflows == null && call.name == "job_output") {
+                            ShellJobs.collectChanges(terminal.session, input.getString("job_id"))?.objects()?.forEach(fileChanges::put)
+                        }
+                        if (call.name == "job_list") WorkspaceMcp.Result(
+                            listOfNotNull(other?.takeUnless { it == "(no background jobs)" }, workflows)
+                                .joinToString("\n").ifEmpty { "(no background jobs)" })
+                        else WorkspaceMcp.Result(checkNotNull(workflows ?: other) { "Unknown background job." })
                     } else if (plugins.contains(call.name)) WorkspaceMcp.Result(
                         plugins.call(call.name, checkNotNull(call.args)) { request ->
                             val allowed = checkNotNull(questions).approve(call.name, request)
@@ -483,6 +492,10 @@ internal class WorkspaceAgent(
                     results.put(JSONObject().put("type", "tool_result").put("tool_use_id", call.id)
                         .put("content", outcome.image?.messagesContent() ?: content).put("is_error", toolOutput.isError))
                 }
+            }
+            plugins.structuredOutput?.let { result ->
+                check(!checkNotNull(plugins.hooks).continueAfter(result.toString(), usage))
+                return null
             }
             if (chatImages.length() > 0) stepMessages.add(JSONObject().put("role", "user").put("content", chatImages))
             for (notice in reminders) {
