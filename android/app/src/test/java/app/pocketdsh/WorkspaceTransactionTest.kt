@@ -41,7 +41,8 @@ class WorkspaceTransactionTest {
             val storage = object : WorkspaceStorage by root {
                 override fun write(path: String, writer: (OutputStream) -> Unit) {
                     if (path == "last") {
-                        root.write(path) { it.write(1) }
+                        val output = java.io.ByteArrayOutputStream().also(writer)
+                        root.write(path) { it.write(output.toByteArray(), 0, 1) }
                         if (fail) error("provider failed after creating file")
                     } else root.write(path, writer)
                 }
@@ -49,6 +50,78 @@ class WorkspaceTransactionTest {
             assertThrows(IllegalStateException::class.java) { batch(storage).commit() }
             unchanged()
         }
+    }
+
+    @Test fun failedWriteCannotReplaceAnInterveningExternalEdit() {
+        for (fail in listOf(false, true)) {
+            var firstWrite = true
+            val storage = object : WorkspaceStorage by root {
+                override fun write(path: String, writer: (OutputStream) -> Unit) {
+                    root.write(path, writer)
+                    if (path == "last" && firstWrite) {
+                        firstWrite = false
+                        root.write(path) { it.write("external".toByteArray()) }
+                        if (fail) error("provider failed after someone else saved")
+                    }
+                }
+            }
+            val tx = batch(storage)
+            assertThrows(IllegalStateException::class.java) { tx.commit() }
+            assertTrue(tx.incomplete)
+            assertEquals("external", data("last"))
+            assertEquals("first", data("old"))
+            assertTrue(cache.listFiles()!!.single().extension == "pending")
+            assertThrows(IllegalStateException::class.java) { WorkspaceTransaction.recover(cache, root, null, true) }
+            root.deleteFile("last")
+            WorkspaceTransaction.recover(cache, root, null, true)
+            unchanged()
+        }
+    }
+
+    @Test fun failedDeletionCannotReplaceNewerContents() {
+        val storage = object : WorkspaceStorage by root {
+            override fun deleteFile(path: String) {
+                root.write(path) { it.write("edited elsewhere".toByteArray()) }
+                error("provider denied deletion")
+            }
+        }
+        val tx = batch(storage)
+        assertThrows(IllegalStateException::class.java) { tx.commit() }
+        assertTrue(tx.incomplete)
+        assertEquals("edited elsewhere", data("removed"))
+        assertEquals("first", data("old"))
+    }
+
+    @Test fun failedOpenDoesNotClaimMatchingPrefixFromAnExternalWriter() {
+        var fail = true
+        val storage = object : WorkspaceStorage by root {
+            override fun write(path: String, writer: (OutputStream) -> Unit) {
+                if (!fail) return root.write(path, writer)
+                fail = false
+                root.write(path) { it.write("repl".toByteArray()) }
+                error("provider refused to open destination")
+            }
+        }
+        val tx = batch(storage)
+        assertThrows(IllegalStateException::class.java) { tx.commit() }
+        assertTrue(tx.incomplete)
+        assertEquals("repl", data("old"))
+    }
+
+    @Test fun truncatedOverwriteRestoresTheOriginalFile() {
+        var fail = true
+        val storage = object : WorkspaceStorage by root {
+            override fun write(path: String, writer: (OutputStream) -> Unit) {
+                if (!fail) return root.write(path, writer)
+                fail = false
+                val output = java.io.ByteArrayOutputStream().also(writer)
+                root.write(path) { it.write(output.toByteArray(), 0, 3) }
+                error("provider failed during write")
+            }
+        }
+        val tx = batch(storage)
+        assertThrows(IllegalStateException::class.java) { tx.commit() }
+        unchanged()
     }
 
     @Test fun cancellationRestoresAlreadySavedPaths() {

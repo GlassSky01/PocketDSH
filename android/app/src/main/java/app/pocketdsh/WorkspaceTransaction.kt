@@ -85,7 +85,7 @@ internal class WorkspaceTransaction(private val directory: File, private val act
         }
 
         var attempted = 0
-        var writing = false
+        var partial: ByteArray? = null
         try {
             RandomAccessFile(pending, "rw").use { marker ->
                 for ((i, step) in steps.withIndex()) {
@@ -101,7 +101,6 @@ internal class WorkspaceTransaction(private val directory: File, private val act
                     marker.writeInt(i + 1)
                     marker.fd.sync()
                     attempted++
-                    writing = true
                     if (folder) {
                         if (after == null) root.deleteFolder(file.path, false)
                         else {
@@ -112,24 +111,35 @@ internal class WorkspaceTransaction(private val directory: File, private val act
                             }
                         }
                     } else if (after == null) root.deleteFile(file.path)
-                    else root.write(file.path) { it.write(after) }
+                    else root.write(file.path) {
+                        // Only the stream we actually opened can leave a partial
+                        // write. Direct storage replaces the file atomically.
+                        if (root !is LocalHomeStorage) partial = after
+                        it.write(after)
+                    }
                     check(matches(root, file.path, folder, after?.let(::digest))) {
                         "Provider did not save the requested content: " + file.label
                     }
-                    writing = false
+                    partial = null
                 }
             }
             check(pending.delete()) { "Could not finish workspace transaction." }
         } catch (error: Exception) {
+            val blocked = mutableListOf<String>()
             for (i in attempted - 1 downTo 0) {
                 val (file, before, after, folder) = steps[i]
                 runCatching {
-                    restore(file.root, file.path, folder, before, after?.let(::digest), writing && i == attempted - 1)
-                }.onFailure { error.addSuppressed(it) }
+                    restore(file.root, file.path, folder, before, after?.let(::digest),
+                        if (i == attempted - 1) partial else null)
+                }.onFailure {
+                    blocked.add(file.label)
+                    error.addSuppressed(it)
+                }
             }
-            if (error.suppressed.isNotEmpty() || !pending.delete()) {
+            if (blocked.isNotEmpty() || !pending.delete()) {
                 incomplete = true
-                throw IllegalStateException("Workspace rollback incomplete. Check affected files before retrying.", error)
+                val paths = blocked.joinToString(limit = 3).ifEmpty { "the undo journal" }
+                throw IllegalStateException("Workspace rollback incomplete. Check $paths before retrying.", error)
             }
             throw error
         }
@@ -140,7 +150,8 @@ internal class WorkspaceTransaction(private val directory: File, private val act
         private fun digest(bytes: ByteArray) = MessageDigest.getInstance("SHA-256").digest(bytes)
         private fun identity(root: WorkspaceStorage) = digest(root.instructionIdentity().toByteArray()).gitHex()
 
-        private fun matches(root: WorkspaceStorage, path: String, folder: Boolean, expected: ByteArray?): Boolean {
+        private fun matches(root: WorkspaceStorage, path: String, folder: Boolean, expected: ByteArray?,
+                            partial: ByteArray? = null): Boolean {
             if (expected == null) return !root.exists(path)
             if (folder) {
                 if (root is DocumentWorkspaceStorage) return root.isFolder(path)
@@ -156,9 +167,9 @@ internal class WorkspaceTransaction(private val directory: File, private val act
                 root.exists(path) -> root.open(path)
                 else -> return false
             }
+            var total = 0
             stream.use { input ->
                 val buffer = ByteArray(32768)
-                var total = 0
                 while (true) {
                     val count = input.read(buffer)
                     if (count < 0) break
@@ -167,13 +178,19 @@ internal class WorkspaceTransaction(private val directory: File, private val act
                     hash.update(buffer, 0, count)
                 }
             }
-            return hash.digest().contentEquals(expected)
+            val actual = hash.digest()
+            if (actual.contentEquals(expected)) return true
+            // A provider can truncate a write or fail part-way through. A
+            // different file must survive, even when the provider threw.
+            if (partial == null || total >= partial.size) return false
+            hash.update(partial, 0, total)
+            return hash.digest().contentEquals(actual)
         }
 
         private fun restore(root: WorkspaceStorage, path: String, folder: Boolean, before: ByteArray?,
-                            expected: ByteArray?, tornWrite: Boolean = false) {
+                            expected: ByteArray?, partial: ByteArray? = null) {
             if (matches(root, path, folder, before?.let(::digest))) return
-            check(tornWrite || matches(root, path, folder, expected)) { "Newer change at $path. Manual recovery required." }
+            check(matches(root, path, folder, expected, partial)) { "Newer change at $path. Manual recovery required." }
             if (folder) {
                 if (before == null) root.deleteFolder(path, false)
                 else check(root.createFolder(path) == path)
