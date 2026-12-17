@@ -25,6 +25,8 @@ internal fun verifySchedules(app: Context): String {
     fun query(name: String, input: JSONObject, accept: Boolean = true): JSONObject {
         val response = plugins.call("schedule_$name", input) { proposal ->
             check(proposal.has("title") && proposal.has("scheduledAtLocal") && !proposal.has("modelSelection"))
+            if (proposal.getString("target") == "session") check(proposal.getString("targetSessionId") == scope.session)
+            else check(!proposal.has("targetSessionId"))
             accept
         }
         return JSONObject(response)

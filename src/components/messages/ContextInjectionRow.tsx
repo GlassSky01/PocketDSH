@@ -18,6 +18,9 @@ export const ContextInjectionRow = memo(function ContextInjectionRow({ injection
   const id = useId()
   const { source, text } = injection
   const recall = source.kind === 'session-reference'
+  const notice = source.kind === 'agent-message' ? 'contextAgentMessage' :
+    source.kind === 'subagent-settled' ? 'contextAgentResult' :
+    source.kind === 'workflow-notice' ? 'contextWorkflowResult' : undefined
   const changes = records(source.changes).filter(({ path, action }) => label(path) &&
     (action === 'set' || action === 'replace' || action === 'remove'))
   const sections = records(source.sections).filter((entry) => label(entry.name) && typeof entry.text === 'string')
@@ -28,13 +31,14 @@ export const ContextInjectionRow = memo(function ContextInjectionRow({ injection
   const single = toolChange && tools.length === 1 ? tools[0] : undefined
   const producer = toolChange ? '' : (recall ? names(source.references, 'label').join(', ')
     : source.kind === 'agent-instructions' ? names(changes, 'path').join(', ')
-    : source.kind === 'skill-invocation' ? label(source.name) : '') || source.kind
+    : source.kind === 'skill-invocation' ? label(source.name)
+    : notice ? label(source.sender) || label(source.senderSessionId) : '') || source.kind
   const cleared = source.kind === 'runtime-context' && source.form === 'snapshot' &&
     Array.isArray(source.sections) && source.sections.length === 0
   const summary = cleared ? t('contextRuntimeCleared') : source.form === 'notice' ? label(source.summary) : ''
   const title = single ? t(single.type === 'tool-addition' ? 'contextToolAdded' : 'contextToolRemoved', {
     name: label(single.toolName),
-  }) : t(toolChange ? 'contextToolsUpdated' : recall ? 'contextRecall' : 'contextInjection')
+  }) : t(toolChange ? 'contextToolsUpdated' : recall ? 'contextRecall' : notice ?? 'contextInjection')
   const added = tools.filter(({ type }) => type === 'tool-addition').map(({ toolName }) => label(toolName))
   const removed = tools.filter(({ type }) => type === 'tool-removal').map(({ toolName }) => label(toolName))
   const snapshot = source.form === 'snapshot' && sections.length > 0

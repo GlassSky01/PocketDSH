@@ -47,10 +47,12 @@ internal class ScheduleTools(
         val result = checked(method, args, true)
         check(!result.has("code")) { result.toString() }
         val row = if (result.optBoolean("deleted")) checkNotNull(before) else result
+        val destination = row.getJSONObject("target")
         return JSONObject().put("action", args.optString("action", "create")).put("title", row.getString("title"))
             .put("prompt", row.getString("prompt")).put("status", row.getString("status"))
             .put("rrule", row.getString("rrule")).put("scheduledAtLocal", row.getString("scheduledAtLocal"))
-            .put("target", row.getJSONObject("target").getString("kind")).put("id", args.opt("id"))
+            .put("target", destination.getString("kind")).put("id", args.opt("id"))
+            .put("targetSessionId", destination.opt("sessionId").takeIf { destination.getString("kind") == "session" })
     }
 
     fun install(plugins: AgentPlugins) {

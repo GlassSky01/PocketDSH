@@ -1,6 +1,33 @@
 import { useTranslate } from '../../i18n/index.js'
 import { editAnswer, submitQuestions, useQuestions } from '../../services/android/questions.js'
+import { useChatStore } from '../../services/chat/store.js'
 import styles from './QuestionPanel.module.css'
+
+function ScheduleReview({ session, input }: { session: string; input: Record<string, unknown> }) {
+  const t = useTranslate()
+  const chat = useChatStore((state) => state.sessions.find(({ id }) => id === input.targetSessionId))
+  const { action, title, prompt, rrule, scheduledAtLocal, status, target, targetSessionId } = input
+  if (typeof title !== 'string' || typeof prompt !== 'string' || typeof rrule !== 'string' ||
+      typeof scheduledAtLocal !== 'string' || !['session', 'new', 'new_once'].includes(String(target)) ||
+      (target === 'session' && typeof targetSessionId !== 'string')) {
+    return <pre>{JSON.stringify(input, null, 2)}</pre>
+  }
+  const other = target === 'session' && targetSessionId !== session
+  return (
+    <>
+      <p><strong>{t(action === 'create' ? 'scheduleNew' : action === 'delete' ? 'delete' : 'scheduleEdit')}</strong> · <bdi>{title}</bdi></p>
+      <p>{t('scheduleTarget')} · {t(target === 'new_once' ? 'scheduleSame' : target === 'new' ?
+        'scheduleEach' : other ? 'scheduleOther' : 'scheduleHere')}
+        {other && <> · <bdi>{chat?.title || String(targetSessionId)}</bdi></>}</p>
+      <p>{t(status === 'active' ? 'scheduleActive' : status === 'ended' ? 'scheduleEnded' :
+        'schedulePaused')} · {scheduledAtLocal.replace('T', ' ')}</p>
+      <pre>{rrule}</pre>
+      <strong>{t('schedulePrompt')}</strong>
+      <pre>{prompt}</pre>
+      <small>{t(action === 'delete' ? 'scheduleRemoveHint' : 'scheduleWarning')}</small>
+    </>
+  )
+}
 
 export function QuestionPanel({ session }: { session: string }) {
   const t = useTranslate()
@@ -18,7 +45,6 @@ export function QuestionPanel({ session }: { session: string }) {
       <section className={styles.panel} key={batch.token} aria-label={title}>
         <div className={styles.approval}>
           <strong>{batch.agent && batch.agent + ' · '}{title} · {batch.approval.tool}</strong>
-          {schedule && <p>{t('scheduleWarning')}</p>}
           {shell && <p>{t(scoped ? 'shellScopedReview' : 'shellWarning')}</p>}
           {shell && typeof batch.approval.arguments.justification === 'string' &&
             <p>{t(scoped ? 'agentFileWrite' : 'agentFullAccess')} · {batch.approval.arguments.justification}</p>}
@@ -26,8 +52,9 @@ export function QuestionPanel({ session }: { session: string }) {
             <pre>{batch.approval.arguments.changes.join('\n')}</pre>}
           {scoped && JSON.stringify(batch.approval.arguments.variables ?? {}) !== '{}' &&
             <pre>{JSON.stringify(batch.approval.arguments.variables, null, 2)}</pre>}
+          {schedule ? <ScheduleReview session={session} input={batch.approval.arguments} /> :
           <pre>{shell ? String(batch.approval.arguments.directory) + '\n$ ' + String(batch.approval.arguments.command)
-            : JSON.stringify(batch.approval.arguments, null, 2)}</pre>
+            : JSON.stringify(batch.approval.arguments, null, 2)}</pre>}
         </div>
         {batch.failed && <div role="alert">{t('askFailed')}</div>}
         <footer>
