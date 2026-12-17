@@ -138,7 +138,7 @@ internal class ShellFiles(
 
     private fun transaction() = WorkspaceTransaction(checkNotNull(recovery) { "No undo directory for this command." }, active).retain(historyOwner)
 
-    private data class Edit(val file: ShellPath, val before: String?, val after: String?)
+    private data class Edit(val file: ShellPath, val before: ByteArray?, val after: ByteArray?)
 
     // The destination and the source of mv belong to one command. Publish
     // observations and diff events only when both operations have succeeded.
@@ -146,18 +146,21 @@ internal class ShellFiles(
         val batch = transaction()
         for ((file, before, after) in edits) {
             mutation(file)
-            val bytes = after?.let { WorkspaceFiles.textBytes(it, FILTER_LIMIT) }
-            batch.put(file, before?.toByteArray(), bytes)
+            batch.put(file, before, after)
         }
         batch.commit()
         for ((file, before, after) in edits) {
-            observe(file.label, after)
-            record(file.label, before?.let { WorkspaceChanges.Version.Text(it) } ?: WorkspaceChanges.Version.Missing,
-                after?.let { WorkspaceChanges.Version.Text(it) } ?: WorkspaceChanges.Version.Missing)
+            val version = WorkspaceChanges.version(after)
+            observe(file.label, (version as? WorkspaceChanges.Version.Text)?.content)
+            record(file.label, WorkspaceChanges.version(before), version)
         }
     }
 
-    fun save(file: ShellPath, before: String?, text: String) = commit(Edit(file, before, text))
+    fun save(file: ShellPath, before: String?, text: String) =
+        commit(Edit(file, before?.toByteArray(), WorkspaceFiles.textBytes(text, FILTER_LIMIT)))
+
+    private fun contents(file: ShellPath): ByteArray =
+        file.root.readBounded(file.path, BinaryFiles.FILE_LIMIT, active)
 
     fun modify(op: String, args: List<String>) {
         val parents = op == "mkdir" && args.firstOrNull() == "-p"
@@ -193,12 +196,13 @@ internal class ShellFiles(
                 if (!file.root.exists(file.path)) save(file, null, "")
                 else error("Updating timestamps is unavailable for this storage provider.")
             }
-            "rm" -> commit(Edit(file, read(file, false), null))
+            "rm" -> commit(Edit(file, contents(file), null))
             "cp", "mv" -> synchronized(WorkspaceFiles) {
                 val target = resolve(operands.last())
                 require(file.root === target.root && file.path != target.path && target.path != ".") { "$denied Use distinct files within one root." }
-                val content = read(file)
-                val copy = Edit(target, prior(target), content)
+                val content = contents(file)
+                val prior = if (target.root.exists(target.path)) contents(target) else null
+                val copy = Edit(target, prior, content)
                 if (op == "mv") commit(copy, Edit(file, content, null)) else commit(copy)
             }
         }

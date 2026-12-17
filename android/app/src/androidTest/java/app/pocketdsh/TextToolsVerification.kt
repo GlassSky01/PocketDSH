@@ -18,7 +18,38 @@ internal fun verifyTextTools(cache: File) {
         val error = runCatching(action).exceptionOrNull()
         check(error?.message?.contains(reason) == true) { "Expected $reason, got $error" }
     }
-    check(tools.declarations(true).size == 6 && tools.declarations(false).size == 6)
+    check(tools.declarations(true).size == 8 && tools.declarations(false).size == 8)
+    check(tools.declarations(true, false).map { it.getJSONObject("function").getString("name") }.toSet() ==
+        setOf("read", "read_binary", "glob", "grep"))
+    val binary = File(directory, "test.bin").apply { writeBytes(byteArrayOf(-1, 0, 3, 5, 6)) }
+    val raw = "file_path" to binary.name
+    rejected("FS_NOT_READ") { call("write_binary", raw, "data" to "") }
+    rejected("INVALID_ARGUMENT") { call("read_binary", raw, "offset" to 0.1) }
+    rejected("INVALID_ARGUMENT") { call("read_binary", raw, "limit" to -1) }
+    rejected("INVALID_ARGUMENT") { call("read_binary", raw, "limit" to 4097) }
+    rejected("INVALID_ARGUMENT") { call("read_binary", raw, "offset" to 6) }
+    val binaryWindow = JSONObject(call("read_binary", raw, "limit" to 2, "offset" to 1))
+    check(binaryWindow.getString("data") == "AAM=" && binaryWindow.getInt("nextOffset") == 3)
+    check(binaryWindow.getInt("size") == 5 && binaryWindow.getString("sha256") == WorkspaceTransaction.digest(binary.readBytes()).gitHex())
+    binary.writeBytes(byteArrayOf(-1, 0, 3, 5, 7))
+    rejected("FS_CHANGED") { call("write_binary", raw, "data" to "") }
+    val metadata = JSONObject(call("read_binary", raw, "limit" to 0))
+    check(metadata.getString("data").isEmpty() && metadata.isNull("nextOffset") && metadata.getInt("length") == 0)
+    rejected("INVALID_ARGUMENT") { call("write_binary", raw, "data" to "!!") }
+    rejected("INVALID_ARGUMENT") { call("write_binary", raw, "data" to "Cg==", "offset" to 8) }
+    call("write_binary", raw, "data" to "Cg==", "offset" to 2)
+    call("write_binary", raw, "data" to "AA==", "offset" to 5)
+    check(binary.readBytes().contentEquals(byteArrayOf(-1, 0, 10, 5, 7, 0)))
+    call("write_binary", raw, "data" to "")
+    check(binary.isFile && binary.length() == 0L)
+    check(changed == listOf(binary.name, binary.name, binary.name))
+    check(binary.delete())
+    rejected("FS_CHANGED") { call("write_binary", raw, "data" to "") }
+    rejected("FS_NOT_FOUND") { call("read_binary", raw) }
+    binary.writeBytes(byteArrayOf(1))
+    rejected("FS_CHANGED") { call("write_binary", raw, "data" to "") }
+    check(binary.delete())
+    changed.clear()
     val file = File(directory, "a.txt").apply { writeText("one\ntwo\ntwo\n") }
     rejected("FS_NOT_READ") { call("write", "file_path" to "a.txt", "content" to "wrong") }
     val page = call("read", "file_path" to "a.txt", "offset" to 2, "limit" to 1)

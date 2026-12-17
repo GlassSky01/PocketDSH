@@ -21,6 +21,8 @@ internal class TextTools(private val workspace: WorkspaceStorage?, private val h
     }
     private val specs = mapOf(
         "read" to ("file_path offset? limit?" to "Read numbered UTF-8 lines. offset is 1-based, limit defaults to 2000 and cannot exceed it."),
+        "read_binary" to ("file_path offset? limit?" to "Read bytes as standard Base64 with full-file SHA-256 and size. Use limit 0 for metadata only. Byte offset starts at 0. Follow nextOffset until null. Default 1024, max 4096 bytes per call, files up to 16 MiB. Prefer local shell scripts for processing files."),
+        "write_binary" to ("file_path data offset?" to "Write standard padded Base64, up to 64 KiB decoded per call and 16 MiB per file. Read existing files first with read_binary (limit 0 is sufficient). Omit offset to replace the entire file. A zero-based byte offset overwrites in place, keeps the remaining bytes and may append at EOF. Creates missing parent folders."),
         "write" to ("file_path content" to "Create or replace a UTF-8 file, creating missing parent folders. Read existing files first unless already observed in this branch. Prefer edit for targeted changes."),
         "edit" to ("file_path old_string new_string replace_all?" to "Reuse a prior read in this branch if unchanged, otherwise read first. Replace unique literal text, or set replace_all to replace all matches."),
         "glob" to ("pattern path?" to "Find files by glob, e.g. **/*.kt. Optional path is a directory."),
@@ -29,7 +31,7 @@ internal class TextTools(private val workspace: WorkspaceStorage?, private val h
     )
     fun handles(name: String) = name in specs
     fun declarations(openAI: Boolean, allowWrites: Boolean = true) = specs.mapNotNull { (name, spec) ->
-        if (name in setOf("edit", "write", "apply_patch") &&
+        if (name in setOf("edit", "write", "write_binary", "apply_patch") &&
             (!allowWrites || workspace?.canWriteWorkspace() != true && home?.canWriteWorkspace() != true)) return@mapNotNull null
         val required = JSONArray()
         val properties = JSONObject()
@@ -79,6 +81,58 @@ internal class TextTools(private val workspace: WorkspaceStorage?, private val h
         return result
     }
 
+    private fun byteNumber(args: JSONObject, key: String): Int? {
+        if (!args.has(key)) return null
+        val value = args.get(key) as Number
+        val number = value.toInt()
+        require(number >= 0 && number.toDouble() == value.toDouble()) { "INVALID_ARGUMENT: invalid $key." }
+        return number
+    }
+
+    private fun readBinary(file: Target, args: JSONObject): String {
+        val offset = byteNumber(args, "offset") ?: 0
+        val limit = byteNumber(args, "limit") ?: 1024
+        if (!file.root.exists(file.path)) {
+            observed[file.label] = null
+            error("FS_NOT_FOUND: " + file.label)
+        }
+        val window = file.root.open(file.path).use { BinaryFiles.read(it, offset, limit, active) }
+        observed[file.label] = window.hash
+        return JSONObject().put("file_path", file.label).put("size", window.size)
+            .put("sha256", window.hash.gitHex()).put("offset", offset).put("length", window.bytes.size)
+            .put("nextOffset", window.nextOffset ?: JSONObject.NULL)
+            .put("encoding", "base64").put("data", BinaryFiles.encode(window.bytes)).toString()
+    }
+
+    private fun writeBinary(file: Target, args: JSONObject, batch: WorkspaceTransaction, record: ChangeRecorder): String {
+        val label = file.label
+        check(file.root.canWriteWorkspace()) { "FS_READ_ONLY: $label" }
+        val offset = byteNumber(args, "offset")
+        val data = BinaryFiles.decode(args.getString("data"))
+        val before = if (file.root.exists(file.path)) {
+            check(label in observed) { "FS_NOT_READ: use read_binary with limit 0 on $label before changing it." }
+            val hash = observed[label] ?: error("FS_CHANGED: $label appeared. Read it first.")
+            file.root.readBounded(file.path, BinaryFiles.FILE_LIMIT, active).also {
+                check(hash.contentEquals(WorkspaceTransaction.digest(it))) { "FS_CHANGED: read $label again." }
+            }
+        } else {
+            check(observed[label] == null) { "FS_CHANGED: $label disappeared." }
+            null
+        }
+        val after = BinaryFiles.patch(before, data, offset)
+        val hash = WorkspaceTransaction.digest(after)
+        if (!after.contentEquals(before)) {
+            val path = ShellPath(file.root, file.path, label)
+            batch.parents(path)
+            batch.put(path, before, after)
+            batch.commit()
+            record(label, WorkspaceChanges.version(before), WorkspaceChanges.version(after))
+        }
+        observed[label] = hash
+        return JSONObject().put("file_path", label).put("size", after.size).put("sha256", hash.gitHex())
+            .put("offset", offset ?: 0).put("written", data.size).toString()
+    }
+
     private fun digest(text: String) = MessageDigest.getInstance("SHA-256").digest(text.toByteArray())
     private fun current(file: Target): String? {
         val label = file.label
@@ -116,9 +170,11 @@ internal class TextTools(private val workspace: WorkspaceStorage?, private val h
             val base = target(args.optString("path", if (workspace == null) "~/.dsh" else "."), true)
             return searchFiles(base.root, base.path, base.label.startsWith("~/.dsh/"), name, args, active, searchTimeoutMs)
         }
-        if (name == "read") {
+        if (name == "read" || name == "read_binary") {
             val file = target(args.getString("file_path"))
-            return read(file, args).also { touch(file.label) }
+            val result = if (name == "read") read(file, args) else readBinary(file, args)
+            touch(file.label)
+            return result
         }
         return synchronized(WorkspaceFiles) {
             fun validate(change: TextChange) {
@@ -146,6 +202,10 @@ internal class TextTools(private val workspace: WorkspaceStorage?, private val h
                 }
             }
             val batch = WorkspaceTransaction(recovery, active).retain(historyOwner)
+            if (name == "write_binary") {
+                val file = target(args.getString("file_path"))
+                return@synchronized writeBinary(file, args, batch, record).also { touch(file.label) }
+            }
             if (name == "apply_patch") {
                 var root: WorkspaceStorage? = null
                 val plan = planPatch(args.getString("input"), resolve = { raw ->

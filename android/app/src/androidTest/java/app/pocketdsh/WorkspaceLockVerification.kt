@@ -205,7 +205,7 @@ class WorkspaceLockVerification : Instrumentation() {
                 // of shared storage. Assert the exact shared surface and read policy.
                 val names = definitions.objects().map { it.getString("name") }
                 check(names.filter { "shared" in it }.sorted() == listOf("read_shared_file", "search_shared_files"))
-                check(names.none { it in setOf("write", "edit", "apply_patch", "delete_workspace_file",
+                check(names.none { it in setOf("write", "write_binary", "edit", "apply_patch", "delete_workspace_file",
                     "delete_workspace_folder", "move_workspace_folder", "create_workspace_folder",
                     "rename_workspace_folder", "android_shell", "get_workspace_location") })
                 val results = input.getJSONArray("messages").objects().flatMap {

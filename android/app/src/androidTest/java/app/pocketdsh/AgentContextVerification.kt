@@ -61,6 +61,7 @@ internal fun verifyAgentContext(cache: File) {
     }
     verifyUserQuestions()
     verifyApprovals(cache)
+    verifyBinaryAgent(cache)
     verifyGoalsAndCheckpoints(cache)
     verifyShell(cache)
     verifySkills(cache)

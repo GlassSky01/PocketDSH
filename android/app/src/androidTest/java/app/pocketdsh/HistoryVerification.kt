@@ -31,13 +31,21 @@ internal fun verifyRecoveryActions(context: Context, workspace: String, storage:
     val tools = TextTools(storage, null, directory, historyOwner = owner) {}
     fun text(name: String, path: String, value: String? = null) = tools.call(name,
         JSONObject().put("file_path", path).put("content", value), {}, { _, _, _ -> })
+    val read = JSONObject().put("file_path", "remove/sub/binary.bin").put("limit", 0)
+    val metadata = JSONObject(tools.call("read_binary", read, {}, { _, _, _ -> }))
+    check(metadata.getInt("size") == bytes.size && metadata.getString("data").isEmpty())
+    val write = JSONObject().put("file_path", "remove/sub/binary.bin").put("data", "CQ==").put("offset", 1)
+    tools.call("write_binary", write, {}, { _, before, after ->
+        check(before == WorkspaceChanges.Version.Binary && after == WorkspaceChanges.Version.Binary)
+    })
+    check(storage.readBounded("remove/sub/binary.bin", 1024).contentEquals(bytes.copyOf().apply { set(1, 9) }))
     text("read", "remove/sub/child.txt")
     text("write", "remove/sub/child.txt", "first save")
     val shell = WorkspaceShell("echo next > remove/sub/child.txt", storage, null, historyOwner = owner)
     check(!shell.execute(true, directory, {}, { _, _ -> error("Unexpected filter") }) { _, _, _ -> }.isError)
     text("write", "remove/other.txt", "created")
     val review = call("review")
-    check(review.getInt("total") == 2)
+    check(review.getInt("total") == 3)
     val child = review.getJSONArray("items").objects().single { it.getString("path") == "remove/sub/child.txt" }
     val single = JSONObject().put("id", child.getString("id")).put("allowWrite", true)
         .put("revision", review.getString("revision"))
@@ -47,4 +55,5 @@ internal fun verifyRecoveryActions(context: Context, workspace: String, storage:
     check(runCatching { call("undo", single.put("all",true)) }.isFailure)
     call("undo", single.put("revision", call("review").getString("revision")))
     check(!storage.exists("remove/other.txt") && call("review").getInt("total") == 0)
+    check(storage.readBounded("remove/sub/binary.bin", 1024).contentEquals(bytes))
 }

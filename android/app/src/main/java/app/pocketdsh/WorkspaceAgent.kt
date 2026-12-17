@@ -41,7 +41,19 @@ internal class WorkspaceAgent(
             return isContextOverflow(error?.optString("code").orEmpty(), error?.optString("message") ?: body)
         }
     }
-    private data class ToolCall(val id: String, val name: String, val args: JSONObject?)
+    private data class ToolCall(val id: String, val name: String, val args: JSONObject?) {
+        // Keep payloads out of the approval, chat history, hook events and local trace.
+        fun publicInput(): JSONObject? {
+            if (name != "write_binary" || args == null) return args
+            val input = JSONObject()
+            for (key in listOf("file_path", "offset", "sandbox_permissions", "justification")) {
+                if (args.has(key)) input.put(key, args.opt(key))
+            }
+            val bytes = (args.opt("data") as? String)?.let { runCatching { BinaryFiles.decode(it) }.getOrNull() }
+            if (bytes == null) return input.put("invalidData", true)
+            return input.put("bytes", bytes.size).put("sha256", WorkspaceTransaction.digest(bytes).gitHex())
+        }
+    }
 
     fun run(input: String, emit: (String) -> Unit): AgentResponse? =
         WorkspaceMcpTools(options.optJSONObject("fileObservation")?.optString("session").orEmpty(),
@@ -307,7 +319,7 @@ internal class WorkspaceAgent(
             fun begin(call: ToolCall): JSONObject {
                 ensureActive()
                 val activityId = "$step:${call.id}"
-                val input = utf8Prefix(call.args?.toString() ?: "{}", 4096)
+                val input = utf8Prefix(call.publicInput()?.toString() ?: "{}", 4096)
                 val activity = JSONObject().put("type", "pocketdsh_tool")
                     .put("id", activityId).put("name", call.name).put("input", input)
                 emit(activity.put("status", "wip").toString())
@@ -334,7 +346,7 @@ internal class WorkspaceAgent(
                         }
                         if (filePolicy == "ask" || filePolicy == "request-write") {
                             val gate = checkNotNull(questions) { "Approval unavailable. Operation denied." }
-                            val approved = gate.approve(call.name, checkNotNull(call.args))
+                            val approved = gate.approve(call.name, checkNotNull(call.publicInput()))
                             ensureActive()
                             approval = if (approved) "approved" else "rejected"
                             check(approved) { "The user rejected this file operation. Do not retry it another way." }
@@ -416,7 +428,7 @@ internal class WorkspaceAgent(
                 return ToolOutcome(result, fileChanges, paths, SystemClock.elapsedRealtime(), image, presented, approval)
             }
             runToolBatches(calls, { call ->
-                call.name in setOf("read", "glob", "grep") && !mcp.contains(call.name)
+                call.name in setOf("read", "read_binary", "glob", "grep") && !mcp.contains(call.name)
             }, ::begin, ::execute, ensureActive) { call, activity, outcome ->
                 val (result, fileChanges, paths, finished) = outcome
                 val activityId = activity.getString("id")
@@ -454,6 +466,10 @@ internal class WorkspaceAgent(
                 emit(activity.put("status", if (toolOutput.isError) "failed" else "done")
                     .put("durationMs", finished - toolStartedAt).toString())
                 val preview = if (call.name in setOf("read_tool_output", UserQuestions.NAME, "get_goal", "create_goal", "update_goal")) WorkspaceToolOutputs.Preview(toolOutput.content)
+                    else if (!toolOutput.isError && call.name == "read_binary") {
+                        val metadata = JSONObject(toolOutput.content).apply { remove("data") }
+                        WorkspaceToolOutputs.Preview(metadata.toString(), modelText = toolOutput.content)
+                    }
                     else if (!toolOutput.isError && call.name == "job_output") outputs.job(toolOutput.content)
                     else if (!toolOutput.isError && call.name in setOf("glob", "grep")) {
                         outputs.search(call.name, toolOutput.content, call.args?.optString("path").orEmpty(),
@@ -634,7 +650,7 @@ internal class WorkspaceAgent(
     }
 
     companion object {
-        private val mutations = setOf("write", "edit", "apply_patch", "create_workspace_folder",
+        private val mutations = setOf("write", "write_binary", "edit", "apply_patch", "create_workspace_folder",
             "rename_workspace_folder", "move_workspace_folder", "delete_workspace_file", "delete_workspace_folder")
         private val deleteFolderDefinition = Tool("delete_workspace_folder",
             "Move a subfolder to the local recycle bin from the workspace or ~/.dsh only when explicitly requested. Never delete a root.",

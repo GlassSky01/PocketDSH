@@ -414,6 +414,8 @@ export const en = {
   processEditFile: 'Edit file',
   processPatch: 'Apply patch',
   processReadFile: 'Read file',
+  processReadBinary: 'Read binary file',
+  processWriteBinary: 'Write binary file',
   processReadSharedFile: 'Read shared file',
   processReadImage: 'Read image',
   processPresent: 'Present files',

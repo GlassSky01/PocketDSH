@@ -20,6 +20,22 @@ class ShellFilesTest {
         ShellFiles(storage, null, ShellState(), true, active, { _, _ -> },
             { path, _, _ -> changes.add(path) }, cache)
 
+    @Test fun fileOperationsPreserveArbitraryBytesOutsideTheTextBudget() {
+        val content = ByteArray(400_000) { it.toByte() }
+        source.writeBytes(content)
+        target.writeBytes(byteArrayOf(-1, 0, 3))
+        val broker = files(root)
+        broker.modify("cp", listOf("in", "out"))
+        assertArrayEquals(content, target.readBytes())
+        broker.modify("mv", listOf("out", "next"))
+        assertFalse(target.exists())
+        assertArrayEquals(content, File(dir, "next").readBytes())
+        broker.modify("rm", listOf("next"))
+        assertFalse(File(dir, "next").exists())
+        assertArrayEquals(content, source.readBytes())
+        assertEquals(listOf("out", "next", "out", "next"), changes)
+    }
+
     @Test fun failedMoveRestoresExistingOrMissingDestination() {
         for (initial in listOf(null, "old contents")) {
             source.writeText("move me")

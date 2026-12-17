@@ -408,6 +408,8 @@ export const zh = {
   processEditFile: '编辑文件',
   processPatch: '应用补丁',
   processReadFile: '读取文件',
+  processReadBinary: '读取二进制文件',
+  processWriteBinary: '写入二进制文件',
   processReadSharedFile: '读取共享文件',
   processReadImage: '读取图片',
   processPresent: '交付文件',

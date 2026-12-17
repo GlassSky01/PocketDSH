@@ -123,6 +123,9 @@ internal class WorkspaceTurn(
                     "content_block_start" -> {
                         val block = event.getJSONObject("content_block")
                         blocks[index] = MessageBlock(JSONObject(block.toString()))
+                        if (block.optString("type") == "tool_use" && block.optString("name") == "write_binary") {
+                            block.put("input", JSONObject())
+                        }
                         if (block.optString("text").isNotEmpty() || block.optString("thinking").isNotEmpty()) {
                             markFirstToken()
                         }

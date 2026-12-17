@@ -45,6 +45,8 @@ const toolLabels: Readonly<Record<string, TranslationKey>> = {
   move_workspace_folder: 'processMoveFolder',
   list_workspace_files: 'processListFiles',
   read: 'processReadFile',
+  read_binary: 'processReadBinary',
+  write_binary: 'processWriteBinary',
   write: 'processWriteFile',
   edit: 'processEditFile',
   apply_patch: 'processPatch',
