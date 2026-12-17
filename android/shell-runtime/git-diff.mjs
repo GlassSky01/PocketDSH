@@ -18,7 +18,7 @@ function checkPath(path) {
   return path
 }
 
-async function revision(repo, ref) {
+export async function revision(repo, ref) {
   const parts = /^([A-Za-z0-9_][\w./-]*?)(?:~(\d{1,2})|(\^))?$/.exec(ref)
   if (!parts || parts[1].includes('..')) throw Error('Unsupported revision: ' + ref)
   const name = checkPath(parts[1])

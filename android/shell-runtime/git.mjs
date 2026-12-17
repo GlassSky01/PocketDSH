@@ -1,4 +1,4 @@
-import { inspectGit, stagedBlob } from './git-diff.mjs'
+import { inspectGit, revision, stagedBlob } from './git-diff.mjs'
 import { Buffer } from 'buffer'
 import { isDescendent, writeBlob, writeTree, readCommit, readBlob, STAGE, TREE, walk, add, commit, getConfig, init, setConfig, remove, resetIndex, currentBranch, listBranches, listFiles, log, resolveRef, statusMatrix } from 'isomorphic-git'
 
@@ -95,7 +95,7 @@ async function run(repo, [cmd, ...args]) {
     const commits = await log({ ...repo, depth: match ? Number(match[1]) : 10 })
     return commits.map(({ oid, commit }) => oid.slice(0, 7) + ' ' + commit.message.split('\n')[0])
   }
-  throw Error('Supported local Git commands: init, config, status, branch, switch, merge, stash, rev-parse, ls-files, log, diff, show, add, restore, commit')
+  throw Error('Supported local Git commands: init, config, status, branch, switch, merge, stash, reset, rev-parse, ls-files, log, diff, show, add, restore, commit')
 }
 
 async function initialize(dir, args, drive) {
@@ -450,12 +450,58 @@ async function planBranch(repo, current, request, pending, cmd, options, ref) {
 }
 
 // isomorphic-git writes into an overlay. Only the host can publish it after approval.
+async function planReset(repo, current, request, pending, options, ref) {
+  const args = options.slice()
+  const mode = args[0]?.startsWith('-') ? args.shift() : '--mixed'
+  if (!['--soft', '--mixed'].includes(mode) || args.length > 1 || args[0]?.startsWith('-')) {
+    throw Error('Expected git reset [--soft|--mixed] [commit]')
+  }
+  const meta = repo.dir + '/.git/'
+  await request(mode === '--soft' ? 'gitSoftReset' : 'gitMixedReset', meta + 'ORIG_HEAD')
+  const head = await resolveRef({ ...repo, ref })
+  const spec = args[0] ?? 'HEAD'
+  const base = spec.replace(/(?:~\d{1,2}|\^)$/, '')
+  let name = spec
+  if (!['HEAD', 'ORIG_HEAD'].includes(base) && !/^[0-9a-f]{7,40}$/.test(base)) {
+    const branch = base.replace(/^refs\/heads\//, '')
+    if (!(await listBranches(repo)).includes(branch)) throw Error('Unknown local branch: ' + base)
+    await request('gitWatch', meta + 'refs/heads/' + branch)
+    name = 'refs/heads/' + branch + spec.slice(base.length)
+  }
+  const target = await revision(repo, name)
+  // A full-length SHA can resolve without an object. Validate before planning any write.
+  await readCommit({ ...repo, oid: target })
+  if (mode === '--mixed') {
+    const paths = await walk({ ...repo, trees: [TREE({ ref: target }), STAGE()],
+      map: async (path, [entry, staged]) => {
+        if (path === '.') return
+        const types = await Promise.all([entry?.type(), staged?.type()])
+        if (types.every(type => !type || type === 'tree')) return
+        if (await entry?.oid() === await staged?.oid() && await entry?.mode() === await staged?.mode()) return
+        if (types.some(type => type && type !== 'blob') ||
+            [await entry?.mode(), await staged?.mode()].some(mode => mode && mode !== 0o100644) ||
+            path.split('/').some(p => !p || ['.', '..', '.git'].includes(p.toLowerCase())) || /[\\\x00-\x1f]/.test(path)) {
+          throw Error('Unsupported reset path or mode: ' + path)
+        }
+        return path
+      },
+    })
+    // Omit dir so the index is built from the commit, without reading working files.
+    for (const filepath of paths) {
+      await resetIndex({ fs: current.fs, cache: current.cache, gitdir: repo.dir + '/.git', ref: target, filepath })
+    }
+  }
+  pending.set(meta + 'ORIG_HEAD', Buffer.from(head + '\n'))
+  if (target !== head) pending.set(meta + ref, Buffer.from(target + '\n'))
+  return ''
+}
+
 async function planWrite(repo, args, request, drive, plan, cwd) {
   const { dir, fs: { promises: disk } } = repo
   const meta = dir + '/.git/'
   const pending = new Map()
   const [cmd, ...options] = args
-  const branching = ['branch', 'switch', 'checkout', 'merge', 'stash'].includes(cmd)
+  const branching = ['branch', 'switch', 'checkout', 'merge', 'stash', 'reset'].includes(cmd)
   let paths = options.slice()
   const staged = cmd === 'restore' && paths[0] === '--staged'
   if (staged) paths.shift()
@@ -494,7 +540,8 @@ async function planWrite(repo, args, request, drive, plan, cwd) {
   } }
   const current = { ...repo, fs }
   let stdout = ''
-  if (cmd === 'stash') stdout = await planStash(repo, current, request, pending, options, ref)
+  if (cmd === 'reset') stdout = await planReset(repo, current, request, pending, options, ref)
+  else if (cmd === 'stash') stdout = await planStash(repo, current, request, pending, options, ref)
   else if (branching) stdout = await planBranch(repo, current, request, pending, cmd, options, ref)
   else if (cmd === 'add') {
     const tracked = new Set(await listFiles(repo))
@@ -551,7 +598,7 @@ export function gitCommand(request, dirty, drive, plan) {
         return { exitCode: 0, stdout, stderr: '' }
       }
       if (args[0] === 'config') return await identity(repo, args.slice(1), plan, request)
-      if (plan && (['add', 'restore', 'commit', 'switch', 'checkout', 'merge', 'stash'].includes(args[0]) ||
+      if (plan && (['add', 'restore', 'commit', 'switch', 'checkout', 'merge', 'stash', 'reset'].includes(args[0]) ||
           (args[0] === 'branch' && args.length > 1 && args[1] !== '--show-current'))) {
         const stdout = await planWrite(repo, args, request, drive, plan, ctx.cwd)
         return { exitCode: 0, stdout, stderr: '' }

@@ -162,6 +162,38 @@ internal class JustBashVerification(private val test: Instrumentation) : AutoClo
             WorkspaceFiles.writeText(storage, "$dir/new.txt", "added\n")
             runGit("git add .")
             runGit("git commit -m 'feature'")
+            val tip = runGit("git rev-parse HEAD", "read-only")
+            check(runCatching { runGit("git reset --soft HEAD~1", "read-only") }.isFailure)
+            check(runCatching { execute(storage, path, "git reset --mixed HEAD~1", "ask") { false } }.isFailure)
+            check(!storage.exists("$dir/.git/ORIG_HEAD"))
+            check(runGit("git rev-parse HEAD", "read-only") == tip)
+            runGit("git reset --soft HEAD~1")
+            check(WorkspaceFiles.readText(storage, "$dir/.git/ORIG_HEAD") == tip)
+            check(runGit("git show :first.txt", "read-only") == "feature\n")
+            runGit("git reset --mixed HEAD")
+            check(runGit("git show :first.txt", "read-only") == "first\n")
+            check(WorkspaceFiles.readText(storage, path) == "feature\n")
+            check(WorkspaceFiles.readText(storage, "$dir/new.txt") == "added\n")
+            runGit("git reset " + tip.trim())
+            check(runGit("git status --short", "read-only") == "(no output)")
+            if (storage is LocalHomeStorage) {
+                val backup = WorkspaceFiles.readText(storage, "$dir/.git/ORIG_HEAD")
+                var failRef = true
+                val failing = object : WorkspaceStorage by storage {
+                    override fun write(path: String, writer: (java.io.OutputStream) -> Unit) {
+                        if (failRef && path == "$dir/.git/refs/heads/feature") {
+                            failRef = false
+                            error("Simulated reset failure")
+                        }
+                        storage.write(path, writer)
+                    }
+                }
+                val failed = runCatching { execute(failing, path, "git reset HEAD~1", "workspace-write") }
+                check(failed.exceptionOrNull()?.message == "Simulated reset failure")
+                check(runGit("git rev-parse HEAD", "read-only") == tip)
+                check(WorkspaceFiles.readText(storage, "$dir/.git/ORIG_HEAD") == backup)
+                check(runGit("git status --short", "read-only") == "(no output)")
+            }
             check(runCatching { execute(storage, path, "git switch main", "ask") { false } }.isFailure)
             check(WorkspaceFiles.readText(storage, path) == "feature\n")
             check(runCatching {
