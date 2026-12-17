@@ -1,3 +1,5 @@
+import { javascriptCommands } from './guest-js.mjs'
+import { pythonCommands } from './guest-python.mjs'
 import { gitCommand } from './git.mjs'
 import { Bash } from 'just-bash/browser'
 
@@ -22,7 +24,7 @@ const create = options => new Bash({
     maxSourceBytes: 524288, maxSubstitutionDepth: 16, maxExecDepth: 16 },
 })
 
-export async function runScript(request, { command, files, cwd = '/work', env = {} }) {
+export async function runScript(request, { command, files, cwd = '/work', env = {} }, assets = name => request('runtime', name)) {
   const drive = files ? null : workspace(request)
   const git = {}
   let state
@@ -34,7 +36,8 @@ export async function runScript(request, { command, files, cwd = '/work', env = 
     state = { cwd: ctx.cwd, env: Object.fromEntries(exported) }
     return { stdout: '', stderr: '', exitCode: 0 }
   } }
-  const sh = create({ cwd, env: { ...env, HOME: '/home/user' }, customCommands: drive ? [capture, gitCommand(request, drive.dirty, drive, git)] : [capture],
+  const sh = create({ cwd, env: { ...env, HOME: '/home/user' }, customCommands: drive ? [capture,
+    gitCommand(request, drive.dirty, drive, git), ...pythonCommands(drive, assets), ...javascriptCommands(drive)] : [capture],
     ...(drive ? { fs: drive.fs } : { files }) })
   const { exitCode, stdout, stderr } = await sh.exec(drive
     ? command + '\ncase $? in 0) ' + name + ';; *) exit "$?";; esac' : command)

@@ -107,6 +107,12 @@ Android Shell 默认关闭。开启后，模型可通过 `android_shell` 执行�
 
 此通道要求支持多进程的 Android WebView。脚本在没有 Android 桥的 Web Worker 内运行，禁用网络和设备文件直接访问。解释器设置了执行限制，未提供操作系统级独立内存配额。失败不会自动提权。完全权限使用原生 sh，普通受限命令仍使用下方的 Kotlin 通道。
 
+### 离线 Python 与 JavaScript
+
+在已授权的小目录中可以运行 `python3 脚本.py 参数`、`python -c 'print(6*7)'`、`node 脚本.js` 和 `js -e 'console.log(6*7)'`，也能通过管道传递 UTF-8 文本。脚本可以导入同一目录树下的 Python 模块、CommonJS 和 JSON。Python 使用随包提供的 CPython WebAssembly 与标准库。JavaScript 使用 QuickJS，`node` 提供常用的 `fs`、`path`、`process` 和 `console` 接口子集。不支持 npm、pip 安装、原生扩展、联网或启动系统进程。
+
+每次调用会复制当前目录树的 UTF-8 文本，限 768 项、8 MiB，跳过二进制、过大文件、`.git`、`node_modules`、`.venv` 等目录。文件很多时先 `cd` 到目标子目录。成功后按会话权限核对和写回变更，失败或拒绝审批不会保存。解释器需要支持 WebAssembly 的多进程 WebView，Python 还需要共享 WebAssembly 内存。
+
 ### 多文件写入恢复
 
 `write`、`edit`、`apply_patch`、受限 Bash 脚本和内置 Git 在写入前将原内容和目标摘要保存到应用私有的不备份目录，完成后删除。写入失败或取消时按相反顺序恢复已触及的文件和目录。进程中断后，下次访问相同授权目录时会核对未完成的记录，只有内容仍与记录相符才自动恢复。目录授权失效、仅可查看或文件被其他程序修改时停止，并提示核对。单次最多保留 32 MiB 的恢复数据，无法保证第三方存储服务的跨文件原子性。原生 sh 和外部程序的写入不受这套机制管理。

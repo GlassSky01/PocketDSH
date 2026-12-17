@@ -9,6 +9,8 @@ import android.os.SystemClock
 import android.util.Base64
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import org.json.JSONObject
 import org.json.JSONTokener
 import java.util.UUID
@@ -48,7 +50,6 @@ internal class ScriptWorker(private val context: Context, private val active: ()
         }
         await(acquired)
         if (renderer != null) return
-        val source = context.assets.open("shell/worker.js").use { Base64.encodeToString(it.readBytes(), Base64.NO_WRAP) }
         val loaded = CountDownLatch(1)
         post {
             check(WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROCESS) &&
@@ -63,48 +64,9 @@ internal class ScriptWorker(private val context: Context, private val active: ()
                 allowContentAccess = false
                 blockNetworkLoads = true
             }
-            web.webViewClient = LoaderClient(host, loaded)
-            web.loadDataWithBaseURL("https://${UUID.randomUUID()}.invalid/", """
-                <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; worker-src blob:; connect-src 'none'">
-                <script>
-                function decode(input) {
-                    if (Uint8Array.fromBase64) return Uint8Array.fromBase64(input)
-                    const ascii = atob(input)
-                    const bytes = new Uint8Array(ascii.length)
-                    for (let i = 0; i < bytes.length; i++) bytes[i] = ascii.charCodeAt(i)
-                    return bytes
-                }
-                const url = URL.createObjectURL(new Blob([decode('$source')],{type:'text/javascript'}))
-                const queue = []
-                let worker = null
-                function next(reply) {
-                    if (reply) worker.postMessage(JSON.parse(new TextDecoder().decode(decode(reply))))
-                    return queue.shift() || null
-                }
-                function run(input) {
-                    if (worker || queue.length) return 'busy'
-                    const current = worker = new Worker(url)
-                    const timer = setTimeout(()=>finish({error:'timeout'}),30000)
-                    function finish(value) {
-                        if (worker !== current) return
-                        clearTimeout(timer)
-                        current.terminate()
-                        worker = null
-                        queue.length = 0
-                        queue.push(JSON.stringify(value))
-                    }
-                    current.onerror = e=>finish({error:e.message || 'worker error'})
-                    current.onmessage = e=>{
-                        if (worker !== current) return
-                        if (!e.data.id) return finish(e.data)
-                        if (queue.length >= 256) return finish({error:'pending request limit'})
-                        queue.push(JSON.stringify(e.data))
-                    }
-                    current.postMessage(input)
-                    return 'started'
-                }
-                </script>
-            """.trimIndent(), "text/html", "utf-8", null)
+            val origin = "https://${UUID.randomUUID()}.invalid/"
+            web.webViewClient = LoaderClient(host, loaded, origin, context.assets)
+            web.loadUrl(origin + "loader.html")
         }
         await(loaded)
     }
@@ -170,7 +132,44 @@ internal class ScriptWorker(private val context: Context, private val active: ()
         }
     }
 
-    private class LoaderClient(private val host: Renderer, private val loaded: CountDownLatch) : WebViewClient() {
+    private class LoaderClient(
+        private val host: Renderer, private val loaded: CountDownLatch,
+        private val origin: String, private val assets: android.content.res.AssetManager
+    ) : WebViewClient() {
+        // All URLs, including subresources, terminate here. No file/content URLs
+        // or addJavascriptInterface are needed to load the offline interpreters.
+        override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse {
+            val url = request.url.toString()
+            val name = url.removePrefix(origin)
+            val mime = when (name) {
+                "loader.html" -> "text/html"
+                "worker.js" -> "text/javascript"
+                "python.wasm" -> "application/wasm"
+                "python315.zip" -> "application/zip"
+                else -> null
+            }
+            if (mime == null || url != origin + name || request.method != "GET") {
+                return WebResourceResponse("text/plain", "UTF-8", 403, "Blocked", emptyMap(), null)
+            }
+            return WebResourceResponse(mime, if (mime.startsWith("text/")) "UTF-8" else null, 200, "OK", mapOf(
+                "Content-Security-Policy" to "default-src 'none'; script-src 'unsafe-inline' 'wasm-unsafe-eval'; " +
+                    "worker-src blob:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'",
+                "Cross-Origin-Opener-Policy" to "same-origin",
+                "Cross-Origin-Embedder-Policy" to "require-corp",
+                "Cache-Control" to "no-store",
+                "X-Content-Type-Options" to "nosniff"
+            ), assets.open("shell/$name"))
+        }
+
+        override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest) = true
+
+        override fun onReceivedError(view: WebView, request: WebResourceRequest, error: android.webkit.WebResourceError) {
+            if (request.isForMainFrame) {
+                host.error?.set(IllegalStateException("Cannot load local shell: ${error.description}"))
+                loaded.countDown()
+            }
+        }
+
         override fun onRenderProcessGone(view: WebView, detail: android.webkit.RenderProcessGoneDetail): Boolean {
             host.error?.set(IllegalStateException("Bash renderer stopped."))
             host.error = null

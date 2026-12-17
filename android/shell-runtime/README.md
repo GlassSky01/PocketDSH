@@ -4,6 +4,8 @@ Gradle 将 worker.mjs 及 just-bash 的许可证打包到应用 assets/shell。�
 
 加载器空闲 60 秒后释放。每条脚本独立创建 Worker 和内存文件系统，执行异常或取消时销毁加载器。脚本执行限时 30 秒，文件服务最多往返 2,048 次，共 32,768 项操作，普通目录和消息累计上限 12 MiB，文本快照上限 8 MiB，单个文件最多 2 MiB，最多 96 项变更、4 MiB 写回。这些限制不等同于系统级内存配额。
 
+静态加载页通过 [WebView 本地资源拦截](https://developer.android.com/develop/ui/views/layout/webapps/load-local-content) 读取 APK 内的 worker.js。每次加载使用单独的随机域名，只允许四个本地路径，禁用 WebView 联网。调用 Python 时按需加载 [CPython WASM](https://www.npmjs.com/package/@webpodjs/tool-cpython) 和标准库，使用 [WASI](https://github.com/bjorn3/browser_wasi_shim) 提供内存文件系统。JavaScript 命令由 [QuickJS](https://github.com/justjake/quickjs-emscripten) 执行。解释器只接收当前目录的文本副本，写回与其它脚本共用审批和版本核验。
+
 ## 复测
 
 使用 Node 24、Android SDK 和已解锁的测试模拟器。在仓库根目录执行下列 PowerShell 命令。
@@ -17,6 +19,7 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 adb install -r app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
 adb shell am instrument -w -e justBash true app.pocketdsh.test/app.pocketdsh.WorkspaceLockVerification
 adb shell am instrument -w -e justBash true -e workspaceOnly true app.pocketdsh.test/app.pocketdsh.WorkspaceLockVerification
+adb shell am instrument -w -e guests true app.pocketdsh.test/app.pocketdsh.WorkspaceLockVerification
 adb shell am instrument -w -e gitScale true app.pocketdsh.test/app.pocketdsh.WorkspaceLockVerification
 ```
 

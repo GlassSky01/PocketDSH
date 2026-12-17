@@ -60,7 +60,7 @@ internal class ScriptSnapshot(
                     require(relative.isNotEmpty())
                     git.request(op, key, name)
                 }
-                "read", "directory" -> {
+                "read", "readOptional", "directory" -> {
                     require(relative.isNotEmpty() && (key in targets || targets.size < 1024))
                     require(targets.keys.none { it != key && it.equals(key, true) }) { "Ambiguous paths." }
                     val entry = targets.getOrPut(key) {
@@ -69,7 +69,13 @@ internal class ScriptSnapshot(
                             val children = if (files.reader(file.root).exists(file.path)) files.list(name) else null
                             return@getOrPut Entry(file, if (children == null) null else "", true, children)
                         }
-                        val text = files.scriptText(file)
+                        val text = try {
+                            files.scriptText(file)
+                        } catch (e: Exception) {
+                            if (op == "readOptional" && (e is WorkspaceFiles.BinaryContent || e is WorkspaceFiles.TextTooLarge ||
+                                e is java.nio.charset.CharacterCodingException)) return false
+                            throw e
+                        }
                         total += text?.toByteArray()?.size ?: 0
                         require(total <= 8_388_608) { "[limit] Snapshot exceeds 8 MiB." }
                         Entry(file, text)
@@ -84,10 +90,10 @@ internal class ScriptSnapshot(
             return response
         }
         val result = ScriptWorker(context, active).execute(input) { op, key ->
-            if (op == "gitHashBatch" || op == "listBatch" || op == "readBatch") {
+            if (op == "gitHashBatch" || op == "listBatch" || op == "readBatch" || op == "readOptionalBatch") {
                 require(key.length <= 524_288)
                 val paths = JSONArray(key)
-                val limit = when (op) { "listBatch" -> 16; "readBatch" -> 8; else -> 64 }
+                val limit = when (op) { "listBatch" -> 16; "readBatch", "readOptionalBatch" -> 8; else -> 64 }
                 require(paths.length() in 1..limit)
                 JSONArray().apply {
                     for (i in 0 until paths.length()) put(resolve(op.removeSuffix("Batch"), paths.getString(i)))

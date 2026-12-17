@@ -11,8 +11,8 @@ export function fileBroker(send) {
     while (backlog.length && active.size < 8) {
       const first = backlog.shift()
       const batch = [first]
-      if (first.op === 'gitHash' || first.op === 'list' || first.op === 'read') {
-        const limit = first.op === 'list' ? 16 : first.op === 'read' ? 8 : 64
+      if (first.op === 'gitHash' || first.op === 'list' || first.op === 'read' || first.op === 'readOptional') {
+        const limit = first.op === 'list' ? 16 : first.op.startsWith('read') ? 8 : 64
         while (batch.length < limit && backlog[0]?.op === first.op) {
           batch.push(backlog.shift())
         }

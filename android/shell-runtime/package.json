@@ -1,1 +1,1 @@
-{"private":true,"dependencies":{"buffer":"6.0.3","diff":"8.0.4","diff3":"0.0.3","esbuild":"^0.28.2","isomorphic-git":"1.45.14","just-bash":"^3.6.4"}}
+{"private":true,"dependencies":{"@bjorn3/browser_wasi_shim":"0.4.2","@jitl/quickjs-singlefile-browser-release-sync":"0.32.0","@webpodjs/tool-cpython":"3.15.2-wp.6","buffer":"6.0.3","diff":"8.0.4","diff3":"0.0.3","esbuild":"^0.28.2","isomorphic-git":"1.45.14","just-bash":"^3.6.4","quickjs-emscripten-core":"0.32.0"}}

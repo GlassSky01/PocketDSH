@@ -349,7 +349,7 @@ internal class AndroidShell(
 
     companion object {
         private val directorySyntax = Regex("""(?:^|[;|&]\s*)\s*(?:rmdir\b|rm\s+-[a-zA-Z]*[rR])|^\s*mv\s""")
-        private val scriptSyntax = Regex("""(?m)(?:^|[;|&])\s*(?:(?:git|for|while|until|if|case|function|printf|read|test|true|false|exit|break|continue|bash|sh|source|stat|fgrep|egrep|rg|comm|paste|rev|nl|fold|expand|unexpand|strings|split|column|join|tee|basename|dirname|du|env|printenv|alias|unalias|history|xargs|yes|jq|base64|date|sleep|timeout|time|seq|expr|md5sum|sha1sum|sha256sum|file|help|which|tac|hostname|whoami|od|readlink|set|shift|return|trap|local|declare|mapfile|readarray|getopts|pushd|popd|dirs|type|command|umask)\b|\.\s|[^\s;|&]+\.(?:ba)?sh\b|[a-zA-Z_]\w*(?:=|\s*\(\))|\[)|[\n`<]|\$\(|\$\{[^}]*[:#%/^]|\(\(""")
+        private val scriptSyntax = Regex("""(?m)(?:^|[;|&])\s*(?:(?:python3?|node|js|js-exec|git|for|while|until|if|case|function|printf|read|test|true|false|exit|break|continue|bash|sh|source|stat|fgrep|egrep|rg|comm|paste|rev|nl|fold|expand|unexpand|strings|split|column|join|tee|basename|dirname|du|env|printenv|alias|unalias|history|xargs|yes|jq|base64|date|sleep|timeout|time|seq|expr|md5sum|sha1sum|sha256sum|file|help|which|tac|hostname|whoami|od|readlink|set|shift|return|trap|local|declare|mapfile|readarray|getopts|pushd|popd|dirs|type|command|umask)\b|\.\s|[^\s;|&]+\.(?:ba)?sh\b|[a-zA-Z_]\w*(?:=|\s*\(\))|\[)|[\n`<]|\$\(|\$\{[^}]*[:#%/^]|\(\(""")
         private val filterWorkers = ToolDeadline("filter", "All isolated filter workers are busy.")
         private val restrictedWorkers = Executors.newFixedThreadPool(8) { task ->
             Thread(task, "PocketDSH-restricted").apply { isDaemon = true }

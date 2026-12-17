@@ -534,6 +534,44 @@ internal class JustBashVerification(private val test: Instrumentation) : AutoClo
         }
     }
 
+    fun verifyGuests(): String {
+        val dir = File(context.cacheDir, session).apply { check(mkdir()) }
+        val storage = LocalHomeStorage(dir)
+        val start = SystemClock.elapsedRealtime()
+        val note = File(dir, "note.md").apply { writeText("中文") }
+        val binary = File(dir, "binary.bin").apply { writeBytes(byteArrayOf(0, 1, 2)) }
+        fun script(command: String) = execute(storage, note.name, command, "read-only")
+        fun expect(command: String, expected: String) {
+            val result = script(command)
+            check(result == expected) { "Result '$result' for $command" }
+        }
+        try {
+            File(dir, "helper.js").writeText("module.exports = require('fs').readFileSync('note.md')")
+            File(dir, "helper.py").writeText("from pathlib import Path\nvalue = Path('note.md').read_text()\n")
+            expect("node -e 'console.log(require(\"./helper\"),typeof fetch)'", "中文 undefined\n")
+            val loaded = SystemClock.elapsedRealtime() - start
+            expect("python -c 'import helper; print(helper.value)'", "中文\n")
+            val python = SystemClock.elapsedRealtime() - start - loaded
+            expect("printf '一' | python3 -c 'import sys; print(sys.stdin.read()+\"二\")' | " +
+                "js -e 'console.log(require(\"fs\").readFileSync(0).trim())'", "一二\n")
+            val update = "python3 -c 'open(\"note.md\",\"w\").write(\"已修改\")'"
+            check(runCatching { script(update) }.exceptionOrNull()?.message?.contains("Read-only") == true)
+            check(runCatching { execute(storage, note.name, update, "ask") { false } }
+                .exceptionOrNull()?.message?.contains("rejected") == true)
+            check(note.readText() == "中文")
+            execute(storage, note.name, update, "ask") { true }
+            check(note.readText() == "已修改")
+            val bad = "node -e 'require(\"fs\").writeFileSync(\"binary.bin\",\"bad\")'"
+            check(runCatching { execute(storage, note.name, bad, "workspace-write") }
+                .exceptionOrNull()?.message?.contains("skipped file") == true)
+            check(binary.readBytes().contentEquals(byteArrayOf(0, 1, 2)))
+            check(runCatching { script("python -c 'open(\"/system/build.prop\")'") }.isFailure)
+            return "PASS: guest scripts, imports, UTF-8 pipeline, permissions and skipped files. JS cold $loaded ms, Python $python ms.\n"
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
     fun verifyReplay(): String {
         val dir = File(test.targetContext.cacheDir, session).apply { check(mkdir()) }
         val storage = LocalHomeStorage(dir)

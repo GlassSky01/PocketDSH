@@ -1,0 +1,58 @@
+<!doctype html>
+<meta charset="UTF-8">
+<script>
+'use strict'
+function decode(input) {
+  if (Uint8Array.fromBase64) return Uint8Array.fromBase64(input)
+  const ascii = atob(input)
+  const bytes = new Uint8Array(ascii.length)
+  for (let i = 0; i < bytes.length; i++) bytes[i] = ascii.charCodeAt(i)
+  return bytes
+}
+
+async function asset(name) {
+  const response = await fetch(name, { credentials: 'omit', cache: 'no-store', redirect: 'error' })
+  if (!response.ok) throw Error('Missing runtime ' + name)
+  return response.arrayBuffer()
+}
+const source = asset('worker.js').then(data => URL.createObjectURL(new Blob([data], { type: 'text/javascript' })))
+const queue = []
+let worker = null
+function next(reply) {
+  if (reply) worker.postMessage(JSON.parse(new TextDecoder().decode(decode(reply))))
+  return queue.shift() || null
+}
+function run(input) {
+  if (worker || queue.length) return 'busy'
+  let current = null
+  const timer = setTimeout(() => finish({ error: 'timeout' }), 30000)
+  function finish(value) {
+    if (worker !== current) return
+    clearTimeout(timer)
+    current?.terminate()
+    worker = null
+    queue.length = 0
+    queue.push(JSON.stringify(value))
+  }
+  source.then(url => {
+    current = worker = new Worker(url)
+    current.onerror = e => finish({ error: e.message || 'worker error' })
+    current.onmessage = e => {
+      if (worker !== current) return
+      const { id, op, path } = e.data
+      if (!id) return finish(e.data)
+      if (op === 'runtime') {
+        if (path !== 'python.wasm' && path !== 'python315.zip') return finish({ error: 'Unknown runtime' })
+        asset(path).then(value => {
+          if (worker === current) current.postMessage({ id, value }, [value])
+        }).catch(error => finish({ error: error.message }))
+        return
+      }
+      if (queue.length >= 256) return finish({ error: 'pending request limit' })
+      queue.push(JSON.stringify(e.data))
+    }
+    current.postMessage(input)
+  }).catch(error => finish({ error: error.message }))
+  return 'started'
+}
+</script>

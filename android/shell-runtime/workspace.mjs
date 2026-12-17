@@ -138,6 +138,17 @@ export function workspace(request) {
   })
   return {
     fs,
+    async guestText(path) {
+      if (!mapped(path) || dirs.has(path)) throw Error('Not a granted input')
+      if (!originals.has(path)) {
+        const value = await request('readOptional', path)
+        if (typeof value !== 'string') return null
+        originals.set(path, Promise.resolve(value))
+        memory.writeFileSync(path, value)
+        if (/\.(?:ba)?sh$/.test(path)) await memory.chmod(path, 0o755)
+      }
+      return memory.readFile(path, 'utf8')
+    },
     dirty: () => changed.size > 0 || directoryChanges.size > 0,
     async changes() {
       if (failure) throw failure
