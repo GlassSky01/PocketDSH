@@ -361,12 +361,10 @@ internal class GitSnapshot(private val files: ShellFiles, private val active: ()
         }
     }
 
-    fun publish(observe: (String, String?) -> Unit, record: ChangeRecorder) {
+    fun publish(batch: WorkspaceTransaction, observe: (String, String?) -> Unit, record: ChangeRecorder) {
         if (!hasChanges) return
         val root = checkNotNull(meta)
         val original = inputs.values.associate { it.file to it.before }
-        val touched = mutableListOf<ShellPath>()
-        val created = mutableListOf<ShellPath>()
         fun order(file: ShellPath) = when {
             stash && file.path == root.path + "/refs/stash" -> if (saving) 2 else 4
             stash && file.path == root.path + "/logs/refs/stash" -> if (saving) 1 else 3
@@ -376,38 +374,12 @@ internal class GitSnapshot(private val files: ShellFiles, private val active: ()
             file.path.startsWith(root.path + "/refs/") -> 1
             else -> 0
         }
-        try {
-            for ((file, data) in writes.entries.sortedBy { order(it.key) }) {
-                active()
-                val storage = file.root
-                val parent = file.path.substringBeforeLast('/', "")
-                if (parent.isNotEmpty() && !storage.exists(parent)) {
-                    val parts = workspacePath(parent)
-                    for (i in parts.indices) {
-                        val dir = parts.take(i + 1).joinToString("/")
-                        if (!storage.exists(dir)) {
-                            check(storage.createFolder(dir) == dir)
-                            created.add(file.copy(path = dir))
-                        }
-                    }
-                }
-                check(original[file].contentEquals(read(file))) { "Git destination changed: " + file.label }
-                active()
-                touched.add(file)
-                if (data == null) storage.deleteFile(file.path)
-                else storage.write(file.path) { it.write(data) }
-            }
-        } catch (e: Exception) {
-            // Providers can truncate on open. Restore only paths touched by this operation.
-            for (file in touched.asReversed()) runCatching {
-                val before = original[file]
-                if (before != null) file.root.write(file.path) { it.write(before) }
-                else if (file.root.exists(file.path)) file.root.deleteFile(file.path)
-            }.onFailure { e.addSuppressed(it) }
-            for (folder in created.asReversed()) runCatching { folder.root.deleteFolder(folder.path, false) }
-            if (e.suppressed.isNotEmpty()) throw IllegalStateException("Git rollback incomplete. Check repository state.", e)
-            throw e
+        for ((file, data) in writes.entries.sortedBy { order(it.key) }) {
+            active()
+            if (data != null) batch.parents(file)
+            batch.put(file, original[file], data)
         }
+        batch.commit()
         for (key in checkout) {
             val input = inputs.getValue(key)
             val after = version(writes[input.file])

@@ -222,43 +222,34 @@ internal fun planPatch(input: String, resolve: (String) -> String = { it },
     return plan
 }
 
-internal fun executePatch(plan: List<PatchOperation>, apply: (TextChange) -> Unit,
-                          unchanged: (TextChange) -> Boolean): String {
+internal fun executePatch(plan: List<PatchOperation>, batch: WorkspaceTransaction,
+                          apply: (List<TextChange>, WorkspaceTransaction) -> Unit): String {
     if (plan.isEmpty()) return "Success. No operations in patch."
-    for ((index, op) in plan.withIndex()) {
-        for ((part, change) in op.changes.withIndex()) {
-            try {
-                apply(change)
-            } catch (error: Exception) {
-                if (error is java.util.concurrent.CancellationException || error is InterruptedException) throw error
-                val known = runCatching { unchanged(change) }.getOrDefault(false)
-                val message = buildString {
-                    appendLine("Patch stopped after $index of " + plan.size + " operations.")
-                    if (index > 0) appendLine("Completed:\n" + plan.take(index).summaries())
-                    appendLine(if (known) "Failed:" else "Outcome unknown:")
-                    appendLine(op.describe() + ": " + (error.message ?: "FS_IO_ERROR"))
-                    if (part > 0) appendLine("  Destination " + op.destination + " was written.")
-                    if (!known) appendLine("Re-read the affected files before retrying.")
-                    if (index < plan.lastIndex) {
-                        appendLine("Not executed:")
-                        plan.drop(index + 1).forEach { appendLine(it.describe()) }
-                    }
-                }
-                val diagnostics = JSONArray()
-                plan.forEachIndexed { n, item ->
-                    val status = when {
-                        n < index -> "completed"
-                        n > index -> "skipped"
-                        known -> "failed"
-                        else -> "unknown"
-                    }
-                    val entry = item.diagnostic(status, error.message.takeIf { n == index })
-                    if (n == index && part > 0) entry.put("destinationWritten", true)
-                    diagnostics.put(entry)
-                }
-                throw PatchFailure(message.trimEnd(), diagnostics, error)
+    // Resolve chains on one path into one publication and one observed version.
+    val combined = linkedMapOf<String, TextChange>()
+    for (op in plan) for (change in op.changes) {
+        val previous = combined[change.path]
+        combined[change.path] = previous?.copy(after = change.after) ?: change
+    }
+    try {
+        apply(combined.values.filter { it.before != it.after }, batch)
+    } catch (failure: Exception) {
+        if (failure is java.util.concurrent.CancellationException || failure is InterruptedException) throw failure
+        val index = plan.indexOfFirst { op -> op.changes.any { it.path == batch.destination } }.coerceAtLeast(0)
+        val diagnostics = JSONArray()
+        plan.forEachIndexed { n, op ->
+            val status = when {
+                n > index -> "skipped"
+                batch.incomplete -> "unknown"
+                n == index -> "failed"
+                else -> "rolled_back"
             }
+            diagnostics.put(op.diagnostic(status, failure.message.takeIf { n == index }))
         }
+        val outcome = if (batch.incomplete) "Recovery incomplete. Check affected paths before retrying."
+            else "No patch changes retained."
+        throw PatchFailure("Patch failed at " + plan[index].describe() + ": " +
+            (failure.message ?: "FS_IO_ERROR") + "\n" + outcome, diagnostics, failure)
     }
     return "Success. Updated the following files:\n" + plan.summaries()
 }

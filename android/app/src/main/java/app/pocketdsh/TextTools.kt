@@ -5,7 +5,7 @@ import org.json.JSONObject
 import java.security.MessageDigest
 
 internal class TextTools(private val workspace: WorkspaceStorage?, private val home: WorkspaceStorage?,
-                         private val searchTimeoutMs: Long = 30_000, observation: JSONObject? = null,
+                         private val recovery: java.io.File, private val searchTimeoutMs: Long = 30_000, observation: JSONObject? = null,
                          private val active: () -> Unit) {
     private val observed = FileObservations.open(observation, workspace, home)
 
@@ -24,7 +24,7 @@ internal class TextTools(private val workspace: WorkspaceStorage?, private val h
         "edit" to ("file_path old_string new_string replace_all?" to "Reuse a prior read in this branch if unchanged, otherwise read first. Replace unique literal text, or set replace_all to replace all matches."),
         "glob" to ("pattern path?" to "Find files by glob, e.g. **/*.kt. Optional path is a directory."),
         "grep" to ("pattern path? include?" to "Find numbered lines by regular expression. Use ripgrep-compatible syntax. path is a file or directory; include is a glob."),
-        "apply_patch" to ("input" to "Read existing files first. Wrap in *** Begin Patch and *** End Patch. Use *** Add File: path with + lines, *** Delete File: path, or *** Update File: path with optional *** Move to: path and at least one hunk, including for moves; @@ marks hunks (space context, - removed, + added). Prior reads in this branch carry over. Preflighted, but I/O failures may leave earlier changes applied.")
+        "apply_patch" to ("input" to "Read existing files first. Wrap in *** Begin Patch and *** End Patch. Use *** Add File: path with + lines, *** Delete File: path, or *** Update File: path with optional *** Move to: path and at least one hunk, including for moves; @@ marks hunks (space context, - removed, + added). Prior reads in this branch carry over. Preflighted and journaled. Failed operations are rolled back. If recovery is incomplete, stop and verify affected files.")
     )
     fun handles(name: String) = name in specs
     fun declarations(openAI: Boolean, allowWrites: Boolean = true) = specs.mapNotNull { (name, spec) ->
@@ -127,34 +127,23 @@ internal class TextTools(private val workspace: WorkspaceStorage?, private val h
                     if (parent.isNotEmpty() && file.root.exists(parent)) file.root.listFolder(parent)
                 }
             }
-            fun commit(change: TextChange) {
-                active()
-                val file = target(change.path)
-                check(current(file) == change.before) { "FS_CHANGED: ${file.label}" }
-                if (change.after == null) {
-                    file.root.deleteFile(file.path)
-                    observed[file.label] = null
-                } else {
-                    if (change.before == null) {
-                        val missing = mutableListOf<String>()
-                        var parent = file.path.substringBeforeLast('/', "")
-                        while (parent.isNotEmpty() && !file.root.exists(parent)) {
-                            active()
-                            missing.add(parent)
-                            parent = parent.substringBeforeLast('/', "")
-                        }
-                        for (dir in missing.asReversed()) {
-                            active()
-                            check(file.root.createFolder(dir) == dir) { "FS_IO_ERROR: provider renamed $dir" }
-                        }
-                    }
-                    WorkspaceFiles.writeText(file.root, file.path, change.after, maxBytes = MAX_BYTES,
-                        checkPrevious = { check(it == change.before) { "FS_CHANGED: " + file.label } })
-                    observed[file.label] = digest(change.after)
+            fun commit(changes: List<TextChange>, batch: WorkspaceTransaction) {
+                for (change in changes) {
+                    active()
+                    val file = target(change.path)
+                    check(current(file) == change.before) { "FS_CHANGED: " + file.label }
+                    val path = ShellPath(file.root, file.path, file.label)
+                    if (change.after != null) batch.parents(path)
+                    batch.put(path, change.before?.toByteArray(), change.after?.toByteArray())
                 }
-                touch(file.label)
-                record(file.label, change.before.version(), change.after.version())
+                batch.commit()
+                for (change in changes) {
+                    observe(change.path, change.after)
+                    touch(change.path)
+                    record(change.path, change.before.version(), change.after.version())
+                }
             }
+            val batch = WorkspaceTransaction(recovery, active)
             if (name == "apply_patch") {
                 var root: WorkspaceStorage? = null
                 val plan = planPatch(args.getString("input"), resolve = { raw ->
@@ -163,9 +152,7 @@ internal class TextTools(private val workspace: WorkspaceStorage?, private val h
                     root = file.root
                     file.label
                 }, validate = ::validate) { current(target(it)) }
-                return@synchronized executePatch(plan, ::commit) { change ->
-                    current(target(change.path)) == change.before
-                }
+                return@synchronized executePatch(plan, batch, ::commit)
             }
             val path = args.getString("file_path")
             val before = current(target(path))
@@ -191,7 +178,7 @@ internal class TextTools(private val workspace: WorkspaceStorage?, private val h
             }
             val change = TextChange(target(path).label, before, after)
             validate(change)
-            commit(change)
+            commit(listOf(change), batch)
             val label = change.path
             when (name) {
                 "edit" -> if (args.opt("replace_all") == true) "The file $label has been updated. All occurrences were successfully replaced."

@@ -51,7 +51,7 @@ internal object StreamRequests {
                 AndroidShell.acquire(session, cwd, appContext)
             } else null
             val assets = appContext.assets
-            WorkspaceRun(storage, sharedStorage, File(logs, "$id.jsonl"), it, home, shell) {
+            WorkspaceRun(storage, sharedStorage, File(logs, "$id.jsonl"), it, home, shell, File(context.noBackupFilesDir, "file-transactions")) {
                 assets.open("skills/pocketdsh-doc/README.md").bufferedReader().use { reader -> reader.readText() }
             }
         }
@@ -145,6 +145,7 @@ internal object StreamRequests {
         val options: JSONObject,
         val home: WorkspaceStorage?,
         val shell: AndroidShell?,
+        val recovery: File,
         val documentation: () -> String,
     )
 
@@ -236,8 +237,14 @@ internal object StreamRequests {
         }
 
         private fun runWorkspace(run: WorkspaceRun): Boolean {
+            try {
+                WorkspaceTransaction.recover(run.recovery, run.storage, run.home,
+                    run.options.optString("filePolicy") != "read-only")
+            } catch (failure: Exception) {
+                throw WorkspaceStreamError("Interrupted file changes need recovery. " + failure.message.orEmpty())
+            }
             val shared = if (run.sharedStorage) SharedStorageFiles(::ensureActive) else null
-            val agent = WorkspaceAgent(run.storage, shared, run.journal, run.options, ::ensureActive, ::exchange, ::streamTurn, run.home, questions, run.documentation, run.shell)
+            val agent = WorkspaceAgent(run.storage, shared, run.journal, run.options, ::ensureActive, ::exchange, ::streamTurn, run.home, questions, run.documentation, run.shell, run.recovery)
             val observers = listOfNotNull(run.storage, run.home).filterIsInstance<DocumentWorkspaceStorage>()
                 .mapNotNull { runCatching { it.watchChanges(agent::invalidateSkills) }.getOrNull() }
             val error = try {

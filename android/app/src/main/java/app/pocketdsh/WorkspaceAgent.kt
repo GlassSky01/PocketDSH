@@ -18,6 +18,7 @@ internal class WorkspaceAgent(
     private val questions: UserQuestions? = null,
     private val documentation: (() -> String)? = null,
     private val shell: AndroidShell? = null,
+    private val recovery: File = File(journal.parentFile, "transactions"),
 ) {
     private val filePolicy = options.optString("filePolicy", "workspace-write").also {
         require(it in setOf("workspace-write", "ask", "read-only", "request-write", ShellJobs.FULL_ACCESS))
@@ -82,7 +83,7 @@ internal class WorkspaceAgent(
             }
         }
         val web = WorkspaceWeb(ensureActive, exchange)
-        val textTools = TextTools(storage, home, options.optLong("searchTimeoutMs", 30_000).coerceIn(1, 300_000),
+        val textTools = TextTools(storage, home, recovery, options.optLong("searchTimeoutMs", 30_000).coerceIn(1, 300_000),
             options.optJSONObject("fileObservation"), ensureActive)
         if (storage != null || home != null) textTools.declarations(openAI, filePolicy != "read-only").forEach(existing::put)
         val imageEnabled = options.optBoolean("imageInput") && (storage != null || home != null)

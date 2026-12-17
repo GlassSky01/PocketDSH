@@ -266,7 +266,7 @@ const readPatchDiagnostic = (value: unknown): import('./types.js').PatchDiagnost
   }
   const { index, patchLine, kind, path, status } = value
   if (status !== 'refused' && status !== 'completed' && status !== 'skipped' &&
-      status !== 'failed' && status !== 'unknown') {
+      status !== 'rolled_back' && status !== 'failed' && status !== 'unknown') {
     return undefined
   }
   return { index, patchLine, kind, path, status,

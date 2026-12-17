@@ -243,7 +243,7 @@ export type PatchDiagnostic = {
   kind: string
   path: string
   destination?: string
-  status: 'refused' | 'completed' | 'skipped' | 'failed' | 'unknown'
+  status: 'refused' | 'completed' | 'rolled_back' | 'skipped' | 'failed' | 'unknown'
   message?: string
   destinationWritten?: boolean
 }

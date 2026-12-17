@@ -15,6 +15,8 @@ internal class ScriptSnapshot(
     fun execute(active: () -> Unit, approve: (JSONObject) -> Boolean, record: ChangeRecorder): WorkspaceMcp.Result {
         val command = args.get("command") as String
         require(command.isNotBlank() && command.length <= 16384 && '\u0000' !in command)
+        val recovery = java.io.File(context.noBackupFilesDir, "file-transactions")
+        WorkspaceTransaction.recover(recovery, workspace, home, policy != "read-only")
         val files = ShellFiles(workspace, home, ShellState(), policy != "read-only", active, observe, record)
         val targets = mutableMapOf<String, Entry>()
         val cwd = when {
@@ -160,24 +162,24 @@ internal class ScriptSnapshot(
                     } else check(files.prior(file) == entry.before) { "File changed during script: " + file.label }
                 }
                 files.endReadPhase()
-                git.publish(observe, record)
-                val folders = changes.keys.filter { it.folder }.sortedBy { it.file.path.length }
-                for (entry in folders) if (changes[entry] != null) {
-                    active()
-                    val file = entry.file
-                    check(file.root.createFolder(file.path) == file.path) { "Provider renamed folder: " + file.label }
-                    record(file.label + "/", WorkspaceChanges.Version.Missing, WorkspaceChanges.Version.Text(""))
-                }
-                for ((entry, after) in changes.entries.sortedBy { it.value == null }) {
-                    if (entry.folder) continue
-                    if (after == null) files.remove(entry.file, checkNotNull(entry.before))
-                    else files.save(entry.file, entry.before, after)
-                }
-                for (entry in folders.asReversed()) if (changes[entry] == null) {
-                    active()
-                    val file = entry.file
-                    file.root.deleteFolder(file.path, false)
-                    record(file.label + "/", WorkspaceChanges.Version.Text(""), WorkspaceChanges.Version.Missing)
+                val batch = WorkspaceTransaction(recovery, active)
+                if (git.hasChanges) git.publish(batch, observe, record)
+                if (changes.isNotEmpty()) {
+                    val folders = changes.keys.filter { it.folder }.sortedBy { it.file.path.length }
+                    val ordered = folders.filter { changes[it] != null } +
+                        changes.keys.filterNot { it.folder }.sortedBy { changes[it] == null } +
+                        folders.asReversed().filter { changes[it] == null }
+                    for (entry in ordered) {
+                        batch.put(entry.file, entry.before?.toByteArray(), changes[entry]?.toByteArray(), entry.folder)
+                    }
+                    batch.commit()
+                    for (entry in ordered) {
+                        val after = changes[entry]
+                        if (!entry.folder) observe(entry.file.label, after)
+                        record(entry.file.label + if (entry.folder) "/" else "",
+                            entry.before?.let { WorkspaceChanges.Version.Text(it) } ?: WorkspaceChanges.Version.Missing,
+                            after?.let { WorkspaceChanges.Version.Text(it) } ?: WorkspaceChanges.Version.Missing)
+                    }
                 }
             }
         }

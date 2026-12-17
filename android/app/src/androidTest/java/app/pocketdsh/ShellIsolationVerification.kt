@@ -23,7 +23,7 @@ private fun verifyBroker(context: Context) {
     file.writeText("old data\nline two\n")
     val marker = File(home, "secret").apply { writeText("global") }
     var reviews = 0
-    val tools = TextTools(LocalHomeStorage(dir), LocalHomeStorage(home), active = {})
+    val tools = TextTools(LocalHomeStorage(dir), LocalHomeStorage(home), File(context.cacheDir, "test-transactions"), active = {})
     val changes = WorkspaceChanges(File(context.cacheDir, "shell-verification"))
     val recorded = mutableListOf<String>()
     fun run(cmd: String, policy: String = "read-only", approve: Boolean = false, background: Boolean = false,

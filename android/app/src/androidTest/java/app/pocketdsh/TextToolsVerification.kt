@@ -6,7 +6,8 @@ import org.json.JSONObject
 internal fun verifyTextTools(cache: File) {
     val directory = File(cache, "tools").apply { check(mkdir()) }
     val root = LocalHomeStorage(directory)
-    val tools = TextTools(root, null) {}
+    val recovery = File(cache, "test-transactions")
+    val tools = TextTools(root, null, recovery) {}
     val changed = mutableListOf<String>()
     fun call(name: String, vararg fields: Pair<String, Any>): String =
         tools.call(name, JSONObject(mapOf(*fields)), {}, { path, _, _ -> changed.add(path) })
@@ -134,7 +135,7 @@ internal fun verifyTextTools(cache: File) {
     note.writeText("different")
     check(call("grep", "pattern" to sentence) == "No matches found")
     fun turn(id: String, parent: String = "", session: String = "one", storage: WorkspaceStorage = root) =
-        TextTools(storage, null, observation = JSONObject().put("session", session).put("reply", id)
+        TextTools(storage, null, recovery, observation = JSONObject().put("session", session).put("reply", id)
             .put("parent", parent)) {}
     fun TextTools.invokeTool(name: String, path: String, content: String? = null) =
         call(name, JSONObject().put("file_path", path).put("content", content), {}, { _, _, _ -> })
@@ -197,9 +198,12 @@ internal fun verifyTextTools(cache: File) {
     patch("*** Delete File: chain.txt\n*** Add File: chain.txt\n+again")
     check(chain.readText() == "again\n")
     val broken = object : WorkspaceStorage by root {
-        override fun deleteFile(path: String) = error("fixture deletion failed")
+        override fun deleteFile(path: String) {
+            if (path == "chain.txt") error("fixture deletion failed")
+            root.deleteFile(path)
+        }
     }
-    val mover = TextTools(broken, null) {}
+    val mover = TextTools(broken, null, recovery) {}
     mover.invokeTool("read", "chain.txt")
     val committed = mutableListOf<String>()
     val report = runCatching {
@@ -207,13 +211,12 @@ internal fun verifyTextTools(cache: File) {
             "*** Begin Patch\n*** Add File: done.txt\n+done\n*** Update File: chain.txt\n*** Move to: moved.txt\n" +
             "@@\n again\n*** Add File: skipped.txt\n+later\n*** End Patch"), {}, { path, _, _ -> committed.add(path) })
     }.exceptionOrNull() as PatchFailure
-    check(report.diagnostics.getJSONObject(1).getBoolean("destinationWritten"))
+    check(report.diagnostics.getJSONObject(0).getString("status") == "rolled_back")
+    check(report.diagnostics.getJSONObject(1).getString("status") == "failed")
     check(report.diagnostics.getJSONObject(2).getString("status") == "skipped")
-    val reportText = report.message.orEmpty()
-    check("1 of 3" in reportText && "Failed:" in reportText && "Destination moved.txt was written" in reportText &&
-        "Not executed:" in reportText && "skipped.txt" in reportText) { report }
-    check(committed == listOf("done.txt", "moved.txt") && chain.exists() &&
-        File(directory, "moved.txt").readText() == "again\n" && !File(directory, "skipped.txt").exists())
+    check("No patch changes retained" in report.message.orEmpty())
+    check(committed.isEmpty() && chain.readText() == "again\n" &&
+        listOf("done.txt", "moved.txt", "skipped.txt").none { File(directory, it).exists() })
     val window = File(directory, "window.txt")
     window.writeText("")
     check(read(window.name).contains("<content>\n(End of file - total 0 lines)"))
@@ -240,7 +243,7 @@ internal fun verifyTextTools(cache: File) {
     check(call("read", "file_path" to window.name, "offset" to 2).contains("2: last"))
     var checks = 0
     rejected("read cancelled") {
-        TextTools(root, null) { if (++checks == 5) error("read cancelled") }.invokeTool("read", window.name)
+        TextTools(root, null, recovery) { if (++checks == 5) error("read cancelled") }.invokeTool("read", window.name)
     }
     rejected("PATCH_CONFLICT") { patch("*** Add File: conflict\n+x\n*** Add File: conflict/child\n+y") }
     rejected("PATCH_CONFLICT") { patch("*** Add File: conflict/child\n+y\n*** Add File: conflict\n+x") }
