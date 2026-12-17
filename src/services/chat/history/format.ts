@@ -26,6 +26,7 @@ export type SessionIndexEntry = {
 
 /** chat_sessions/{session_id}.json */
 export type SessionFile = {
+  relation?: import('../types.js').SessionRelation
   id: string
   title: string | null
   pinned: boolean

@@ -170,7 +170,7 @@ const webBlocks = (call: ToolCall, result: ObjectValue): ReplyBlock[] => {
   return []
 }
 
-/** 把主会话日志里真实追加的消息转换成 PocketDSH 的线性历史。 */
+/** 只还原实际追加的历史消息。子会话中父 Agent 的委派也构成一轮输入。 */
 export const readDshLog = (jsonl: string) => {
   const lines = jsonl.trim().split(/\r?\n/)
   const header = parseEvent(lines[0])
@@ -181,6 +181,8 @@ export const readDshLog = (jsonl: string) => {
     return fail('dshImportVersion')
   }
   const createdAt = header.createdAt
+  const parentSource = header.origin === 'subagent' ? text(header.parentSession) : ''
+  let label = ''
   let updatedAt = createdAt
   let title = ''
   let skippedTools = 0
@@ -302,12 +304,15 @@ export const readDshLog = (jsonl: string) => {
       toolTokens = tools.length ? textTokens(JSON.stringify(tools)) : 0
     } else if (user && event.type === 'assistant/attempt') {
       attemptUsage = addUsage(attemptUsage, readStepUsage(data))
+    } else if (event.type === 'subagent/descriptor' && parentSource && !label) {
+      label = text(data.label).trim().slice(0, 160)
     } else if (event.type === 'session/title') {
       title = text(data.title).trim()
     } else if (
       event.type === 'user/message' &&
       event.surfaceOp === 'append' &&
-      object(data.source).kind === 'user'
+      (object(data.source).kind === 'user' ||
+        (parentSource && object(data.source).kind === 'agent-message' && !reply))
     ) {
       if (reply) {
         finish()
@@ -470,6 +475,6 @@ export const readDshLog = (jsonl: string) => {
   if (!messages.some((message) => message.role === 'user')) {
     return fail('dshImportEmpty')
   }
-  const session: Omit<Session, 'id'> = { title, createdAt, updatedAt, messages }
-  return { sourceId: text(header.id), session, attachmentPaths, skippedTools }
+  const session: Omit<Session, 'id'> = { title: title || label, createdAt, updatedAt, messages }
+  return { sourceId: text(header.id), parentSource, label, session, attachmentPaths, skippedTools }
 }

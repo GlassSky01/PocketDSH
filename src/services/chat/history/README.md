@@ -2,6 +2,8 @@
 
 chat-demo 使用 `export_format_version: 3` 的历史会话 ZIP，导出文件名为 `deepseek_data-日期.zip`。字段定义见 [format.ts](./format.ts)，实际校验规则见 [schema.ts](./schema.ts)。
 
+PocketDSH 的会话文件另有可选字段 `relation`。其中 `parentId` 指向父会话 ID，`kind` 为 `subagent`、`team` 或 `workflow`，`label` 是可选的任务名称。旧归档无需此字段。关联只用于呈现已保存的会话树，导入不会启动任务或恢复授权。消息树内的 `parent_id` 仍只引用同一会话中的消息。
+
 ## 归档结构
 
 导出按以下顺序写入：

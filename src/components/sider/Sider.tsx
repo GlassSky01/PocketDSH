@@ -24,6 +24,7 @@ import {
   type Workspace,
 } from '../../services/workspaceSettings.js'
 import { loadSidebarSession, newChat, removeSession, selectSession, useChatStore } from '../../services/chat/store.js'
+import { indexSessionLinks } from '../../services/chat/sessionRelations.js'
 import type { SessionSummary } from '../../services/chat/types.js'
 import { Button } from '../base/Button.js'
 import { IconButton } from '../base/IconButton.js'
@@ -100,6 +101,9 @@ export const Sider = ({ mobile = false }: { mobile?: boolean }) => {
       results,
     }
   }, [sessions, workspaces, t, query, archivedView])
+  const links = useMemo(() => indexSessionLinks(sessions), [sessions])
+  const [related, setRelated] = useState<{ id: string; owner: string } | null>(null)
+  const linked = related && links.get(related.id)
   const [deleting, setDeleting] = useState<SessionSummary | null>(null)
   const [deletePending, setDeletePending] = useState(false)
 
@@ -243,6 +247,8 @@ export const Sider = ({ mobile = false }: { mobile?: boolean }) => {
       now={now}
       indented={indented}
       onSelect={() => openSession(session.id, owner)}
+      isChild={!!links.get(session.id)?.parent}
+      onRelated={links.has(session.id) ? () => setRelated({ id: session.id, owner }) : undefined}
       onForked={(id) => {
         setArchivedView(false)
         closeSearch()
@@ -540,6 +546,21 @@ export const Sider = ({ mobile = false }: { mobile?: boolean }) => {
           }
         >
           {t(isAndroidApp ? 'workspaceDeleteFolderDescription' : 'workspaceDeleteDescription', { title: deletingWorkspace.name })}
+        </Modal>
+      ) : null}
+      {related && linked ? (
+        <Modal title={t('relatedChats')} onClose={() => setRelated(null)}>
+          <div className={styles.related}>
+            {[...(linked.parent ? [linked.parent] : []), ...linked.children].map((session) => (
+              <button key={session.id} type="button" onClick={() => {
+                setRelated(null)
+                void openSession(session.id, related.owner)
+              }}>
+                <small>{t(linked.parent === session ? 'parentChat' : 'childChat')}</small>
+                <span>{session.title || session.relation?.label || t('untitledChat')}</span>
+              </button>
+            ))}
+          </div>
         </Modal>
       ) : null}
       {deleting ? (

@@ -31,6 +31,8 @@ export const SessionItem = memo(function SessionItem({
   indented,
   onSelect,
   onForked,
+  onRelated,
+  isChild,
   onDelete,
 }: {
   session: SessionSummary
@@ -39,6 +41,8 @@ export const SessionItem = memo(function SessionItem({
   indented: boolean
   onSelect: () => void
   onForked: (id: string) => void
+  onRelated?: () => void
+  isChild: boolean
   onDelete: () => void
 }) {
   const t = useTranslate()
@@ -119,6 +123,7 @@ export const SessionItem = memo(function SessionItem({
             {pinIcon}
           </span>
         ) : null}
+        {isChild ? <span className={styles.pinnedMark} aria-label={t('childChat')}>↳</span> : null}
         <span className={styles.title} title={displayTitle}>
           {displayTitle}
         </span>
@@ -129,6 +134,8 @@ export const SessionItem = memo(function SessionItem({
       <div className={styles.action}>
         <Menu fullHeight
           options={[
+            ...(onRelated ? [{ key: 'related', label: t('relatedChats'), icon: <WorkspaceIcon name="fork" />,
+              onSelect: onRelated }] : []),
             ...(session.archived
               ? []
               : [{ key: 'pin', label: pinnedLabel, icon: pinIcon, onSelect: togglePin }]),

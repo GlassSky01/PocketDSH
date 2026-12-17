@@ -116,12 +116,11 @@ export const saveSession = async (session: Session, files: StoredFile[] = []): P
   ])
 }
 
-/** 以一个事务写入新会话及其附件。 */
-export const addImportedSession = async (
-  session: Session,
+/** 同一份日志中的主会话、子会话和附件全部写入或全部回滚。 */
+export const addImportedSessions = async (
+  sessions: Session[],
   files: StoredFile[]
 ): Promise<void> => {
-  const summary = storedSummary(session)
   const tx = (await getDB()).transaction(['sessions', 'sessionSummaries', 'files'], 'readwrite')
   await Promise.all([
     (async () => {
@@ -129,8 +128,10 @@ export const addImportedSession = async (
         for (const file of files) {
           await tx.objectStore('files').add(file)
         }
-        await tx.objectStore('sessions').add(session)
-        await tx.objectStore('sessionSummaries').add(summary)
+        for (const session of sessions) {
+          await tx.objectStore('sessions').add(session)
+          await tx.objectStore('sessionSummaries').add(storedSummary(session))
+        }
       } catch (error) {
         abortTransaction(tx)
         throw error

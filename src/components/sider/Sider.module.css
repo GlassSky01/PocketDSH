@@ -1,3 +1,35 @@
+.related {
+  display: grid;
+  gap: 4px;
+  max-height: 55dvh;
+  overflow-y: auto;
+}
+
+.related button {
+  display: flex;
+  align-items: center;
+  padding: 10px;
+  gap: 12px;
+  background: none;
+  font: inherit;
+  color: inherit;
+  text-align: start;
+  border: 0;
+  border-radius: 10px;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+
+  &:hover,
+  &:focus-visible {
+    background: var(--dsw-specific-sidebar-nav-item-hover);
+  }
+}
+
+.related small {
+  color: var(--dsw-alias-label-secondary);
+  flex: none;
+}
+
 .sider {
   display: flex;
   flex: none;

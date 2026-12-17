@@ -799,13 +799,17 @@ const DshImportSetting = ({ disabled }: { disabled: boolean }) => {
         >
           <div className={styles.importConfirmText}>
             <p><strong>{preview.session.title || t('dshImportUntitled')}</strong></p>
-            <p>{t('dshImportPreview', { messages: preview.session.messages.length, images: preview.files.length })}</p>
-            {preview.missingAttachments || preview.metadataOnly || preview.skippedTools || preview.subSessions ? (
+            <p>{t('dshImportPreview', {
+              messages: preview.children.reduce((total, child) => total + child.messages.length, preview.session.messages.length),
+              images: preview.files.length,
+              children: preview.children.length,
+            })}</p>
+            {preview.missingAttachments || preview.metadataOnly || preview.skippedTools || preview.skippedChildren ? (
               <p>{t('dshImportOmissions', {
                 missing: preview.missingAttachments,
                 metadata: preview.metadataOnly,
                 tools: preview.skippedTools,
-                children: preview.subSessions,
+                children: preview.skippedChildren,
               })}</p>
             ) : null}
             <Select

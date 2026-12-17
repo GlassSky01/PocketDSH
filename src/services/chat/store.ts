@@ -484,14 +484,14 @@ const waitForIdle = (sessionId?: string) =>
     })
   })
 
-export const addImportedSession = async (
-  session: Session,
+export const addImportedSessions = async (
+  sessions: Session[],
   files: db.StoredFile[]
 ): Promise<void> => {
   await initChat()
-  await db.addImportedSession(session, files)
+  await db.addImportedSessions(sessions, files)
   useChatStore.setState((state) => ({
-    sessions: sortSessions([toSessionSummary(session), ...state.sessions.filter(({ id }) => id !== session.id)]),
+    sessions: sortSessions([...sessions.map(toSessionSummary), ...state.sessions]),
   }))
 }
 
@@ -645,6 +645,7 @@ export const forkSession = async (id: string, title: (source: string) => string,
   const now = Date.now()
   const fork: Session = {
     ...settleInterrupted(snapshot),
+    relation: undefined,
     id: createId(),
     title: title(summary.title),
     createdAt: now,

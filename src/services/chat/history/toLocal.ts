@@ -288,6 +288,7 @@ const buildTree = (file: SessionFile): Pick<Session, 'messages' | 'rootMessageId
 export const toLocalSession = (file: SessionFile): LocalSession => {
   const session: Session = {
     id: file.id,
+    ...(file.relation ? { relation: file.relation } : {}),
     // 空标题按「新对话」显示，导出时还原为 null。
     title: file.title ?? '',
     createdAt: time(file.inserted_at),

@@ -171,7 +171,15 @@ export type Goal = {
   activation: 'armed' | 'disarmed'
 }
 
+/** Local links are informational. They never restore a process, policy or tool connection. */
+export type SessionRelation = {
+  parentId: string
+  kind: 'subagent' | 'team' | 'workflow'
+  label?: string
+}
+
 export type Session = {
+  relation?: SessionRelation
   id: string
   title: string
   createdAt: number
@@ -194,7 +202,7 @@ export type Session = {
 /** 会话列表元数据；消息只在打开会话时加载。 */
 export type SessionSummary = Pick<
   Session,
-  'id' | 'title' | 'createdAt' | 'updatedAt' | 'workspaceId' | 'pinned' | 'archived'
+  'id' | 'title' | 'createdAt' | 'updatedAt' | 'workspaceId' | 'pinned' | 'archived' | 'relation'
 >
 export type SessionListPatch = Partial<Pick<SessionSummary, 'title' | 'pinned' | 'archived'>>
 
@@ -202,6 +210,7 @@ export type SessionListPatch = Partial<Pick<SessionSummary, 'title' | 'pinned' |
 export const toSessionSummary = (session: SessionSummary): SessionSummary => ({
   id: session.id,
   title: session.title,
+  ...(session.relation ? { relation: session.relation } : {}),
   createdAt: session.createdAt,
   updatedAt: session.updatedAt,
   ...(session.workspaceId === undefined ? {} : { workspaceId: session.workspaceId }),

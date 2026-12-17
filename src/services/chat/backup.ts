@@ -5,7 +5,7 @@ import * as db from './db.js'
 import type { ImportProgressCallback } from './history/importArchive.js'
 import type { DshImport } from './history/dshArchive.js'
 import { BackupError } from './history/errors.js'
-import { addImportedSession, replaceHistory, useChatStore } from './store.js'
+import { addImportedSessions, replaceHistory, useChatStore } from './store.js'
 import type { Session } from './types.js'
 
 export { BackupError } from './history/errors.js'
@@ -64,16 +64,9 @@ export const importDshHistory = (data: DshImport, workspaceId: string) =>
     if (workspaceId !== DEFAULT_WORKSPACE_ID && !custom.some(({ id }) => id === workspaceId)) {
       throw new BackupError('dshImportWorkspaceMissing')
     }
-    const snapshotId = data.session.id
-    const id = snapshotId + '-' + createId()
-    const copyFileId = (fileId: string) => id + fileId.slice(snapshotId.length)
-    const messages = data.session.messages.map((message) =>
-      message.role === 'user'
-        ? { ...message, files: message.files.map((file) => ({ ...file, id: copyFileId(file.id) })) }
-        : message
-    )
-    const files = data.files.map((file) => ({ ...file, id: copyFileId(file.id) }))
-    await addImportedSession({ ...data.session, id, workspaceId, messages }, files)
+    const { instantiateDshImport } = await import('./history/dshArchive.js')
+    const { id, sessions, files } = instantiateDshImport(data, workspaceId, createId())
+    await addImportedSessions(sessions, files)
     return id
   })
 

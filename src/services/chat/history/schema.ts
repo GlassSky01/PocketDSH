@@ -287,12 +287,20 @@ export const readSessionIndex: Read<SessionIndexEntry[]> = list((value) => {
   }
 })
 
+const readRelation: Read<NonNullable<SessionFile['relation']>> = (value) => {
+  const item = record(value)
+  const kind = item.kind
+  if (kind !== 'subagent' && kind !== 'team' && kind !== 'workflow') {return invalid()}
+  return { kind, parentId: sessionId(item.parentId), ...('label' in item ? { label: string(item.label).slice(0, 160) } : {}) }
+}
+
 export const readSessionFile: Read<SessionFile> = (value) => {
   const item = record(value)
   return {
     id: sessionId(item.id),
     title: nullable(string)(item.title),
     pinned: false,
+    ...('relation' in item ? { relation: readRelation(item.relation) } : {}),
     current_message_id: count(item.current_message_id),
     inserted_at: time(item.inserted_at),
     updated_at: time(item.updated_at),

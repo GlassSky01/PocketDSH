@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { readFileSync } from 'node:fs'
-import { registerHooks, stripTypeScriptTypes } from 'node:module'
+import { typescript } from './typescript.mjs'
 
 const vault = new Map()
 let stored = '{}'
@@ -20,18 +19,8 @@ globalThis.bridge = async (method, {id, value}) => {
   assert.equal(method, 'vault.set')
   if (value == null) {vault.delete(id)} else {vault.set(id, value)}
 }
-registerHooks({
-  resolve(name, context, next) {
-    if (name.endsWith('/bridge.js')) {
-      return { url: 'data:text/javascript,export const isAndroidApp=true,callAndroid=globalThis.bridge', shortCircuit: true }
-    }
-    return next(name.startsWith('.') && context.parentURL?.endsWith('.ts') ? name.replace(/\.js$/, '.ts') : name, context)
-  },
-  load(url, context, next) {
-    if (!url.endsWith('.ts')) {return next(url, context)}
-    return { format: 'module', source: stripTypeScriptTypes(readFileSync(new URL(url), 'utf8')), shortCircuit: true }
-  },
-})
+typescript({ './android/bridge.js': 'export const isAndroidApp=true,callAndroid=globalThis.bridge',
+  './bridge.js': 'export const isAndroidApp=true,callAndroid=globalThis.bridge' })
 const {saveMcpServer, removeMcpServer, getMcpServers} = await import('../src/services/agentSettings.ts')
 const local = {name: 'local', workspace: 'demo', transport: 'stdio', command: '/system/bin/tool',
   args: ['data with whitespace', '--', ''], trusted: true}
