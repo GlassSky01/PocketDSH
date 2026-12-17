@@ -4,7 +4,7 @@ import { useEffect, useState } from 'react'
 import { useTranslate } from '../../i18n/index.js'
 import { callAndroid, isAndroidApp } from '../../services/android/bridge.js'
 import { getMcpToken, maxMcpServers,
-  saveShell, saveJobWake, saveAutoResume, removeMcpServer, saveInstructionDirectory, saveMcpServer, saveTimeContext,
+  saveShell, saveSessionAccess, saveJobWake, saveAutoResume, removeMcpServer, saveInstructionDirectory, saveMcpServer, saveTimeContext,
   useAgentSettings, type McpServer } from '../../services/agentSettings.js'
 import { useWorkspaceSettings } from '../../services/workspaceSettings.js'
 import { resolveTimeZone } from '../../services/chat/timeContext.js'
@@ -13,7 +13,7 @@ import styles from './ModelsSettings.module.css'
 
 export const AgentSettings = () => {
   const t = useTranslate()
-  const { servers, autoResume, shell, jobWake } = useAgentSettings()
+  const { servers, autoResume, shell, jobWake, sessionAccess } = useAgentSettings()
   const [editor, setEditor] = useState<McpServer | 'new' | null>(null)
   const [status, setStatus] = useState<Record<string, { state: string; count: number }>>({})
   useEffect(() => {
@@ -43,6 +43,13 @@ export const AgentSettings = () => {
             {t('shellEnable')}
           </label>
           <small>{t('shellWarning')}</small>
+          <label className={styles.presetChoice}>
+            <input type="checkbox" checked={sessionAccess} onChange={(event) => {
+              void saveSessionAccess(event.target.checked).catch(() => showToast({ type: 'error', key: 'agentSaveFailed' }))
+            }} />
+            {t('sessionAccess')}
+          </label>
+          <small>{t('sessionAccessHint')}</small>
           {shell && <label className={styles.presetChoice}>
             <input type="checkbox" checked={jobWake} onChange={(event) => {
               try {saveJobWake(event.target.checked)} catch {showToast({ type: 'error', key: 'agentSaveFailed' })}

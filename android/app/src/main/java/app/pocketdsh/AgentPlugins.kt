@@ -20,7 +20,8 @@ internal data class AgentScope(
 /** A registry belongs to one agent run. Native and local extensions contribute
  * instructions, runtime snapshots and callable tools through this registry. */
 internal class AgentPlugins(val scope: AgentScope) {
-    private data class Tool(val description: String, val schema: JSONObject, val invoke: (JSONObject) -> String)
+    private data class Tool(val description: String, val schema: JSONObject,
+        val approval: ((JSONObject) -> JSONObject)?, val invoke: (JSONObject) -> String)
     private val tools = linkedMapOf<String, Tool>()
     private val prompts = linkedMapOf<String, String>()
     private val contexts = linkedMapOf<String, () -> String>()
@@ -33,10 +34,11 @@ internal class AgentPlugins(val scope: AgentScope) {
         check(contexts.putIfAbsent(key, value) == null) { "Duplicate runtime section." }
     }
 
-    fun register(name: String, description: String, schema: JSONObject, handler: (JSONObject) -> String) {
+    fun register(name: String, description: String, schema: JSONObject,
+                 approval: ((JSONObject) -> JSONObject)? = null, handler: (JSONObject) -> String) {
         require(name.matches(Regex("[A-Za-z0-9_-]{1,64}")) && description.isNotBlank() &&
             schema.optString("type") == "object")
-        require(tools.putIfAbsent(name, Tool(description, schema, handler)) == null) { "Duplicate tool: $name." }
+        require(tools.putIfAbsent(name, Tool(description, schema, approval, handler)) == null) { "Duplicate tool: $name." }
     }
 
     fun prompt() = prompts.values.joinToString("\n\n")
@@ -49,7 +51,13 @@ internal class AgentPlugins(val scope: AgentScope) {
     }
 
     fun contains(name: String) = name in tools
-    fun call(name: String, args: JSONObject) = tools.getValue(name).invoke(args)
+    fun call(name: String, args: JSONObject, approve: ((JSONObject) -> Boolean)? = null): String {
+        val tool = tools.getValue(name)
+        tool.approval?.let { prepare ->
+            check(approve?.invoke(prepare(args)) == true) { "The user declined this action. Do not retry it." }
+        }
+        return tool.invoke(args)
+    }
 
     fun install(config: JSONArray?, execute: (JSONObject) -> JSONObject) {
         if (config == null) return

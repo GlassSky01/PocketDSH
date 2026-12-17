@@ -44,7 +44,7 @@ type MessageBranch = {
 export type UserMessage = MessageBranch & {
   id: string
   role: 'user'
-  origin?: 'recovery' | 'goal' | 'job'
+  origin?: 'recovery' | 'goal' | 'job' | 'relay' | 'schedule'
   content: string
   files: FileAttachment[]
   createdAt: number

@@ -252,13 +252,18 @@ internal object StreamRequests {
             val shared = if (run.sharedStorage) SharedStorageFiles(::ensureActive) else null
             val plugins = AgentPlugins(AgentScope.main(run.options))
             plugins.install(run.options.optJSONArray("plugins")) { ScriptWorker(app, ::ensureActive).execute(it) }
+            val library = run.options.optJSONArray("sessionIndex")?.let {
+                SessionTools(it, SessionLibrary(app), PendingTurns(app), plugins.scope, ::ensureActive)
+            }
             val agent = WorkspaceAgent(run.storage, shared, run.journal, run.options, ::ensureActive, ::exchange,
                 ::streamTurn, run.home, questions, run.documentation, run.shell, run.recovery, plugins)
             val observers = listOfNotNull(run.storage, run.home).filterIsInstance<DocumentWorkspaceStorage>()
                 .mapNotNull { runCatching { it.watchChanges(agent::invalidateSkills) }.getOrNull() }
             val error = try {
+                library?.install(plugins, run.options.optString("origin", "user") == "user")
                 agent.run(body, ::emitFrame)
             } finally {
+                library?.close()
                 observers.forEach { runCatching { it.close() } }
             } ?: return !closed
             if (response == null) {

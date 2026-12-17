@@ -1,3 +1,5 @@
+import { createSessionIndex } from './sessionIndex.js'
+import { createInbox, type PendingTurn } from './pendingTurns.js'
 import { watchJobs, type Job } from '../android/jobs.js'
 import { canWakeJob } from './jobWake.js'
 import { fromGoalResult, nextRound } from './goals.js'
@@ -241,7 +243,13 @@ const updateReply = (sessionId: string, reply: AssistantMessage) =>
     ),
   }))
 
+const projections = createSessionIndex()
+useAgentSettings.subscribe((settings, previous) => {
+  if (settings.sessionAccess !== previous.sessionAccess) {projections.clear()}
+})
+
 const persist = (sessionId: string) => {
+  projections.clear(sessionId)
   const session = getSession(sessionId)
   if (session) {
     unsavedSessions.add(sessionId)
@@ -394,6 +402,7 @@ export const initChat = (): Promise<void> => {
         set({ ready: true, sessions: sortSessions(summaries) })
         for (const run of live) {void reconnectRun(run)}
         watchJobs(wakeJob)
+        if (isAndroidApp) {watchPendingTurns()}
         const previous = lastSession() ?? interrupted[0] ?? live[0]?.session
         const target = summaries.find(({ id }) => id === previous)
         if (target && !get().activeId) {
@@ -526,6 +535,7 @@ export const replaceHistory = async (write: () => Promise<void>): Promise<number
       throw error
     }
     sessionAccess.clear()
+    projections.clear()
     unsavedSessions.clear()
     pendingFiles.clear()
     clearAllDrafts()
@@ -699,6 +709,7 @@ const removeSessionData = async (id: string): Promise<boolean> => {
       return false
     }
     await db.deleteSession(id)
+    projections.clear(id)
     if (isAndroidApp) {void callAndroid('agent.release', { session: id }).catch(() => {})}
     if (epoch !== historyEpoch) {
       return true
@@ -740,10 +751,12 @@ const removeSessionData = async (id: string): Promise<boolean> => {
 
 export const stopReply = (sessionId: string) => getStreamController(sessionId)?.abort()
 
-const clearStreaming = (id: string) =>
+const clearStreaming = (id: string) => {
   set((state) => ({
     streaming: Object.fromEntries(Object.entries(state.streaming).filter(([key]) => key !== id)),
   }))
+  if (isAndroidApp) {refreshInbox()}
+}
 
 export const compactSession = async (id: string | null) => {
   if (id === null) {
@@ -1291,7 +1304,8 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
   const sharedStorage = !!access?.granted
   const { instructionDirectories, timeContext } = useAgentSettings.getState()
   const clock = requestClock(timeContext, request.history, request.prefix)
-  const mcpServers = isAndroidApp ? getMcpServers(workspaceId) : []
+  const mcpServers = isAndroidApp && !['relay','schedule'].includes(request.question.origin ?? '')
+    ? getMcpServers(workspaceId) : []
   const previousReplies = [...request.history, ...(request.prefix ? [request.prefix] : [])]
     .filter((message): message is AssistantMessage => message.role === 'assistant')
   const instructions = previousReplies.findLast((reply) => reply.workspaceInstructions)?.workspaceInstructions
@@ -1302,13 +1316,14 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
   ) ?? []).slice(-128)
   const policy = getSession(sessionId)?.filePolicy ?? useAgentSettings.getState().legacyPolicy
   const origin = request.question.origin
+  const delivered = origin === 'relay' || origin === 'schedule'
   const needsReview = (origin && policy === 'danger-full-access') ||
-    ((origin === 'recovery' || origin === 'job') && policy === 'workspace-write')
+    ((origin === 'recovery' || origin === 'job' || delivered) && policy === 'workspace-write')
   const fileTools = isAndroidApp
       ? { id: workspaceId, sharedStorage, compaction: contextPolicy(model), mcpServers, plugins: activePlugins(workspaceId),
           goal: getSession(sessionId)?.goal,
           origin: request.question.origin ?? 'user' as const,
-          shell: useAgentSettings.getState().shell && request.question.origin !== 'recovery',
+          shell: useAgentSettings.getState().shell && request.question.origin !== 'recovery' && !delivered,
           jobReplies: useAgentSettings.getState().shell ? previousReplies.map((reply) => reply.id) : undefined,
           checkpoint: true,
           runId: crypto.randomUUID(),
@@ -1453,6 +1468,22 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
         )
         if (fileTools?.checkpoint && !await persist(sessionId)) {throw new Error("Could not save the request checkpoint.")}
         throwIfAborted(controller.signal)
+        const selectedWorkspace = workspaceId ?? DEFAULT_WORKSPACE_ID
+        const share = fileTools && useAgentSettings.getState().sessionAccess && !delivered &&
+          (assignedWorkspace ?? DEFAULT_WORKSPACE_ID) === selectedWorkspace
+        const sessionIndex = share ? await projections.sync(workspaceId ?? '', sessionId,
+          get().sessions.filter((entry) => (entry.workspaceId ?? DEFAULT_WORKSPACE_ID) === selectedWorkspace &&
+            !deletingSessions.has(entry.id)), (id) => !!getStreamController(id),
+          async (id) => getSession(id) ?? await db.loadSession(id),
+          async (workspace, id, revision, events) => {
+            if (!useAgentSettings.getState().sessionAccess) {throw new Error('History access disabled')}
+            await callAndroid('sessions.index', { workspace, id, revision, events })
+          }, controller.signal).catch((error: unknown) => {
+            throwIfAborted(controller.signal)
+            if (useAgentSettings.getState().sessionAccess) {db.reportStorageError('prepare session index')(error)}
+            return undefined
+          }) : undefined
+        throwIfAborted(controller.signal)
         const events = streamProviderMessage(
           provider,
           model.maxTokens,
@@ -1473,6 +1504,7 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
           controller.signal,
           fileTools ? {
             ...fileTools,
+            sessionIndex: useAgentSettings.getState().sessionAccess ? sessionIndex : undefined,
             imageRefs,
             ...instructionReplay(prepared.history, prepared.prefix, instructions),
             runtimeContext: runtime,
@@ -1622,7 +1654,7 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
     clearStreaming(sessionId)
     const saved = await persist(sessionId)
     if (saved && fileTools?.checkpoint) {await acknowledge(sessionId, initial.id, fileTools.runId)}
-    if (saved && completed && fileTools && request.question.origin !== 'recovery') {
+    if (saved && completed && fileTools && request.question.origin !== 'recovery' && !delivered) {
       await runGoalRound(sessionId, reply.id)
     }
   }
@@ -1647,6 +1679,47 @@ function disarmGoal(id: string) {
   if (goal?.activation === 'armed') {
     updateSession(id, (session) => ({ ...session, goal: { ...goal, activation: 'disarmed' } }))
   }
+}
+
+const inbox = createInbox(
+  () => callAndroid<PendingTurn[]>('sessions.pending', {}),
+  async (delivery) => {
+    if (!get().ready || get().importingHistory) {return false}
+    const id = delivery.session
+    const epoch = historyEpoch
+    if (deletingSessions.has(id) || getStreamController(id)) {return false}
+    const eligible = (summary: SessionSummary | undefined) => summary && !summary.archived && !summary.relation &&
+      (summary.workspaceId ?? DEFAULT_WORKSPACE_ID) === (delivery.workspace || DEFAULT_WORKSPACE_ID)
+    if (!eligible(get().sessions.find((item) => item.id === id))) {return true}
+    if (delivery.origin === 'relay' && (!useAgentSettings.getState().sessionAccess ||
+      !get().sessions.some((s) => s.id === delivery.source &&
+        (s.workspaceId ?? DEFAULT_WORKSPACE_ID) === (delivery.workspace || DEFAULT_WORKSPACE_ID)))) {return true}
+    await ensureSessionLoaded(id)
+    const session = getSession(id)
+    if (epoch !== historyEpoch || !session || get().importingHistory || getStreamController(id) ||
+      deletingSessions.has(id) || !eligible(session)) {return false}
+    if (session.messages.some((message) => message.id === delivery.id)) {return !!await persist(id)}
+    if (!getSessionModelConnection(id).apiKey || session.goal?.activation === 'armed' ||
+      (delivery.origin === 'relay' && !useAgentSettings.getState().sessionAccess)) {return false}
+    const history = getVisibleMessages(session)
+    const question: UserMessage = { id: delivery.id, role: 'user', content: delivery.content, files: [],
+      createdAt: Date.now(), origin: delivery.origin }
+    const reply = createReply(id)
+    updateSession(id, (s) => ({ ...appendBranch(s, history.at(-1)?.id ?? null, [question, reply]), updatedAt: Date.now() }))
+    const saved = persist(id)
+    void streamReply(id, reply, { history, question })
+    return !!await saved
+  },
+  (id) => callAndroid('sessions.ack', {id}),
+)
+function refreshInbox() {
+  void inbox().catch(db.reportStorageError('deliver pending chat messages'))
+}
+function watchPendingTurns() {
+  document.addEventListener('pocketdshturns', refreshInbox)
+  document.addEventListener('visibilitychange',refreshInbox)
+  window.addEventListener('focus',refreshInbox)
+  refreshInbox()
 }
 
 function followUp(id: string, content: string, origin: 'goal' | 'recovery' | 'job') {

@@ -29,7 +29,7 @@ export type AndroidFileTools = {
   outputRefs?: string[]
   fileObservation?: { session: string; reply: string; parent?: string }
   goal?: import('../chat/types.js').Goal
-  origin?: 'user' | 'goal' | 'recovery' | 'job'
+  origin?: 'user' | 'goal' | 'recovery' | 'job' | 'relay' | 'schedule'
   shell?: boolean
   jobReplies?: string[]
   checkpoint?: boolean
@@ -41,6 +41,7 @@ export type AndroidFileTools = {
   skillUserText?: string
   searchTimeoutMs?: number
   sampleOverCapGlobResults?: boolean
+  sessionIndex?: import('../chat/sessionIndex.js').IndexedSession[]
   plugins?: ReturnType<typeof import('../agentPlugins.js').activePlugins>
   mcpServers?: import('../agentSettings.js').McpRequestServer[]
   clock?: RequestClock

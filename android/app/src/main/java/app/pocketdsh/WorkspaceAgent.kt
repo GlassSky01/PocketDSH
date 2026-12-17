@@ -330,7 +330,13 @@ internal class WorkspaceAgent(
                         if (call.name == "job_output") ShellJobs.collectChanges(terminal.session, call.args.getString("job_id"))
                             ?.objects()?.forEach(fileChanges::put)
                         WorkspaceMcp.Result(output, false)
-                    } else if (plugins.contains(call.name)) WorkspaceMcp.Result(plugins.call(call.name, checkNotNull(call.args)))
+                    } else if (plugins.contains(call.name)) WorkspaceMcp.Result(
+                        plugins.call(call.name, checkNotNull(call.args)) { request ->
+                            val allowed = checkNotNull(questions).approve(call.name, request)
+                            ensureActive()
+                            approval = if (allowed) "approved" else "rejected"
+                            allowed
+                        })
                     else if (mcp.contains(call.name)) mcp.call(call.name, checkNotNull(call.args))
                     else if (textTools.handles(call.name)) WorkspaceMcp.Result(
                         textTools.call(call.name, if (filePolicy == "request-write" && call.name in mutations)

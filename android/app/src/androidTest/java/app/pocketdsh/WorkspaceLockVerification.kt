@@ -44,6 +44,7 @@ class WorkspaceLockVerification : Instrumentation() {
     private var gitReplay = false
     private var mcp = false
     private var plugins = false
+    private var sessionTools = false
     private var guests = false
     private var recoveryTest: String? = null
 
@@ -57,6 +58,7 @@ class WorkspaceLockVerification : Instrumentation() {
         recoveryTest = arguments?.getString("recovery")
         mcp = arguments?.getString("mcp") == "true"
         plugins = arguments?.getString("plugins") == "true"
+        sessionTools = arguments?.getString("sessionTools") == "true"
         guests = arguments?.getString("guests") == "true"
         gitReplay = arguments?.getString("gitReplay") == "true"
         justBash = arguments?.getString("justBash") == "true"
@@ -73,6 +75,8 @@ class WorkspaceLockVerification : Instrumentation() {
                 report.putString("stream", verifyMcp(targetContext.cacheDir))
             } else if (plugins) {
                 report.putString("stream", verifyPlugins(targetContext))
+            } else if (sessionTools) {
+                report.putString("stream", verifySessionTools(targetContext))
             } else if (guests) {
                 report.putString("stream", JustBashVerification(this).use { it.verifyGuests() })
             } else if (gitReplay) {
