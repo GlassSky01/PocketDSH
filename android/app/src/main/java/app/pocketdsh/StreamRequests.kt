@@ -67,7 +67,7 @@ internal object StreamRequests {
             }
         } else File.createTempFile("stream-", ".bin", directory)
         val app = context.applicationContext
-        val job = Job(uri, method, request.getJSONObject("headers"), request.optString("body"), file, workspace,
+        val job = Job(app, uri, method, request.getJSONObject("headers"), request.optString("body"), file, workspace,
             UserQuestions { waiting ->
                 if (workspace != null) runCatching { WaitingNotification.update(app, id, waiting) }
             })
@@ -153,6 +153,7 @@ internal object StreamRequests {
     )
 
     private class Job(
+        val app: Context,
         val uri: URI,
         val method: String,
         val headers: JSONObject,
@@ -249,7 +250,10 @@ internal object StreamRequests {
                 throw WorkspaceStreamError("Interrupted file changes need recovery. " + failure.message.orEmpty())
             }
             val shared = if (run.sharedStorage) SharedStorageFiles(::ensureActive) else null
-            val agent = WorkspaceAgent(run.storage, shared, run.journal, run.options, ::ensureActive, ::exchange, ::streamTurn, run.home, questions, run.documentation, run.shell, run.recovery)
+            val plugins = AgentPlugins(AgentScope.main(run.options))
+            plugins.install(run.options.optJSONArray("plugins")) { ScriptWorker(app, ::ensureActive).execute(it) }
+            val agent = WorkspaceAgent(run.storage, shared, run.journal, run.options, ::ensureActive, ::exchange,
+                ::streamTurn, run.home, questions, run.documentation, run.shell, run.recovery, plugins)
             val observers = listOfNotNull(run.storage, run.home).filterIsInstance<DocumentWorkspaceStorage>()
                 .mapNotNull { runCatching { it.watchChanges(agent::invalidateSkills) }.getOrNull() }
             val error = try {

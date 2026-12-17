@@ -19,6 +19,7 @@ internal class WorkspaceAgent(
     private val documentation: (() -> String)? = null,
     private val shell: AndroidShell? = null,
     private val recovery: File = File(journal.parentFile, "transactions"),
+    private val plugins: AgentPlugins = AgentPlugins(AgentScope.main(options)),
 ) {
     private val filePolicy = options.optString("filePolicy", "workspace-write").also {
         require(it in setOf("workspace-write", "ask", "read-only", "request-write", ShellJobs.FULL_ACCESS))
@@ -59,7 +60,7 @@ internal class WorkspaceAgent(
         val basePrompt = system.optString(systemField)
         var pluginPrompt = ""
         fun refreshPrompt() {
-            val next = mcp.prompt()
+            val next = listOf(plugins.prompt(), mcp.prompt()).filter(String::isNotEmpty).joinToString("\n\n")
             if (next == pluginPrompt) return
             pluginPrompt = next
             system.put(systemField, listOf(basePrompt, next).filter(String::isNotEmpty).joinToString("\n\n"))
@@ -130,6 +131,7 @@ internal class WorkspaceAgent(
                     .put("description", "Explain why this exact operation needs write access, in the user's language."))
             }
         }
+        plugins.declarations(openAI).forEach(existing::put)
         val baseCount = existing.length()
         var definitions = mcp.declarations(openAI)
         definitions.forEach(existing::put)
@@ -144,7 +146,7 @@ internal class WorkspaceAgent(
         }
         val context = WorkspaceCompaction(request, openAI, options.optJSONObject("compaction"), ensureActive, stream)
         val runtime = WorkspaceRuntimeContext(storage, { sharedStorage != null && SharedStorageFiles.isGranted() },
-            options.optJSONObject("runtimeContext"), home, filePolicy)
+            options.optJSONObject("runtimeContext"), home, filePolicy, plugins::sections)
         val clock = options.optJSONObject("clock")?.let(::WorkspaceTimeContext)
         val priorNotes = options.optJSONArray("instructionNotes")
         val requiredNotes = mutableListOf<String>()
@@ -328,7 +330,8 @@ internal class WorkspaceAgent(
                         if (call.name == "job_output") ShellJobs.collectChanges(terminal.session, call.args.getString("job_id"))
                             ?.objects()?.forEach(fileChanges::put)
                         WorkspaceMcp.Result(output, false)
-                    } else if (mcp.contains(call.name)) mcp.call(call.name, checkNotNull(call.args))
+                    } else if (plugins.contains(call.name)) WorkspaceMcp.Result(plugins.call(call.name, checkNotNull(call.args)))
+                    else if (mcp.contains(call.name)) mcp.call(call.name, checkNotNull(call.args))
                     else if (textTools.handles(call.name)) WorkspaceMcp.Result(
                         textTools.call(call.name, if (filePolicy == "request-write" && call.name in mutations)
                             JSONObject(call.args.toString()).apply { remove("sandbox_permissions"); remove("justification") }
@@ -436,7 +439,7 @@ internal class WorkspaceAgent(
                 val trace = JSONObject().put("step", step + 1).put("tool", call.name).put("ok", !toolOutput.isError)
                     .put("errorCode", errorCode)
                 trace.put("approval", outcome.approval)
-                if (call.name !in ShellJobs.controls && call.name != "android_shell" && call.name != "search_shared_files" && call.name != "read_shared_file" && !call.name.startsWith("mcp__")) {
+                if (call.name !in ShellJobs.controls && call.name != "android_shell" && call.name != "search_shared_files" && call.name != "read_shared_file" && !call.name.startsWith("mcp__") && !plugins.contains(call.name)) {
                     trace.put("result", preview.text)
                 }
                 journal.appendText(trace.toString() + "\n")

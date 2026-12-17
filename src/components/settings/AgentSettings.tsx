@@ -1,3 +1,4 @@
+import { PluginSettings } from './PluginSettings.js'
 import { GlobalHomeSettings } from './GlobalHome.js'
 import { useEffect, useState } from 'react'
 import { useTranslate } from '../../i18n/index.js'
@@ -54,6 +55,7 @@ export const AgentSettings = () => {
           }}>{t('shellReset')}</button>}
           <GlobalHomeSettings />
           <WorkspaceDirectorySettings />
+          <PluginSettings />
           <header className={styles.sectionHeader}>
             <h2>{t('agentMcp')}</h2>
             <p>{t('agentMcpDescription')}</p>

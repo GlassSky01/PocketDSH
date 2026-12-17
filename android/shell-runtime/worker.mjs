@@ -1,3 +1,4 @@
+import { runPlugin } from './plugin.mjs'
 import { fileBroker } from './broker.mjs'
 import { runScript } from './runtime.mjs'
 
@@ -9,6 +10,10 @@ self.onmessage = async ({ data }) => {
     return
   }
   try {
+    if (data.plugin) {
+      self.postMessage(await runPlugin(data.plugin))
+      return
+    }
     const result = await runScript(request, data)
     if (JSON.stringify({ ...result, git: undefined, changes: undefined }).length > 2097152) throw Error('Output exceeds 2 MiB')
     if (JSON.stringify(result.changes).length > 4194304) throw Error('Script changes too large')

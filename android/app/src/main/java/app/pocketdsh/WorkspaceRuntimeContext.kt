@@ -11,6 +11,7 @@ internal class WorkspaceRuntimeContext(
     previous: JSONObject?,
     private val home: WorkspaceStorage? = null,
     private val filePolicy: String = "workspace-write",
+    private val extensions: () -> List<Pair<String, String>> = { emptyList() },
 ) {
     private data class Section(val name: String, val text: String)
 
@@ -76,5 +77,6 @@ internal class WorkspaceRuntimeContext(
             "The workspace and DSH home are read-only by default. For each mutation request sandbox_permissions=workspace-write and justification. This does not expand Android folder grants."))
         if (filePolicy == "ask") add(Section("file-approval:policy",
             "Each built-in file mutation requires explicit one-time approval. The app asks automatically. Do not bypass a rejection."))
+        extensions().forEach { (id, value) -> add(Section(id, value)) }
     }
 }

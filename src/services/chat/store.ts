@@ -26,6 +26,7 @@ import { useSettings } from '../settings.js'
 import { callAndroid, isAndroidApp } from '../android/bridge.js'
 import { getSharedStorageStatus } from '../android/sharedStorage.js'
 import { getSystemPrompt, resolvePreset, rememberPreset, usePresetSettings } from '../presetSettings.js'
+import { activePlugins } from '../agentPlugins.js'
 import { getMcpServers, useAgentSettings, rememberCreatedPolicy } from '../agentSettings.js'
 import { DEFAULT_WORKSPACE_ID, selectWorkspace, useWorkspaceSettings } from '../workspaceSettings.js'
 import {
@@ -1304,7 +1305,7 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
   const needsReview = (origin && policy === 'danger-full-access') ||
     ((origin === 'recovery' || origin === 'job') && policy === 'workspace-write')
   const fileTools = isAndroidApp
-      ? { id: workspaceId, sharedStorage, compaction: contextPolicy(model), mcpServers,
+      ? { id: workspaceId, sharedStorage, compaction: contextPolicy(model), mcpServers, plugins: activePlugins(workspaceId),
           goal: getSession(sessionId)?.goal,
           origin: request.question.origin ?? 'user' as const,
           shell: useAgentSettings.getState().shell && request.question.origin !== 'recovery',

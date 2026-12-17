@@ -80,6 +80,31 @@ Android 在新请求和文本续写前保存会话，按每次请求的独立编
 
 发送 `/goal 目标描述`，确认后启动长期目标。自动轮次上限默认 256，可在确认框中修改。可在目标面板操作，也可发送 `/goal pause`、`/goal resume`、`/goal complete` 或 `/goal clear`。模型通过 `get_goal`、`create_goal` 和 `update_goal` 读取和管理目标。创建或更改自动续跑授权时需要确认，更新必须匹配当前目标 ID 和版本。自动轮次达到上限时目标受阻，停止生成后需手动恢复。进程重启后不会自动重新启用连续目标轮次。
 
+### 本地插件
+
+在「设置 → Agent → 本地插件」点击「添加插件」。编辑器预填了一个统计字符数的例子，可以直接启用或用自己的 JSON 替换。新增插件默认关闭，启用、停用和修改均从下一次请求开始生效。最多保存 8 个插件，每个最多 8 个工具。请选择可信插件，模型会看到插件的提示词、工具定义、运行时信息和调用结果。
+
+```json
+{
+  "version": 1,
+  "id": "counts",
+  "scopes": ["main", "subagent"],
+  "order": 0,
+  "prompt": "当用户要求精确统计字符数时，使用 plugin__counts__length。",
+  "runtime": "当前 Agent 为 {{name}}，本轮已完成的统计为 {{state}}。",
+  "tools": [{
+    "name": "length",
+    "description": "按 Unicode 码点计算字符数",
+    "inputSchema": {"type": "object", "properties": {"text": {"type": "string"}}, "required": ["text"], "additionalProperties": false},
+    "body": "state.checks = (state.checks || 0) + 1; return Array.from(args.text).length"
+  }]
+}
+```
+
+插件 ID 以小写字母开头，最多 20 个字符，可含小写字母、数字、下划线和连字符。工作区选项和 `scopes` 共同决定可用范围。`main`、`subagent`、`team`、`workflow` 分别表示主会话、普通子 Agent、团队成员和工作流 Agent。按 `order` 升序组装提示词，默认值为 0。运行时模板可用 `{{name}}`、`{{role}}`、`{{session}}`、`{{workspace}}`、`{{depth}}` 和 `{{state}}`，变化时出现在「上下文注入」中。
+
+工具的 `body` 是同步 JavaScript 函数体，接收 `args`、`state` 和 `context`，返回文本或 JSON 值。输入使用对象根 JSON Schema，支持 `type`、`properties`、`required`、布尔型 `additionalProperties`、`items`、`enum`、`const` 和 `oneOf`。脚本在独立的 QuickJS 环境中运行，无法访问 Android 接口、工作区文件、网络或模型凭据。仅成功调用会更新该插件在当前 Agent 本轮内的私有状态。此格式不加载桌面端的 Node.js 插件包。
+
 ### MCP 与 Android Shell
 
 在「设置 → Agent」配置 MCP，可限定适用工作区。连接按对话和服务器配置隔离，空闲约五分钟后释放。每轮开始、接收工具变更通知后以及长任务间隔 30 秒时，在下一次模型调用前重新获取工具清单。连接失败时按 0.5 秒起步、最长 30 秒的退避间隔在后续步骤重试。无法确认执行结果的调用不会自动重发。设置页显示最近连接状态和工具数量。
