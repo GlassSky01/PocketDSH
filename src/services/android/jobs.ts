@@ -55,5 +55,6 @@ export function watchJobs(wake: (job: Job) => Promise<void>) {
   useAgentSettings.subscribe((next, previous) => {
     if (next.shell !== previous.shell || next.jobWake !== previous.jobWake) {configure()}
   })
+  document.addEventListener('pocketdshjobs', () => {void refresh()})
   document.addEventListener('visibilitychange', () => {if (!document.hidden) {void refresh()}})
 }

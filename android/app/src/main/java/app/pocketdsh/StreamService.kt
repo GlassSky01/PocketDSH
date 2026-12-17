@@ -20,14 +20,19 @@ class StreamService : Service() {
     private val executor = Executors.newCachedThreadPool()
     private val main = Handler(Looper.getMainLooper())
     private val running = mutableSetOf<String>()
+    private val jobLock by lazy {
+        getSystemService(PowerManager::class.java).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "PocketDSH:ShellJobs")
+            .apply { setReferenceCounted(false) }
+    }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onCreate() {
         super.onCreate()
-        ShellJobs.onFinished = { main.post {
+        ShellJobs.onFinished = { session -> main.post {
             if (ShellJobs.onFinished != null) {
-                notifyFinished(JOB_FINISHED, R.string.job_finished)
+                notifyFinished(JOB_FINISHED, R.string.job_finished, session)
+                MainActivity.jobsChanged()
                 finishIfIdle()
             }
         } }
@@ -44,6 +49,7 @@ class StreamService : Service() {
             return START_NOT_STICKY
         }
         if (!running.add(id)) return START_NOT_STICKY
+        val session = StreamRequests.session(id)
         executor.execute {
             val power = getSystemService(PowerManager::class.java)
             val lock = power.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "PocketDSH:ModelRequest")
@@ -55,24 +61,26 @@ class StreamService : Service() {
             }
             main.post {
                 running.remove(id)
-                if (success && running.isEmpty()) notifyFinished(FINISHED, R.string.stream_finished)
+                if (success) notifyFinished(FINISHED, R.string.stream_finished, session)
                 finishIfIdle()
             }
         }
         return START_NOT_STICKY
     }
 
-    private fun notifyFinished(id: Int, message: Int) {
+    private fun notifyFinished(id: Int, message: Int, session: String?) {
         if (Build.VERSION.SDK_INT < 33 || checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED) {
-            getSystemService(NotificationManager::class.java).notify(id, notification(getString(message), false))
+            getSystemService(NotificationManager::class.java).notify(session, id, notification(getString(message), false, session))
         }
     }
 
     private fun finishIfIdle() {
         if (running.isNotEmpty()) return
         if (ShellJobs.running()) {
+            if (!jobLock.isHeld) jobLock.acquire(30 * 60_000L)
             startForeground(RUNNING, notification(getString(R.string.job_running), true))
         } else {
+            if (jobLock.isHeld) jobLock.release()
             stopForeground(STOP_FOREGROUND_REMOVE)
             stopSelf()
         }
@@ -88,13 +96,16 @@ class StreamService : Service() {
         ShellJobs.onFinished = null
         main.removeCallbacksAndMessages(null)
         if (ShellJobs.running()) ShellJobs.reset(null)
+        if (jobLock.isHeld) jobLock.release()
         executor.shutdownNow()
         super.onDestroy()
     }
 
-    private fun notification(text: String, ongoing: Boolean): Notification {
+    private fun notification(text: String, ongoing: Boolean, session: String? = null): Notification {
+        val intent = Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP)
+        if (session != null) WaitingNotification.target(this, intent, session)
         val open = PendingIntent.getActivity(
-            this, 0, Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
+            this, 0, intent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
         return Notification.Builder(this, CHANNEL)
@@ -121,8 +132,36 @@ internal object WaitingNotification {
     private const val WAITING = 103
     private const val PREFIX = "app.pocketdsh.waiting."
 
-    fun session(intent: Intent?): String? = intent?.action?.takeIf { it.startsWith(PREFIX) }
-        ?.removePrefix(PREFIX)?.let(StreamRequests::waitingSession)
+    private const val FINISHED = "app.pocketdsh.finished."
+
+    fun target(context: Context, intent: Intent, session: String) {
+        // Exported launcher intents cannot pick a session by providing an extra.
+        val key = FINISHED + java.util.UUID.randomUUID()
+        val saved = context.getSharedPreferences("completion-links", Context.MODE_PRIVATE)
+        val values = saved.all
+        val edit = saved.edit()
+        if (values.size >= 64) values.entries.sortedBy { it.value.toString().substringBefore('/') }
+            .take(values.size - 63).forEach { edit.remove(it.key) }
+        edit.putString(key, System.currentTimeMillis().toString() + "/" + session).apply()
+        intent.action = key
+    }
+
+    fun session(context: Context, intent: Intent?): String? {
+        val action = intent?.action ?: return null
+        if (action.startsWith(PREFIX)) return StreamRequests.waitingSession(action.removePrefix(PREFIX))
+        if (!action.startsWith(FINISHED)) return null
+        val saved = context.getSharedPreferences("completion-links", Context.MODE_PRIVATE)
+        val value = saved.getString(action, null) ?: return null
+        saved.edit().remove(action).apply()
+        return value.substringAfter('/')
+    }
+
+    fun clearStale(context: Context) {
+        val manager = context.getSystemService(NotificationManager::class.java)
+        manager.activeNotifications.filter { it.id == WAITING }.forEach { item ->
+            if (item.tag?.let(StreamRequests::waitingSession) == null) manager.cancel(item.tag, WAITING)
+        }
+    }
 
     fun update(context: Context, id: String, approval: Boolean?) {
         val manager = context.getSystemService(NotificationManager::class.java)

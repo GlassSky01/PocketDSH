@@ -1,7 +1,7 @@
 import { watchJobs, type Job } from '../android/jobs.js'
 import { canWakeJob } from './jobWake.js'
 import { fromGoalResult, nextRound } from './goals.js'
-import { recoverSessions, acknowledge, type LiveRun } from './recovery.js'
+import { recoverSessions, acknowledge, checkpointBase, replayStart, interruptedReply, type LiveRun } from './recovery.js'
 import { create } from 'zustand'
 import { getAbortReason, throwIfAborted } from '../../utils/abort.js'
 import { createId } from '../../utils/id.js'
@@ -1005,6 +1005,7 @@ export const continueReply = (sessionId: string, messageId: string) => {
     // 未记录请求配置的回复，续写时使用默认模型和当前开关。
     model: previous.model ?? getSessionModelConnection(sessionId).model.id,
     thinking: previous.thinking ?? thinking,
+    recovery: undefined,
     status: 'pending',
     stopReason: undefined,
     stopDetails: undefined,
@@ -1013,7 +1014,8 @@ export const continueReply = (sessionId: string, messageId: string) => {
   updateReply(sessionId, reply)
   updateSession(sessionId, (s) => ({ ...s, updatedAt: Date.now() }))
   persist(sessionId)
-  void streamReply(sessionId, reply, { history: path.slice(0, -2), question, prefix: previous })
+  return streamReply(sessionId, reply, { history: path.slice(0, -2),
+    question: previous.recovery ? { ...question, origin: 'recovery' } : question, prefix: previous })
 }
 
 /** 附件补传失败后重试：保留原回答位置，重新补传并请求 */
@@ -1306,7 +1308,8 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
           origin: request.question.origin ?? 'user' as const,
           shell: useAgentSettings.getState().shell && request.question.origin !== 'recovery',
           jobReplies: useAgentSettings.getState().shell ? previousReplies.map((reply) => reply.id) : undefined,
-          checkpoint: !request.prefix,
+          checkpoint: true,
+          runId: crypto.randomUUID(),
           filePolicy: needsReview ? 'ask' as const : policy,
           imageInput: model.image ?? supportsFiles,
           skillUserText: request.prefix || request.question.origin ? undefined : request.question.content,
@@ -1330,6 +1333,7 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
     durationMs: undefined,
     contextTimeZones: clock?.browserTimeZones ?? request.prefix?.contextTimeZones,
   }
+  if (fileTools) {reply = checkpointBase(reply, fileTools.runId, !!request.prefix)}
   updateReply(sessionId, reply)
   let frame = 0
   let networkRetries = 0
@@ -1615,7 +1619,7 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
     if (!completed) {disarmGoal(sessionId)}
     clearStreaming(sessionId)
     const saved = await persist(sessionId)
-    if (saved && fileTools?.checkpoint) {await acknowledge(sessionId, initial.id)}
+    if (saved && fileTools?.checkpoint) {await acknowledge(sessionId, initial.id, fileTools.runId)}
     if (saved && completed && fileTools && request.question.origin !== 'recovery') {
       await runGoalRound(sessionId, reply.id)
     }
@@ -1719,6 +1723,10 @@ export function resolveRecovery(id: string, resume: boolean) {
     return
   }
   const unknown = last.recovery.unknown
+  if (last.recovery.continuation && !unknown.length && canContinueReply(last) &&
+      last.model === getSessionModelConnection(id).model.id) {
+    return continueReply(id, last.id)
+  }
   const message = 'Continue the interrupted task. Review prior tool results and current state first. Do not repeat completed operations.' +
     (unknown.length ? '\nSome tool outcomes are UNKNOWN. Verify current state and ask before retrying any side effect.' : '') +
     (!getContextRounds(history).some(([, reply]) => reply.id === last.id) ? '\nOriginal request: ' + question.content : '')
@@ -1760,10 +1768,9 @@ async function reconnectRun(run: LiveRun) {
   try {
     await ensureSessionLoaded(id)
     const session = getSession(id)
-    const last = session && getVisibleMessages(session).at(-1)
-    if (last?.role !== 'assistant' || last.id !== run.reply) {return}
-    reply = { ...last, blocks: [], toolResults: [], stepMetrics: [], usage: undefined,
-      instructionNotes: [], contextInjections: [], stopReason: undefined, status: 'pending' }
+    const last = session?.messages.find((message) => message.id === run.reply)
+    if (last?.role !== 'assistant' || last.checkpoint?.runId !== run.runId) {return}
+    reply = replayStart(last)
     const response = await fetchWithAndroid('', { signal: controller.signal }, run)
     if (!response.ok || !response.body) {throw new Error('Request ended before reconnection.')}
     const events = run.openAI ? completionEvents(response.body, controller.signal) : messageEvents(response.body, controller.signal)
@@ -1782,14 +1789,16 @@ async function reconnectRun(run: LiveRun) {
     }
     reply = settleReply(reply, controller.signal.aborted ? 'stopped' : 'done', Date.now())
   } catch {
-    if (reply) {reply = settleReply(reply, 'stopped', Date.now())}
+    if (reply) {
+      reply = controller.signal.aborted ? settleReply(reply, 'stopped', Date.now()) : interruptedReply(reply, Date.now())
+    }
   } finally {
     cancelAnimationFrame(frame)
     if (reply) {updateReply(id, reply)}
     clearStreaming(id)
     if (reply?.status !== 'done') {disarmGoal(id)}
     if (reply && await persist(id)) {
-      await acknowledge(id, run.reply)
+      await acknowledge(id, run.reply, run.runId)
       if (reply.stopReason === 'end_turn' && reply.status === 'done') {await runGoalRound(id, run.reply)}
     }
   }

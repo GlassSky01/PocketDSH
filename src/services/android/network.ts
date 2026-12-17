@@ -33,6 +33,7 @@ export type AndroidFileTools = {
   shell?: boolean
   jobReplies?: string[]
   checkpoint?: boolean
+  runId?: string
   filePolicy?: import('../agentSettings.js').FilePolicy
   imageInput?: boolean
   imageRefs?: { id: string; ref: string }[]

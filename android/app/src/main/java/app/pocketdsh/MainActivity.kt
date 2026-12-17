@@ -36,7 +36,7 @@ class MainActivity : Activity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        WaitingNotification.session(intent)?.let {
+        WaitingNotification.session(this, intent)?.let {
             waitingSession.set(it)
             webView.evaluateJavascript("document.dispatchEvent(new Event('pocketdshwaiting'))", null)
         }
@@ -44,7 +44,7 @@ class MainActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        waitingSession.set(WaitingNotification.session(intent))
+        waitingSession.set(WaitingNotification.session(this, intent))
         if (applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0) {
             WebView.setWebContentsDebuggingEnabled(true)
         }
@@ -55,6 +55,7 @@ class MainActivity : Activity() {
 
         webView = WebView(this)
         bridge = AndroidBridge(this, webView)
+        current = java.lang.ref.WeakReference(this)
         with(webView.settings) {
             @Suppress("SetJavaScriptEnabled")
             javaScriptEnabled = true
@@ -243,6 +244,7 @@ class MainActivity : Activity() {
         microphoneRequest?.deny()
         folderChooser = null
         sharedStorageSettings = null
+        if (current?.get() === this) current = null
         bridge?.close()
         (webView.parent as? android.view.ViewGroup)?.removeView(webView)
         webView.destroy()
@@ -250,6 +252,11 @@ class MainActivity : Activity() {
     }
 
     companion object {
+        private var current: java.lang.ref.WeakReference<MainActivity>? = null
+        internal fun jobsChanged() {
+            current?.get()?.webView?.evaluateJavascript("document.dispatchEvent(new Event('pocketdshjobs'))", null)
+        }
+
         const val ORIGIN = "https://appassets.androidplatform.net"
         private const val FILE_CHOOSER = 10
         private const val MICROPHONE = 11

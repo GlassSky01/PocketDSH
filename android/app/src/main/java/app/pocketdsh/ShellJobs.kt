@@ -16,7 +16,7 @@ internal object ShellJobs {
     init { ShellOutput.expire() }
     private val jobs = linkedMapOf<String, Job>()
     val controls = setOf("job_list", "job_output", "job_kill")
-    @Volatile var onFinished: (() -> Unit)? = null
+    @Volatile var onFinished: ((String) -> Unit)? = null
 
     const val FULL_ACCESS = "danger-full-access"
 
@@ -280,7 +280,7 @@ internal object ShellJobs {
                     finishedAt = System.currentTimeMillis()
                     done.countDown()
                 }
-                onFinished?.invoke()
+                onFinished?.invoke(owner)
             }
         }
 

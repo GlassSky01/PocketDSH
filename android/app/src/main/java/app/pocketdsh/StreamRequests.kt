@@ -61,7 +61,7 @@ internal object StreamRequests {
             val root = File(context.noBackupFilesDir, "run-checkpoints")
             check(root.isDirectory || root.mkdirs() || root.isDirectory)
             RunCheckpoint.file(root, identity.getString("session"), identity.getString("reply"),
-                workspace.options.getBoolean("openAI")).also {
+                workspace.options.getBoolean("openAI"), workspace.options.optString("runId")).also {
                 check(it.createNewFile()) { "An earlier request still needs recovery." }
                 RunCheckpoint.sync(it)
             }
@@ -98,20 +98,23 @@ internal object StreamRequests {
     fun checkpoint(context: Context, action: String, args: JSONObject): Any {
         val root = File(context.noBackupFilesDir, "run-checkpoints")
         if (action == "checkpoint.list") {
+            runCatching { WaitingNotification.clearStale(context) }
             val list = RunCheckpoint.list(root)
             val active = jobs.entries.associate { (id, job) -> job.file to id }
             for (entry in list.objects()) {
-                val file = RunCheckpoint.file(root, entry.getString("session"), entry.getString("reply"), entry.getBoolean("openAI"))
+                val file = RunCheckpoint.file(root, entry.getString("session"), entry.getString("reply"), entry.getBoolean("openAI"), entry.optString("runId"))
                 entry.put("request", active[file])
             }
             return list
         }
-        val file = RunCheckpoint.file(root, args.getString("session"), args.getString("reply"), args.getBoolean("openAI"))
+        val file = RunCheckpoint.file(root, args.getString("session"), args.getString("reply"), args.getBoolean("openAI"), args.optString("runId"))
         check(jobs.values.none { it.file == file && !it.finished }) { "Request is still active." }
         if (action == "checkpoint.read") return RunCheckpoint.read(file, args.getLong("offset"))
         check(!file.exists() || file.delete())
         return JSONObject()
     }
+
+    fun session(id: String) = jobs[id]?.workspace?.options?.optJSONObject("fileObservation")?.optString("session")
 
     fun waitingSession(id: String): String? {
         val job = jobs[id] ?: return null
@@ -164,6 +167,8 @@ internal object StreamRequests {
         @Volatile var finished = false
             private set
         private val durable = file.parentFile?.name == "run-checkpoints"
+        private var lastSyncAt = 0L
+        private var syncedBytes = 0L
         @Volatile private var failure: String? = null
         @Volatile private var closed = false
 
@@ -264,8 +269,18 @@ internal object StreamRequests {
 
         private fun emitFrame(data: String) {
             append("data: $data\n\n")
-            if (durable && (data.startsWith("{\"type\":\"pocketdsh_") || data == "[DONE]" ||
-                    data.startsWith("{\"type\":\"message_stop\""))) RunCheckpoint.sync(file)
+            if (durable) {
+                val now = android.os.SystemClock.elapsedRealtime()
+                // Streaming text has no tool boundary. Bound the amount pending
+                // between syncs without forcing storage on every small delta.
+                if (data.startsWith("{\"type\":\"pocketdsh_") || data == "[DONE]" ||
+                    data.startsWith("{\"type\":\"message_stop\"") || now - lastSyncAt >= 1000 ||
+                    received - syncedBytes >= 32768) {
+                    RunCheckpoint.sync(file)
+                    syncedBytes = received
+                    lastSyncAt = now
+                }
+            }
             if (response == null) response = responseInfo(200, "text/event-stream")
         }
 

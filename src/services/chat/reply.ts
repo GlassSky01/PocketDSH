@@ -182,6 +182,7 @@ export const settleReply = (
   error?: AssistantMessage['error']
 ): AssistantMessage => ({
   ...reply,
+  checkpoint: undefined,
   status,
   error,
   completedAt: status === 'done' ? now : undefined,

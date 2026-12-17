@@ -43,6 +43,7 @@ class WorkspaceLockVerification : Instrumentation() {
     private var gitScale = false
     private var gitReplay = false
     private var guests = false
+    private var recoveryTest: String? = null
 
     override fun onCreate(arguments: Bundle?) {
         super.onCreate(arguments)
@@ -51,6 +52,7 @@ class WorkspaceLockVerification : Instrumentation() {
         workspaceOnly = arguments?.getString("workspaceOnly") == "true"
         shellIsolation = arguments?.getString("shellIsolation") == "true"
         gitScale = arguments?.getString("gitScale") == "true"
+        recoveryTest = arguments?.getString("recovery")
         guests = arguments?.getString("guests") == "true"
         gitReplay = arguments?.getString("gitReplay") == "true"
         justBash = arguments?.getString("justBash") == "true"
@@ -61,7 +63,9 @@ class WorkspaceLockVerification : Instrumentation() {
         val report = Bundle()
         try {
             val mode = sharedStorageMode
-            if (guests) {
+            if (recoveryTest != null) {
+                report.putString("stream", RecoveryVerification(this).run(checkNotNull(recoveryTest)))
+            } else if (guests) {
                 report.putString("stream", JustBashVerification(this).use { it.verifyGuests() })
             } else if (gitReplay) {
                 report.putString("stream", JustBashVerification(this).use { it.verifyReplay() })

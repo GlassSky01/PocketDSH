@@ -84,7 +84,19 @@ export type ReplyStatus = 'pending' | 'streaming' | 'done' | 'stopped' | 'error'
 export type AssistantMessage = MessageBranch & {
   id: string
   role: 'assistant'
-  recovery?: { unknown: string[]; at: number }
+  recovery?: { unknown: string[]; at: number; continuation?: boolean }
+  /** Lengths before this run. A continuation appends to these exact boundaries. */
+  checkpoint?: {
+    runId: string
+    blocks: number
+    steps: number
+    tools: number
+    contexts: number
+    instructions: number
+    prefix: boolean
+    continuation: boolean
+    workspaceInstructions?: WorkspaceInstructionState
+  }
   createdAt: number
   /** 未记录模型时为 null，续写使用当前默认模型。 */
   model: ChatModel | null
