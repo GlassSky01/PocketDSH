@@ -23,6 +23,9 @@ test('local Git matches native queries and produces a valid index and commit', a
   write('removed.txt', 'deleted later\n')
   git('add', '.')
   git('commit', '-qm', 'second')
+  git('branch', '修订/检查')
+  git('branch', '1234567', 'HEAD^')
+  const shortHead = git('rev-parse', '--short', 'HEAD').trim()
   rmSync(join(dir, 'removed.txt'))
   write('added.txt', 'added\n')
   write('tracked.txt', 'staged\n')
@@ -42,7 +45,9 @@ test('local Git matches native queries and produces a valid index and commit', a
   const run = args => gitCommand(request, () => false).execute(args, { cwd: '/work/nested' })
   for (const packed of [false, true]) {
     if (packed) git('gc', '--quiet')
-    for (const cmd of ['branch --show-current', 'log --oneline -n 1', 'rev-parse HEAD', 'ls-files', 'status --short',
+    for (const cmd of ['branch --show-current', 'log --oneline -n 1', 'rev-parse HEAD', 'rev-parse --short HEAD^',
+      'rev-parse --verify main', 'rev-parse HEAD~1', 'rev-parse --verify 修订/检查', 'rev-parse 1234567',
+      'rev-parse ' + shortHead, 'rev-parse 修订/检查@{0}~1', 'rev-parse HEAD@{0}^', 'ls-files', 'status --short',
       'diff', 'diff --cached', 'diff HEAD', 'diff --staged --name-status', 'diff --name-only',
       'diff -- tracked.txt', 'diff HEAD~1 HEAD', 'show HEAD:tracked.txt', 'show HEAD~1:tracked.txt',
       'show :tracked.txt', 'show --oneline HEAD', 'show --oneline HEAD^', 'show --oneline -s HEAD']) {
@@ -55,6 +60,8 @@ test('local Git matches native queries and produces a valid index and commit', a
   for (const args of [
     ['show', 'HEAD:../outside'], ['show', 'HEAD:nested/a.bin'], ['show', 'HEAD:missing'], ['show', ':removed.txt'],
     ['diff', '--output=write.patch'], ['diff', '--', '../outside'], ['diff', 'HEAD~9', 'HEAD'],
+    ['rev-parse', '--verify', '0'.repeat(40)], ['rev-parse', 'HEAD', 'main'], ['rev-parse', 'HEAD@{999}'],
+    ['rev-parse', 'HEAD@{0}^2'], ['rev-parse', 'HEAD@{0}~99'], ['rev-parse', 'HEAD@{0}~../'],
   ]) {
     const failure = await run(args)
     assert.notEqual(failure.exitCode, 0, args.join(' '))
@@ -121,17 +128,22 @@ test('linked worktrees, pending edits and missing grants cannot fall through to 
   assert.deepEqual(calls, [['list', '/work/sub']])
 })
 
-test('empty workspace to first local commit, scoped add, ignored files and deletions', async t => {
+function localRepository(t) {
   const dir = mkdtempSync(join(tmpdir(), 'pdsh-init-'))
   t.after(() => rmSync(dir, { recursive: true, force: true }))
-  const git = (...args) => execFileSync('git', args, { cwd: dir, encoding: 'utf8' })
+  const native = (args, env = {}) => execFileSync('git', ['-c', 'commit.gpgsign=false', ...args], {
+    cwd: dir, encoding: 'utf8', env: { ...process.env, ...env },
+  })
+  const git = (...args) => native(args)
   const local = key => join(dir, key.slice(5))
   const request = async (op, key) => {
     assert.ok(key.startsWith('/work') && !key.includes('..'))
     const file = local(key)
     if (op === 'gitSoftReset' || op === 'gitMixedReset' || op === 'gitBranch' || op === 'gitStash' || op === 'gitMerge' || op === 'gitCheckout') return existsSync(file)
     if (op === 'list') return readdirSync(file, { withFileTypes: true }).map(f => f.name + (f.isDirectory() ? '/' : ''))
-    if (op === 'gitWatch' || op === 'gitStage' || op === 'directory') return true
+    if (op === 'gitWatch' || op === 'gitAmend' || op === 'gitStage' || op === 'directory') {
+      return true
+    }
     try { return readFileSync(file, op === 'gitRead' ? 'base64' : 'utf8') }
     catch (e) { if (op === 'read' && e.code === 'ENOENT') return null; throw e }
   }
@@ -151,6 +163,118 @@ test('empty workspace to first local commit, scoped add, ignored files and delet
     }
     return result.stdout
   }
+  return { dir, git, run, native }
+}
+
+test('amend preserves authorship, parents, staged and unstaged layers and native recovery', async t => {
+  const { dir, git, run, native } = localRepository(t)
+  git('init', '-q', '-b', 'main')
+  git('config', 'core.autocrlf', 'false')
+  git('config', 'user.name', 'Device Editor')
+  git('config', 'user.email', 'editor@example.invalid')
+  const file = join(dir, 'note.txt')
+  const index = join(dir, '.git/index')
+  const head = () => git('rev-parse', 'HEAD').trim()
+  const log = format => git('log', '-1', '--format=' + format).trimEnd()
+  const originalAuthor = 'Original Author <author@example.invalid>'
+  await assert.rejects(run(['commit', '--amend', '-m', 'nothing']), /No commit to amend/)
+  writeFileSync(file, 'original\n')
+  git('add', 'note.txt')
+  git('commit', '-q', '--author', originalAuthor, '--date=1700000000 -0630', '-m', 'initial')
+  const first = head()
+  const created = log('%an <%ae> %at %ai')
+  git('gc', '--quiet')
+  writeFileSync(file, 'staged\n')
+  git('add', 'note.txt')
+  writeFileSync(file, 'working\n')
+  const staged = readFileSync(index)
+  const rename = ['commit', '--amend', '--only', '-m', '新标题', '-m', '正文\n第二行']
+  await run(rename)
+  assert.deepEqual(readFileSync(index), staged)
+  assert.equal(git('show', 'HEAD:note.txt'), 'original\n')
+  assert.equal(git('show', ':note.txt'), 'staged\n')
+  assert.equal(log('%P'), '')
+  assert.equal(log('%an <%ae> %at %ai'), created)
+  assert.equal(log('%cn <%ce>'), 'Device Editor <editor@example.invalid>')
+  assert.equal(log('%B'), '新标题\n\n正文\n第二行')
+  assert.match(await run(['reflog', '-1']), /HEAD@\{0\}: commit \(amend\): 新标题/)
+  assert.equal(git('rev-parse', 'HEAD@{1}').trim(), first)
+  const renamed = head()
+  const noEdit = ['commit', '--amend', '--no-edit']
+  await run(noEdit)
+  assert.deepEqual(readFileSync(index), staged)
+  assert.equal(git('show', 'HEAD:note.txt'), 'staged\n')
+  assert.equal(readFileSync(file, 'utf8'), 'working\n')
+  assert.equal(git('status', '--porcelain'), ' M note.txt\n')
+  assert.equal(log('%B'), '新标题\n\n正文\n第二行')
+  assert.equal(log('%an <%ae> %at %ai'), created)
+  assert.equal(await run(['show', 'HEAD@{1}:note.txt']), 'original\n')
+  assert.equal(await run(['rev-parse', '--verify', 'HEAD@{1}']), renamed + '\n')
+  assert.equal(await run(['rev-parse', '--short', 'main@{1}']), renamed.slice(0, 7) + '\n')
+  assert.equal(git('rev-parse', 'main@{1}').trim(), renamed)
+
+  // Repeat the same operation with native Git and the exact same committer date.
+  const amended = head()
+  const date = log('%ct %ci').split(' ')
+  git('update-ref', 'refs/heads/main', renamed, amended)
+  native(noEdit, { GIT_COMMITTER_DATE: date[0] + ' ' + date.at(-1) })
+  assert.equal(head(), amended)
+  await run(['commit', '--amend', '--reset-author', '--no-edit'])
+  assert.equal(log('%an <%ae>'), 'Device Editor <editor@example.invalid>')
+  assert.equal(log('%at'), log('%ct'))
+  await run(['reset', '--soft', 'HEAD@{1}'])
+  assert.equal(head(), amended)
+  assert.equal(readFileSync(file, 'utf8'), 'working\n')
+  git('fsck', '--no-dangling')
+})
+
+test('amend validates options and empty trees, and never creates an extra parent', async t => {
+  const { dir, git, run } = localRepository(t)
+  git('init', '-q', '-b', 'main')
+  git('config', 'core.autocrlf', 'false')
+  git('config', 'user.name', 'Tester')
+  git('config', 'user.email', 'tester@example.invalid')
+  const file = join(dir, 'note.txt')
+  writeFileSync(file, 'one\n')
+  git('add', '.')
+  await run(['commit', '-m', '--amend'])
+  const first = git('rev-parse', 'HEAD')
+  git('rm', '--cached', '-q', 'note.txt')
+  await assert.rejects(run(['commit', '--amend', '--no-edit']), /empty/)
+  assert.equal(git('rev-parse', 'HEAD'), first)
+  writeFileSync(file, 'two\n')
+  git('add', '.')
+  await run(['commit', '-m', 'second'])
+  await run(['commit', '-m', 'reword', '--amend'])
+  assert.equal(git('rev-parse', 'HEAD^'), first)
+  assert.equal(git('rev-list', '--count', 'HEAD'), '2\n')
+  const before = git('reflog')
+  for (const flags of [['--amend'], ['--amend', '-m'], ['--amend', '-m', '  '], ['--amend', '--no-edit', 'note.txt'],
+    ['--amend', '--edit'], ['--amend', '-a', '--no-edit'], ['--no-edit'], ['--reset-author', '-m', 'bad'], ['--only', '-m', 'bad']]) {
+    await assert.rejects(run(['commit', ...flags]))
+  }
+  writeFileSync(file, 'one\n')
+  git('add', '.')
+  await assert.rejects(run(['commit', '--amend', '-m', 'empty']), /empty/)
+  assert.equal(git('reflog'), before)
+  await run(['commit', '--amend', '--allow-empty', '--no-edit'])
+  assert.equal(git('diff', 'HEAD^', 'HEAD'), '')
+  git('switch', '-qc', 'feature')
+  writeFileSync(file, 'feature\n')
+  git('commit', '-qam', 'feature')
+  git('switch', '-q', 'main')
+  git('merge', '--no-ff', '-qm', 'merge', 'feature')
+  const parents = git('log', '-1', '--format=%P')
+  await run(['commit', '--amend', '-m', 'new merge message'])
+  assert.equal(git('log', '-1', '--format=%P'), parents)
+  assert.equal(parents.trim().split(' ').length, 2)
+  assert.equal(await run(['rev-parse', 'HEAD^2']), git('rev-parse', 'HEAD^2'))
+  assert.equal(await run(['rev-parse', 'HEAD@{1}^2']), git('rev-parse', 'HEAD^2'))
+  git('fsck', '--no-dangling')
+})
+
+test('empty workspace to first local commit, scoped add, ignored files and deletions', async t => {
+  const { dir, git, run } = localRepository(t)
   await assert.rejects(run(['init', '-b', '../bad']))
   await run(['init', '-b', 'topic'])
   await assert.rejects(run(['init']))

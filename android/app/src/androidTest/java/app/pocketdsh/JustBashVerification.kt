@@ -73,6 +73,8 @@ internal class JustBashVerification(private val test: Instrumentation) : AutoClo
             runGit("git config --local user.name 'Device Fixture'")
             runGit("git config user.email test@example.invalid")
             check(runGit("git config --get user.name", "read-only") == "Device Fixture\n")
+            check(runCatching { runGit("git commit --amend --no-edit") }
+                .exceptionOrNull()?.message?.contains("No commit to amend") == true)
             WorkspaceFiles.writeText(storage, "$dir/.gitignore", "*.tmp\n")
             WorkspaceFiles.writeText(storage, "$dir/skipped.tmp", "ignored")
             WorkspaceFiles.writeText(storage, path, "first\n")
@@ -241,8 +243,86 @@ internal class JustBashVerification(private val test: Instrumentation) : AutoClo
             runGit("git checkout feature")
             check(WorkspaceFiles.readText(storage, "$dir/new.txt") == "added\n")
             check(runGit("git status --short", "read-only") == "(no output)")
+            measure(storage, "amend") { verifyAmend(storage, dir, path) }
         } finally {
             storage.deleteFolder(dir, true)
+        }
+    }
+
+    private fun verifyAmend(storage: WorkspaceStorage, dir: String, path: String) {
+        fun read(cmd: String) = execute(storage, path, cmd, "read-only")
+        val ref = "$dir/.git/refs/heads/feature"
+        val initial = WorkspaceFiles.readText(storage, ref)
+        val reword = "git commit --amend --only -m '修订标题'"
+        val amend = "git commit --amend --no-edit"
+        check(runCatching { read(reword) }.exceptionOrNull()?.message?.contains("Read-only") == true)
+        val review = ScriptSnapshot(context, storage, null, ShellState(dir), JSONObject().put("command", reword),
+            "ask", { _, _ -> })
+        var change = ""
+        val refusal = runCatching {
+            review.execute({}, { request ->
+                change = request.getJSONArray("changes").getString(0)
+                false
+            }) { _, _, _ -> error("Rejected amendment was written") }
+        }
+        check(refusal.exceptionOrNull()?.message?.contains("rejected") == true)
+        check(change.startsWith("git commit --amend " + initial.take(7) + " → "))
+        check(WorkspaceFiles.readText(storage, ref) == initial)
+
+        WorkspaceFiles.writeText(storage, path, "staged for amend\n")
+        execute(storage, path, "git add first.txt", "workspace-write")
+        WorkspaceFiles.writeText(storage, path, "still editing\n")
+        execute(storage, path, reword, "ask") { true }
+        val renamed = WorkspaceFiles.readText(storage, ref)
+        check(renamed != initial)
+        check(read("git show HEAD:first.txt") == "feature\n")
+        check(read("git show :first.txt") == "staged for amend\n")
+
+        val conflict = runCatching {
+            execute(storage, path, amend, "ask") {
+                WorkspaceFiles.writeText(storage, ref, initial)
+                true
+            }
+        }
+        check(conflict.exceptionOrNull()?.message?.contains("Git input changed") == true)
+        check(WorkspaceFiles.readText(storage, ref) == initial)
+        WorkspaceFiles.writeText(storage, ref, renamed)
+        if (storage is LocalHomeStorage) {
+            val logs = listOf("$dir/.git/logs/HEAD", "$dir/.git/logs/refs/heads/feature")
+            val before = logs.map { WorkspaceFiles.readText(storage, it) }
+            var failOnce = true
+            val broken = object : WorkspaceStorage by storage {
+                override fun write(path: String, writer: (java.io.OutputStream) -> Unit) {
+                    storage.write(path, writer)
+                    if (path == ref && failOnce) {
+                        failOnce = false
+                        error("Simulated amend failure")
+                    }
+                }
+            }
+            val failure = runCatching { execute(broken, path, amend, "workspace-write") }
+            check(failure.exceptionOrNull()?.message == "Simulated amend failure")
+            check(WorkspaceFiles.readText(storage, ref) == renamed)
+            check(logs.map { WorkspaceFiles.readText(storage, it) } == before)
+        }
+        execute(storage, path, amend, "workspace-write")
+        check(read("git show HEAD:first.txt") == "staged for amend\n")
+        check(read("git show 'HEAD@{1}:first.txt'") == "feature\n")
+        check(read("git rev-parse --verify 'HEAD@{1}'") == renamed)
+        check(read("git show HEAD^:first.txt") == "first\n")
+        check(read("git reflog -n 1").contains("commit (amend): 修订标题"))
+        check(read("git log --oneline -1").contains("修订标题"))
+        check(WorkspaceFiles.readText(storage, path) == "still editing\n")
+        execute(storage, path, "git branch '修订/检查'", "workspace-write")
+        check(read("git rev-parse --verify '修订/检查'") == WorkspaceFiles.readText(storage, ref))
+        check(read("git rev-parse '修订/检查@{0}~1'") == read("git rev-parse 'HEAD@{1}^'"))
+        if (storage is LocalHomeStorage) {
+            val packed = WorkspaceFiles.readText(storage, ref).trim()
+            WorkspaceFiles.writeText(storage, "$dir/.git/packed-refs", "$packed refs/heads/feature\n")
+            storage.deleteFile(ref)
+            execute(storage, path, "git commit --amend --only -m 'packed'", "workspace-write")
+            check(read("git rev-parse 'feature@{1}'").trim() == packed)
+            check(read("git reflog feature -1").contains("commit (amend): packed"))
         }
     }
 

@@ -44,22 +44,43 @@ export async function reflog(repo, name) {
   })
 }
 
-export async function revision(repo, ref) {
-  const selector = /^(.+)@\{(\d+)\}$/.exec(ref)
-  if (selector) {
-    const rows = await reflog(repo, selector[1])
-    const n = Number(selector[2])
+async function baseRevision(repo, name, entry) {
+  if (entry !== undefined) {
+    const rows = await reflog(repo, name)
+    const n = Number(entry)
     const oid = n === rows.length ? rows.at(-1)?.old : rows[n]?.oid
-    if (!oid || /^0+$/.test(oid)) throw Error('No such reflog entry: ' + ref)
+    if (!oid || /^0+$/.test(oid)) {
+      throw Error('No such reflog entry: ' + name + '@{' + entry + '}')
+    }
     return oid
   }
-  const parts = /^([A-Za-z0-9_][\w./-]*?)(?:~(\d{1,2})|(\^))?$/.exec(ref)
-  if (!parts || parts[1].includes('..')) throw Error('Unsupported revision: ' + ref)
-  const name = checkPath(parts[1])
-  let oid = /^[0-9a-f]{7,39}$/.test(name) ? await expandOid({ ...repo, oid: name }) : await resolveRef({ ...repo, ref: name })
-  for (let n = Number(parts[2] ?? (parts[3] ? 1 : 0)); n; n--) {
-    oid = (await readCommit({ ...repo, oid })).commit.parent[0]
-    if (!oid) throw Error('No such ancestor: ' + ref)
+  // A branch can look like an abbreviated object ID. Prefer the actual ref.
+  try {
+    return await resolveRef({ ...repo, ref: name })
+  } catch (error) {
+    if (error.code !== 'NotFoundError' || !/^[0-9a-f]{7,39}$/.test(name)) {
+      throw error
+    }
+    return expandOid({ ...repo, oid: name })
+  }
+}
+
+export async function revision(repo, ref) {
+  const parts = /^([\p{L}\p{N}_][\p{L}\p{N}_./-]*)(?:@\{(\d+)\})?(?:~(\d{1,2})|\^(\d{0,2}))?$/u.exec(ref)
+  if (!parts || parts[1].includes('..')) {
+    throw Error('Unsupported revision: ' + ref)
+  }
+  const [, name, entry, distance, parent] = parts
+  let oid = await baseRevision(repo, checkPath(name), entry)
+  // ~N follows the first parent N times. ^N selects the Nth parent once.
+  const nth = parent === '' ? 1 : Number(parent ?? 0)
+  const steps = nth ? 1 : Number(distance ?? 0)
+  const index = nth ? nth - 1 : 0
+  for (let n = 0; n < steps; n++) {
+    oid = (await readCommit({ ...repo, oid })).commit.parent[index]
+    if (!oid) {
+      throw Error('No such ancestor: ' + ref)
+    }
   }
   return oid
 }

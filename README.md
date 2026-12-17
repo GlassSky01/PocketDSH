@@ -121,7 +121,7 @@ Android Shell 默认关闭。开启后，模型可通过 `android_shell` 执行�
 | `git stash drop [stash@{n}]` | 删除指定记录，不修改工作区。删除后其余记录重新编号 |
 | `git merge --ff-only topic`、`git merge topic` | 仅快进合并本地分支，保留当前分支名。已包含目标提交时不做修改，历史分叉时停止 |
 | `git branch -d topic` | 删除已合并到当前提交的本地分支。不支持强制删除、删除当前分支或删除已打包的引用 |
-| `git rev-parse HEAD` | 查看提交 ID，支持 `--short HEAD`、`--abbrev-ref HEAD`、`--show-toplevel` |
+| `git rev-parse [--short] [--verify] 提交` | 查看提交 ID，支持中文分支名、`HEAD~1` 和日志编号。`--verify` 检查提交可读。也可用 `--abbrev-ref HEAD`、`--show-toplevel` |
 | `git log --oneline -n 5` | 查看简短历史，默认 10 条，最多 99 条 |
 | `git ls-files` | 列出索引中的文件 |
 | `git diff`、`git diff --cached` | 分别查看未暂存和已暂存的修改，`--staged` 等同于 `--cached` |
@@ -140,8 +140,15 @@ Android Shell 默认关闭。开启后，模型可通过 `android_shell` 执行�
 | `git reset --mixed HEAD~1` | 将当前分支和暂存区恢复到上一个提交，保留工作区文件 |
 | `git reset` | 默认使用 `--mixed HEAD`，取消全部暂存，保留工作区文件 |
 | `git commit -m "更新说明"` | 将整个暂存区提交到当前本地分支。需要仓库的 `.git/config` 中已设置 `user.name` 和 `user.email` |
+| `git commit --amend --no-edit` | 用暂存区内容替换最近一次提交，保留原提交说明 |
+| `git commit --amend -m "新说明"` | 修订最近一次提交，同时更新内容和提交说明 |
+| `git commit --amend --only -m "新说明"` | 只改提交说明，已暂存的内容留给下一次提交 |
 
-差异和提交查询可用 `--name-only` 或 `--name-status` 只列出路径或变更类型，也可以用 `-- 路径` 限定文件或目录。路径从仓库根开始，不展开通配符。例如 `git diff --cached -- src`。支持分支名、提交 ID、`HEAD^` 和 `HEAD~N`。二进制文件仅提示差异。未跟踪文件请用 `git status --short` 查看。
+修订会替换当前分支的最后一个提交，保留原父提交、原作者和作者时间，提交者使用当前仓库身份。加 `--reset-author` 可将作者也改成当前仓库身份。可重复使用 `-m` 分段写说明。修订不会自动加入未暂存的修改。如果提交会变空，需显式加 `--allow-empty`。这里不打开编辑器，修订时请提供 `-m` 或 `--no-edit`。启用日志时，修订后可立即用 `git show 'HEAD@{1}'` 核对原提交，也可用 `git rev-parse --verify 'HEAD@{1}'` 记下完整 ID 以备恢复。
+
+差异和提交查询可用 `--name-only` 或 `--name-status` 只列出路径或变更类型，也可以用 `-- 路径` 限定文件或目录。路径从仓库根开始，不展开通配符。例如 `git diff --cached -- src`。二进制文件仅提示差异。未跟踪文件请用 `git status --short` 查看。
+
+`rev-parse`、`show`、`diff` 和 `reset` 都可以在分支名、提交 ID 或日志编号后追加一个祖先选择符。`~N` 沿第一个父提交回溯 N 次，`^` 取第一个父提交，`^2` 取合并提交的第二个父提交，数字范围为 0 到 99。例如刚修订过合并提交时，`git show 'HEAD@{1}^2'` 可以查看修订前的第二个父提交。
 
 从当前目录向上查找到授权根为止。工作区需要能列出真实的 `.git/` 目录。暂不跟随 Git worktree 或子模块的 `.git` 指向文件。不支持联网、运行 Git 钩子或签名提交。单个文件或 pack 最多读取 1 MiB，每次脚本累计最多读取 4 MiB 的 Git 数据，仍受脚本时间、请求数和输出大小限制。适合小型仓库，状态不做重命名检测。
 

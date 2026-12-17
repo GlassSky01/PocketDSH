@@ -14,6 +14,7 @@ internal class GitSnapshot(private val files: ShellFiles, private val active: ()
     private var stash = false
     private var saving = false
     private var resetMode: String? = null
+    private var amendFrom: String? = null
     private var merging = false
     private val staged = linkedSetOf<String>()
     private var total = 0
@@ -43,6 +44,11 @@ internal class GitSnapshot(private val files: ShellFiles, private val active: ()
         return data.toByteArray()
     }
 
+    private fun previousRef(prefix: String, ref: String): String? =
+        inputs.getValue(prefix + ref).before?.toString(Charsets.UTF_8)?.trim()
+            ?: inputs.getValue(prefix + "packed-refs").before?.toString(Charsets.UTF_8)?.lineSequence()
+                ?.singleOrNull { it.endsWith(" $ref") }?.substringBefore(' ')
+
     fun request(op: String, key: String, name: String): Any {
         val input = inputs.getOrPut(key) {
             val file = files.resolve(name)
@@ -52,6 +58,16 @@ internal class GitSnapshot(private val files: ShellFiles, private val active: ()
             Input(file, bytes)
         }
         if (op == "gitRead") return Base64.encodeToString(checkNotNull(input.before), Base64.NO_WRAP)
+        if (op == "gitAmend") {
+            val root = checkNotNull(meta)
+            val ref = checkNotNull(branch)
+            require(amendFrom == null && resetMode == null && !stash && targetRef == null &&
+                input.file.root === root.root && input.file.path == root.path + "/" + ref)
+            val old = previousRef(key.removeSuffix(ref), ref) ?: return false
+            require(old.matches(Regex("[0-9a-f]{40}")))
+            amendFrom = old
+            return true
+        }
         if (op == "gitSoftReset" || op == "gitMixedReset") {
             val root = checkNotNull(meta)
             require(resetMode == null && !stash && targetRef == null && input.file.root === root.root &&
@@ -168,11 +184,13 @@ internal class GitSnapshot(private val files: ShellFiles, private val active: ()
             }
             writes[dest] = data
         }
-        if (resetMode != null) {
+        if (amendFrom != null) {
+            val tip = inputs.getValue(prefix + checkNotNull(branch)).file
+            require(!stash && resetMode == null && targetRef == null && tip in writes)
+            require(writes.keys.all { it == tip || it.path.startsWith(root.path + "/objects/") })
+        } else if (resetMode != null) {
             val ref = checkNotNull(branch)
-            val old = inputs.getValue(prefix + ref).before?.toString(Charsets.UTF_8)?.trim()
-                ?: inputs.getValue(prefix + "packed-refs").before?.toString(Charsets.UTF_8)?.lineSequence()
-                    ?.singleOrNull { it.endsWith(" $ref") }?.substringBefore(' ')
+            val old = previousRef(prefix, ref)
             val backup = inputs.getValue(prefix + "ORIG_HEAD").file
             require(old != null && writes[backup]?.toString(Charsets.UTF_8) == "$old\n")
             require(writes.keys.all { it == backup || it == inputs.getValue(prefix + ref).file ||
@@ -208,9 +226,7 @@ internal class GitSnapshot(private val files: ShellFiles, private val active: ()
             val pointer = if (merging) checkNotNull(branch) else "HEAD"
             if (merging) {
                 require(pointer in paths)
-                val source = inputs.getValue(prefix + targetRef).before?.toString(Charsets.UTF_8)?.trim()
-                    ?: inputs.getValue(prefix + "packed-refs").before?.toString(Charsets.UTF_8)?.lineSequence()
-                        ?.singleOrNull { it.endsWith(" $targetRef") }?.substringBefore(' ')
+                val source = previousRef(prefix, checkNotNull(targetRef))
                 val destination = inputs.getValue(prefix + pointer).file
                 require(source != null && writes[destination]?.toString(Charsets.UTF_8)?.trim() == source)
             }
@@ -225,9 +241,7 @@ internal class GitSnapshot(private val files: ShellFiles, private val active: ()
     private fun validateReflogs(prefix: String, logs: Map<String, ByteArray?>) {
         val current = checkNotNull(branch)
         val zero = "0".repeat(40)
-        fun previous(ref: String) = inputs.getValue(prefix + ref).before?.toString(Charsets.UTF_8)?.trim()
-            ?: inputs.getValue(prefix + "packed-refs").before?.toString(Charsets.UTF_8)?.lineSequence()
-                ?.singleOrNull { it.endsWith(" $ref") }?.substringBefore(' ') ?: zero
+        fun previous(ref: String) = previousRef(prefix, ref) ?: zero
         val switching = inputs.getValue(prefix + "HEAD").file in writes
         for ((ref, data) in logs) {
             val log = inputs.getValue(prefix + "logs/" + ref)
@@ -275,6 +289,11 @@ internal class GitSnapshot(private val files: ShellFiles, private val active: ()
     }
 
     fun describe(summary: JSONArray) {
+        amendFrom?.let { old ->
+            val path = checkNotNull(meta).path + "/" + branch
+            val next = checkNotNull(writes.entries.single { it.key.path == path }.value).toString(Charsets.UTF_8)
+            summary.put("git commit --amend " + old.take(7) + " → " + next.take(7))
+        }
         resetMode?.let { mode ->
             val root = checkNotNull(meta)
             val ref = writes.entries.firstOrNull { it.key.path == root.path + "/" + branch }
@@ -290,7 +309,7 @@ internal class GitSnapshot(private val files: ShellFiles, private val active: ()
     fun verify() {
         if (!watched) return
         val root = checkNotNull(meta)
-        if (targetRef != null || stash || resetMode != null) check(!files.reader(root.root).exists(root.path + "/worktrees")) {
+        if (targetRef != null || stash || resetMode != null || amendFrom != null) check(!files.reader(root.root).exists(root.path + "/worktrees")) {
             "Branch changes are unavailable in a repository with linked worktrees."
         }
         val logLocks = writes.keys.filter { it.path.startsWith(root.path + "/logs/") }
