@@ -87,8 +87,10 @@ internal class DocumentWorkspaceStorage(
 
     private fun folderPath(path: String): List<String> = if (path == ".") emptyList() else workspacePath(path)
 
-    private fun listed(id: String): List<Entry> =
-        children(id).filter { validPathPart(it.name) }
+    private fun listed(id: String): List<Entry> = listed(children(id))
+
+    private fun listed(entries: List<Entry>): List<Entry> =
+        entries.filter { validPathPart(it.name) }
             .sortedWith(compareByDescending<Entry> { it.isDirectory }.thenBy(String.CASE_INSENSITIVE_ORDER) { it.name })
             .take(5001)
 
@@ -102,6 +104,47 @@ internal class DocumentWorkspaceStorage(
         (rootId == grantedId || rootId.startsWith("$grantedId/")) &&
             SharedStorageFiles.isGranted() &&
             resolver.persistedUriPermissions.any { grant -> grant.uri == tree && grant.isReadPermission }
+    }
+
+    /** One read phase only. Never reuse a provider listing across approval or a write. */
+    internal fun readView(): WorkspaceStorage = object : WorkspaceStorage by this {
+        private val root by lazy(LazyThreadSafetyMode.NONE) { rootEntry() }
+        private val directories = mutableMapOf<String, Map<String, List<Entry>>>()
+        private var remaining = 10_000
+
+        private fun directory(id: String): Map<String, List<Entry>> {
+            directories[id]?.let { return it }
+            val rows = children(id)
+            val index = rows.groupBy { it.name }
+            if (rows.size <= remaining && directories.size < 256) {
+                remaining -= rows.size
+                directories[id] = index
+            }
+            return index
+        }
+
+        private fun lookup(path: String): Entry? {
+            var current = root
+            for (part in folderPath(path)) {
+                require(current.isDirectory) { "The parent path is not a folder." }
+                val matches = directory(current.id)[part] ?: return null
+                require(matches.size == 1) { "More than one document has the requested name." }
+                current = matches.single()
+            }
+            return current
+        }
+
+        override fun listFolder(path: String): List<String> {
+            val folder = lookup(path)?.takeIf { it.isDirectory } ?: error("The folder does not exist.")
+            return listed(directory(folder.id).values.flatten()).map { it.displayName() }
+        }
+
+        override fun exists(path: String) = lookup(path) != null
+        override fun modifiedAt(path: String) = lookup(path)?.modified
+        override fun open(path: String): InputStream {
+            val entry = lookup(path)?.takeUnless { it.isDirectory } ?: error("The file does not exist.")
+            return resolver.openInputStream(uri(entry.id)) ?: error("Could not read the selected file.")
+        }
     }
 
     /** Reuse IDs only during this read-only traversal. Mutations still resolve fresh paths. */
@@ -183,8 +226,10 @@ internal class DocumentWorkspaceStorage(
         return (targetParts + actualName).joinToString("/")
     }
 
+    private fun rootEntry() = entries(uri(rootId)).singleOrNull() ?: error("The selected folder is unavailable.")
+
     private fun resolve(path: List<String>): Entry? {
-        var current = entries(uri(rootId)).singleOrNull() ?: error("The selected folder is unavailable.")
+        var current = rootEntry()
         for (part in path) {
             require(current.isDirectory) { "The parent path is not a folder." }
             val matches = children(current.id).filter { it.name == part }
@@ -238,8 +283,14 @@ internal class DocumentWorkspaceStorage(
     fun documentUri(path: String) = uri(resolve(workspacePath(path))?.takeUnless { it.isDirectory }?.id
         ?: error("The file does not exist."))
 
+    internal fun openIfPresent(path: String): InputStream? {
+        val entry = resolve(workspacePath(path)) ?: return null
+        check(!entry.isDirectory) { "Expected a regular file." }
+        return resolver.openInputStream(uri(entry.id)) ?: error("Could not read the selected file.")
+    }
+
     override fun open(path: String): InputStream =
-        resolver.openInputStream(documentUri(path)) ?: error("Could not read the selected file.")
+        openIfPresent(path) ?: error("The file does not exist.")
 
     fun checkOutsideOtherRoot(path: String, other: DocumentWorkspaceStorage) {
         if (tree.authority != other.tree.authority) return

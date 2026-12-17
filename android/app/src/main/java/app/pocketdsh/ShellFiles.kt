@@ -10,6 +10,18 @@ internal class ShellFiles(
     private val state: ShellState, private val writable: Boolean, private val active: () -> Unit,
     private val observe: (String, String?) -> Unit, private val record: ChangeRecorder
 ) {
+    private val views = mutableMapOf<WorkspaceStorage, WorkspaceStorage>()
+
+    fun beginReadPhase() {
+        check(views.isEmpty())
+        for (storage in listOfNotNull(workspace, home)) {
+            if (storage is DocumentWorkspaceStorage) views[storage] = storage.readView()
+        }
+    }
+
+    fun endReadPhase() = views.clear()
+    fun reader(root: WorkspaceStorage) = views[root] ?: root
+
     private var entries = 0
     private var bytes = 0
     private var writes = 0
@@ -39,7 +51,7 @@ internal class ShellFiles(
 
     fun list(raw: String): List<String> {
         val dir = resolve(raw)
-        val result = dir.root.listFolder(dir.path)
+        val result = reader(dir.root).listFolder(dir.path)
         entries += result.size
         require(entries <= 5000) { "Directory limit exceeded." }
         return result.sorted()
@@ -60,15 +72,15 @@ internal class ShellFiles(
     fun read(file: ShellPath, remember: Boolean = true): String {
         active()
         require(file.path != ".") { "Expected a regular file." }
-        if (!file.root.exists(file.path)) throw java.io.FileNotFoundException(file.label)
-        val text = file.root.open(file.path).use { WorkspaceFiles.readText(it, FILTER_LIMIT) }
+        if (!reader(file.root).exists(file.path)) throw java.io.FileNotFoundException(file.label)
+        val text = reader(file.root).open(file.path).use { WorkspaceFiles.readText(it, FILTER_LIMIT) }
         bytes += text.toByteArray().size
         require(bytes <= 1048576) { "Shell input exceeds 1 MiB." }
         if (remember) observe(file.label, text)
         return text
     }
 
-    fun prior(file: ShellPath): String? = if (file.root.exists(file.path)) read(file, false) else null
+    fun prior(file: ShellPath): String? = if (reader(file.root).exists(file.path)) read(file, false) else null
 
     private fun mutation(file: ShellPath) {
         active()

@@ -26,6 +26,7 @@ internal class ScriptSnapshot(
         var total = 0
         var traffic = 0L
         val git = GitSnapshot(files, active)
+        files.beginReadPhase()
         val result = ScriptWorker(context, active).execute(input) { op, key ->
             active()
             val root = when {
@@ -47,7 +48,7 @@ internal class ScriptSnapshot(
                     require(entries.sumOf { it.length } <= 131072) { "[limit] Directory listing too large." }
                     JSONArray(entries)
                 }
-                "gitRead", "gitWatch", "gitStage", "gitBranch", "gitCheckout" -> {
+                "gitRead", "gitWatch", "gitStage", "gitBranch", "gitMerge", "gitCheckout" -> {
                     require(relative.isNotEmpty())
                     git.request(op, key, name)
                 }
@@ -57,7 +58,7 @@ internal class ScriptSnapshot(
                     val entry = targets.getOrPut(key) {
                         val file = files.resolve(name)
                         if (op == "directory") {
-                            val children = if (file.root.exists(file.path)) files.list(name) else null
+                            val children = if (files.reader(file.root).exists(file.path)) files.list(name) else null
                             return@getOrPut Entry(file, if (children == null) null else "", true, children)
                         }
                         val text = files.prior(file)
@@ -74,6 +75,7 @@ internal class ScriptSnapshot(
             require(traffic <= 1048576) { "[limit] Script file messages exceed 1 MiB." }
             response
         }
+        files.endReadPhase()
         active()
         val output = result.getString("stdout") + result.getString("stderr").let {
             if (it.isEmpty()) "" else "\n[stderr]\n$it"
@@ -134,15 +136,18 @@ internal class ScriptSnapshot(
             }
             synchronized(WorkspaceFiles) {
                 active()
+                files.beginReadPhase()
                 git.verify()
-                git.publish(observe, record)
                 targets.values.forEach { entry ->
                     val file = entry.file
                     if (entry.folder) {
-                        val now = if (file.root.exists(file.path)) file.root.listFolder(file.path).sorted() else null
+                        val source = files.reader(file.root)
+                        val now = if (source.exists(file.path)) source.listFolder(file.path).sorted() else null
                         check(now == entry.children) { "Directory changed during script: " + file.label }
                     } else check(files.prior(file) == entry.before) { "File changed during script: " + file.label }
                 }
+                files.endReadPhase()
+                git.publish(observe, record)
                 val folders = changes.keys.filter { it.folder }.sortedBy { it.file.path.length }
                 for (entry in folders) if (changes[entry] != null) {
                     active()

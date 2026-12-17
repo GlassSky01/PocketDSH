@@ -11,6 +11,7 @@ internal class GitSnapshot(private val files: ShellFiles, private val active: ()
     private val writes = linkedMapOf<ShellPath, ByteArray?>()
     private val checkout = mutableSetOf<String>()
     private var targetRef: String? = null
+    private var merging = false
     private val staged = linkedSetOf<String>()
     private var total = 0
     private var watched = false
@@ -19,9 +20,14 @@ internal class GitSnapshot(private val files: ShellFiles, private val active: ()
     val hasChanges get() = writes.isNotEmpty()
 
     private fun read(file: ShellPath): ByteArray? {
-        if (!file.root.exists(file.path)) return null
+        val source = files.reader(file.root)
+        val input = when {
+            source is DocumentWorkspaceStorage -> source.openIfPresent(file.path) ?: return null
+            source.exists(file.path) -> source.open(file.path)
+            else -> return null
+        }
         val data = ByteArrayOutputStream()
-        file.root.open(file.path).use { stream ->
+        input.use { stream ->
             val buffer = ByteArray(8192)
             while (true) {
                 active()
@@ -43,10 +49,11 @@ internal class GitSnapshot(private val files: ShellFiles, private val active: ()
             Input(file, bytes)
         }
         if (op == "gitRead") return Base64.encodeToString(checkNotNull(input.before), Base64.NO_WRAP)
-        if (op == "gitBranch" || op == "gitCheckout") {
+        if (op == "gitBranch" || op == "gitMerge" || op == "gitCheckout") {
             val root = checkNotNull(meta)
             require(input.file.root === root.root)
-            if (op == "gitBranch") {
+            if (op != "gitCheckout") {
+                merging = op == "gitMerge"
                 val ref = input.file.path.removePrefix(root.path + "/")
                 require(input.file.path == root.path + "/" + ref && ref.startsWith("refs/heads/") &&
                     !ref.equals(branch, true) && targetRef == null)
@@ -129,9 +136,18 @@ internal class GitSnapshot(private val files: ShellFiles, private val active: ()
         } else {
             val paths = writes.keys.map { it.path.removePrefix(root.path + "/") }
             val workFiles = checkout.map { inputs.getValue(it).file.path }.toSet()
-            require(paths.all { it == targetRef || it == "HEAD" || it == "index" || it in workFiles })
+            val pointer = if (merging) checkNotNull(branch) else "HEAD"
+            if (merging) {
+                require(pointer in paths)
+                val source = inputs.getValue(prefix + targetRef).before?.toString(Charsets.UTF_8)?.trim()
+                    ?: inputs.getValue(prefix + "packed-refs").before?.toString(Charsets.UTF_8)?.lineSequence()
+                        ?.singleOrNull { it.endsWith(" $targetRef") }?.substringBefore(' ')
+                val destination = inputs.getValue(prefix + pointer).file
+                require(source != null && writes[destination]?.toString(Charsets.UTF_8)?.trim() == source)
+            }
+            require(paths.all { (!merging && it == targetRef) || it == pointer || it == "index" || it in workFiles })
             require(paths.containsAll(workFiles))
-            require(if (checkout.isEmpty()) "index" !in paths else "HEAD" in paths && "index" in paths)
+            require(if (checkout.isEmpty()) "index" !in paths else pointer in paths && "index" in paths)
         }
         check(root.root.canWriteWorkspace()) { "$denied Read-only scope." }
     }
@@ -146,13 +162,13 @@ internal class GitSnapshot(private val files: ShellFiles, private val active: ()
     fun verify() {
         if (!watched) return
         val root = checkNotNull(meta)
-        if (targetRef != null) check(!root.root.exists(root.path + "/worktrees")) {
+        if (targetRef != null) check(!files.reader(root.root).exists(root.path + "/worktrees")) {
             "Branch changes are unavailable in a repository with linked worktrees."
         }
         for (lock in listOf("config.lock", "index.lock", "HEAD.lock", "packed-refs.lock", "MERGE_HEAD", "CHERRY_PICK_HEAD",
             "REVERT_HEAD", "rebase-apply", "rebase-merge", checkNotNull(branch) + ".lock") + listOfNotNull(targetRef?.let { "$it.lock" })) {
             active()
-            check(!root.root.exists(root.path + "/" + lock)) { "Repository busy: $lock" }
+            check(!files.reader(root.root).exists(root.path + "/" + lock)) { "Repository busy: $lock" }
         }
         for ((file, before) in inputs.values) {
             active()
@@ -167,7 +183,7 @@ internal class GitSnapshot(private val files: ShellFiles, private val active: ()
         val touched = mutableListOf<ShellPath>()
         val created = mutableListOf<ShellPath>()
         fun order(file: ShellPath) = when {
-            file.path == root.path + "/HEAD" -> 3
+            file.path == root.path + "/HEAD" || merging && file.path == root.path + "/" + branch -> 3
             file.path == root.path + "/index" -> 2
             file.path.startsWith(root.path + "/refs/") -> 1
             else -> 0

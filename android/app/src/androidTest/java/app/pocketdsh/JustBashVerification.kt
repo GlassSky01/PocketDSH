@@ -24,7 +24,18 @@ internal class JustBashVerification(private val test: Instrumentation) : AutoClo
         return result.content
     }
 
-    fun verifyStorage(storage: WorkspaceStorage, path: String) {
+    private fun measure(storage: WorkspaceStorage, label: String, block: () -> Unit) {
+        if (storage !is DocumentWorkspaceStorage) return block()
+        val start = SystemClock.elapsedRealtime()
+        block()
+        val elapsed = SystemClock.elapsedRealtime() - start
+        test.sendStatus(0, android.os.Bundle().apply {
+            putString("stream", "SAF $label took $elapsed ms\n")
+        })
+    }
+
+    fun verifyStorage(storage: WorkspaceStorage, path: String) = measure(storage, "shell suite") {
+
         val original = WorkspaceFiles.readText(storage, path)
         val cmd = "for f in note.md; do echo verified >> \"\$f\"; done"
         check(execute(storage, path, "cat note.md", "read-only") == original)
@@ -42,8 +53,8 @@ internal class JustBashVerification(private val test: Instrumentation) : AutoClo
         check(storage.exists(parent + "renamed/inner/a.txt"))
         execute(storage, path, "rm -r renamed", "workspace-write")
         check(!storage.exists(parent + "renamed"))
-        verifyGit(storage, path, parent)
-        verifyFirstCommit(storage, parent)
+        measure(storage, "repository operations") { verifyGit(storage, path, parent) }
+        measure(storage, "init and branches") { verifyFirstCommit(storage, parent) }
     }
 
     private fun verifyFirstCommit(storage: WorkspaceStorage, parent: String) {
@@ -123,6 +134,14 @@ internal class JustBashVerification(private val test: Instrumentation) : AutoClo
             runGit("git switch main")
             check(!storage.exists("$dir/new.txt") && WorkspaceFiles.readText(storage, path) == "first\n")
             check(runCatching { runGit("git branch -d feature") }.isFailure)
+            if (storage is LocalHomeStorage) {
+                check(runCatching { runGit("git merge feature", "read-only") }.isFailure)
+                check(runCatching { execute(storage, path, "git merge --ff-only feature", "ask") { false } }.isFailure)
+                check(WorkspaceFiles.readText(storage, path) == "first\n")
+                check(runGit("git merge --ff-only feature").contains("Fast-forward"))
+                check(runGit("git branch --show-current", "read-only") == "main\n")
+                check(runGit("git merge feature").contains("Already up to date"))
+            }
             runGit("git checkout feature")
             check(WorkspaceFiles.readText(storage, "$dir/new.txt") == "added\n")
             check(runGit("git status --short", "read-only") == "(no output)")
@@ -163,8 +182,12 @@ internal class JustBashVerification(private val test: Instrumentation) : AutoClo
             check("new file mode 100644" in patch && "+history\n" in patch) { patch }
             val staged = execute(storage, path, "git diff --cached --name-status", "read-only")
             check(staged == "D\thistory.txt\n") { staged }
-            val status = execute(storage, path, "git status --short", "read-only")
-            check("?? " + path.substringAfterLast('/') in status) { status }
+            measure(storage, "git status x3") {
+                repeat(3) {
+                    val status = execute(storage, path, "git status --short", "read-only")
+                    check("?? " + path.substringAfterLast('/') in status) { status }
+                }
+            }
             val repo = AndroidShell.acquire(session, context.cacheDir, context)
             val query = if (parent.isEmpty()) "git rev-parse HEAD" else "cd " + parent.trimEnd('/') + " && git rev-parse HEAD"
             val result = repo.dispatch(JSONObject().put("command", query), "read-only", storage, null, "git-test",
@@ -184,6 +207,16 @@ internal class JustBashVerification(private val test: Instrumentation) : AutoClo
             }.exceptionOrNull()?.message?.contains("Git input changed") == true)
             check(!storage.exists("$meta/index"))
             WorkspaceFiles.writeText(storage, path, original)
+            val lock = "$meta/index.lock"
+            val busy = runCatching {
+                execute(storage, path, add, "ask") {
+                    WorkspaceFiles.writeText(storage, lock, "busy")
+                    true
+                }
+            }
+            check(busy.exceptionOrNull()?.message?.contains("Repository busy") == true)
+            check(!storage.exists("$meta/index"))
+            storage.deleteFile(lock)
             execute(storage, path, add, "ask") { true }
             check(execute(storage, path, "git show :note.md", "read-only") == original)
             WorkspaceFiles.writeText(storage, path, "changed\n")

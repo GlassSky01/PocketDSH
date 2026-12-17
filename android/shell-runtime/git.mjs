@@ -95,7 +95,7 @@ async function run(repo, [cmd, ...args]) {
     const commits = await log({ ...repo, depth: match ? Number(match[1]) : 10 })
     return commits.map(({ oid, commit }) => oid.slice(0, 7) + ' ' + commit.message.split('\n')[0])
   }
-  throw Error('Supported local Git commands: init, config, status, branch, rev-parse, ls-files, log, diff, show, add, restore, commit')
+  throw Error('Supported local Git commands: init, config, status, branch, switch, merge, rev-parse, ls-files, log, diff, show, add, restore, commit')
 }
 
 async function initialize(dir, args, drive) {
@@ -209,8 +209,10 @@ async function switchFiles(repo, current, request, pending, head, target) {
 
 async function planBranch(repo, current, request, pending, cmd, options, ref) {
   const meta = repo.dir + '/.git/'
+  const merging = cmd === 'merge'
+  if (merging && options[0] === '--ff-only') options = options.slice(1)
   const deleting = cmd === 'branch' && options[0] === '-d'
-  const creating = cmd === 'branch' ? !deleting : options[0] === (cmd === 'switch' ? '-c' : '-b')
+  const creating = cmd === 'branch' ? !deleting : !merging && options[0] === (cmd === 'switch' ? '-c' : '-b')
   const name = options.at(-1)
   if (options.length !== (deleting || (creating && cmd !== 'branch') ? 2 : 1) ||
       !/^[\p{L}\p{N}_][\p{L}\p{N}_./-]{0,127}$/u.test(name) || name === 'HEAD' || name.includes('..') ||
@@ -227,11 +229,21 @@ async function planBranch(repo, current, request, pending, cmd, options, ref) {
   if (!creating && !exists) throw Error('Unknown local branch: ' + name)
   if (dest === ref) {
     if (deleting) throw Error('Cannot delete the current branch')
+    if (merging) return 'Already up to date.\n'
     return 'Already on ' + name + '\n'
   }
   const oid = await resolveRef({ ...repo, ref })
-  const loose = await request('gitBranch', meta + dest)
+  const loose = await request(merging ? 'gitMerge' : 'gitBranch', meta + dest)
   const target = creating ? oid : await resolveRef({ ...repo, ref: dest })
+  if (merging) {
+    if (oid === target || await isDescendent({ ...repo, oid, ancestor: target })) return 'Already up to date.\n'
+    if (!await isDescendent({ ...repo, oid: target, ancestor: oid })) {
+      throw Error('Branches have diverged. Only fast-forward merges are supported.')
+    }
+    await switchFiles(repo, current, request, pending, oid, target)
+    pending.set(meta + ref, Buffer.from(target + '\n'))
+    return 'Updating ' + oid.slice(0, 7) + '..' + target.slice(0, 7) + '\nFast-forward\n'
+  }
   if (deleting) {
     const packed = await repo.fs.promises.readFile(meta + 'packed-refs', 'utf8')
       .catch(e => { if (e.code === 'ENOENT') return ''; throw e })
@@ -256,7 +268,7 @@ async function planWrite(repo, args, request, drive, plan, cwd) {
   const meta = dir + '/.git/'
   const pending = new Map()
   const [cmd, ...options] = args
-  const branching = ['branch', 'switch', 'checkout'].includes(cmd)
+  const branching = ['branch', 'switch', 'checkout', 'merge'].includes(cmd)
   let paths = options.slice()
   const staged = cmd === 'restore' && paths[0] === '--staged'
   if (staged) paths.shift()
@@ -346,7 +358,7 @@ export function gitCommand(request, dirty, drive, plan) {
       }
       const repo = await repository(ctx.cwd, request)
       if (args[0] === 'config') return await identity(repo, args.slice(1), plan, request)
-      if (plan && (['add', 'restore', 'commit', 'switch', 'checkout'].includes(args[0]) ||
+      if (plan && (['add', 'restore', 'commit', 'switch', 'checkout', 'merge'].includes(args[0]) ||
           (args[0] === 'branch' && args.length > 1 && args[1] !== '--show-current'))) {
         const stdout = await planWrite(repo, args, request, drive, plan, ctx.cwd)
         return { exitCode: 0, stdout, stderr: '' }
