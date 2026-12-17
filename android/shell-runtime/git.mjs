@@ -1,6 +1,6 @@
 import { inspectGit, stagedBlob } from './git-diff.mjs'
 import { Buffer } from 'buffer'
-import { add, commit, getConfig, init, setConfig, remove, resetIndex, currentBranch, listBranches, listFiles, log, resolveRef, statusMatrix } from 'isomorphic-git'
+import { isDescendent, readBlob, STAGE, TREE, walk, add, commit, getConfig, init, setConfig, remove, resetIndex, currentBranch, listBranches, listFiles, log, resolveRef, statusMatrix } from 'isomorphic-git'
 
 const missing = () => { throw Object.assign(Error('Missing path'), { code: 'ENOENT' }) }
 const denied = async () => { throw Object.assign(Error('Git is read-only'), { code: 'EROFS' }) }
@@ -40,7 +40,7 @@ async function repository(cwd, request) {
   async function stat(path) {
     const folder = await type(path) === 'dir'
     // Providers have no portable inode or timestamp. Force content comparison.
-    return { mode: folder ? 0o40755 : 0o100644, size: -1, ctimeMs: 0, mtimeMs: 0,
+    return { mode: folder ? 0o40755 : 0o100644, size: -1, ctimeMs: 0, mtimeMs: Date.now(),
       dev: 0, ino: 0, uid: 0, gid: 0, isDirectory: () => folder, isFile: () => !folder,
       isSymbolicLink: () => false }
   }
@@ -173,12 +173,90 @@ async function changedFiles(repo, cwd) {
   return paths
 }
 
+async function switchFiles(repo, current, request, pending, head, target) {
+  const { dir, fs: { promises: disk } } = repo
+  const changes = await walk({ ...repo, trees: [TREE({ ref: head }), TREE({ ref: target }), STAGE()],
+    map: async (path, [before, after, index]) => {
+      if (path === '.') return
+      const [a, b] = await Promise.all([before?.oid(), after?.oid()])
+      if (a === b && await before?.mode() === await after?.mode()) return null
+      const types = await Promise.all([before?.type(), after?.type()])
+      if (types.every(type => !type || type === 'tree')) return
+      if (types.some(type => type && type !== 'blob') ||
+          [await before?.mode(), await after?.mode()].some(mode => mode && mode !== 0o100644)) {
+        throw Error('Unsupported type or mode change: ' + path)
+      }
+      if (path.split('/').some(p => !p || ['.', '..', '.git'].includes(p.toLowerCase())) || /[\\\x00-\x1f]/.test(path)) {
+        throw Error('Unsupported repository path')
+      }
+      if (a !== await index?.oid() || await before?.mode() !== await index?.mode()) {
+        throw Error('Staged changes would be overwritten: ' + path)
+      }
+      return { path, a, b }
+    },
+  })
+  if (changes.length > 30) throw Error('Switch exceeds 30 changed files')
+  for (const { path, a, b } of changes) {
+    const file = dir + '/' + path
+    const exists = await request('gitCheckout', file)
+    if (a ? !exists || !Buffer.from((await readBlob({ ...repo, oid: a })).blob).equals(await disk.readFile(file)) : exists) {
+      throw Error('Local changes would be overwritten: ' + path)
+    }
+    pending.set(file, b ? Buffer.from((await readBlob({ ...repo, oid: b })).blob) : null)
+    await resetIndex({ fs: current.fs, cache: current.cache, gitdir: dir + '/.git', ref: target, filepath: path })
+  }
+}
+
+async function planBranch(repo, current, request, pending, cmd, options, ref) {
+  const meta = repo.dir + '/.git/'
+  const deleting = cmd === 'branch' && options[0] === '-d'
+  const creating = cmd === 'branch' ? !deleting : options[0] === (cmd === 'switch' ? '-c' : '-b')
+  const name = options.at(-1)
+  if (options.length !== (deleting || (creating && cmd !== 'branch') ? 2 : 1) ||
+      !/^[\p{L}\p{N}_][\p{L}\p{N}_./-]{0,127}$/u.test(name) || name === 'HEAD' || name.includes('..') ||
+      name.split('/').some(p => !p || p.startsWith('.') || p.endsWith('.') || p.endsWith('.lock'))) {
+    throw Error('Expected a local branch name; force operations are unsupported')
+  }
+  const dest = 'refs/heads/' + name
+  const branches = await listBranches(repo)
+  const exists = branches.includes(name)
+  if (creating && branches.some(b => {
+    const a = b.toLowerCase(), n = name.toLowerCase()
+    return a === n || a.startsWith(n + '/') || n.startsWith(a + '/')
+  })) throw Error('Branch already exists or conflicts with another branch')
+  if (!creating && !exists) throw Error('Unknown local branch: ' + name)
+  if (dest === ref) {
+    if (deleting) throw Error('Cannot delete the current branch')
+    return 'Already on ' + name + '\n'
+  }
+  const oid = await resolveRef({ ...repo, ref })
+  const loose = await request('gitBranch', meta + dest)
+  const target = creating ? oid : await resolveRef({ ...repo, ref: dest })
+  if (deleting) {
+    const packed = await repo.fs.promises.readFile(meta + 'packed-refs', 'utf8')
+      .catch(e => { if (e.code === 'ENOENT') return ''; throw e })
+    if (!loose || packed.split(/\r?\n/).some(line => line.endsWith(' ' + dest))) throw Error('Cannot delete a packed branch')
+    if (oid !== target && !await isDescendent({ ...repo, oid, ancestor: target })) throw Error('Branch is not merged')
+    pending.set(meta + dest, null)
+    return 'Deleted branch ' + name + '\n'
+  }
+  if (creating) {
+    if (loose) throw Error('Branch already exists')
+    pending.set(meta + dest, Buffer.from(oid + '\n'))
+    if (cmd === 'branch') return ''
+  }
+  if (target !== oid) await switchFiles(repo, current, request, pending, oid, target)
+  pending.set(meta + 'HEAD', Buffer.from('ref: ' + dest + '\n'))
+  return 'Switched to branch ' + name + '\n'
+}
+
 // isomorphic-git writes into an overlay. Only the host can publish it after approval.
 async function planWrite(repo, args, request, drive, plan, cwd) {
   const { dir, fs: { promises: disk } } = repo
   const meta = dir + '/.git/'
   const pending = new Map()
   const [cmd, ...options] = args
+  const branching = ['branch', 'switch', 'checkout'].includes(cmd)
   let paths = options.slice()
   const staged = cmd === 'restore' && paths[0] === '--staged'
   if (staged) paths.shift()
@@ -187,7 +265,7 @@ async function planWrite(repo, args, request, drive, plan, cwd) {
     paths = await changedFiles(repo, cwd)
     if (!paths.length) return ''
   }
-  if (cmd !== 'commit' && (!paths.length || paths.length > 32 || paths.some(path =>
+  if (!branching && cmd !== 'commit' && (!paths.length || paths.length > 32 || paths.some(path =>
     path.startsWith('-') || /[\\*?\x00-\x1f]/.test(path) ||
     path.split('/').some(part => !part || ['.', '..', '.git'].includes(part.toLowerCase()))))) {
     throw Error('Specify 1 to 32 individual repository-relative files')
@@ -204,6 +282,7 @@ async function planWrite(repo, args, request, drive, plan, cwd) {
   await request('gitWatch', meta + ref)
   const fs = { promises: {
     ...disk,
+    async lstat(path) { return { ...await disk.lstat(path), mtimeMs: 0 } },
     async readFile(path, options) {
       if (!pending.has(path)) return disk.readFile(path, options)
       const data = pending.get(path)
@@ -216,7 +295,8 @@ async function planWrite(repo, args, request, drive, plan, cwd) {
   } }
   const current = { ...repo, fs }
   let stdout = ''
-  if (cmd === 'add') {
+  if (branching) stdout = await planBranch(repo, current, request, pending, cmd, options, ref)
+  else if (cmd === 'add') {
     const tracked = new Set(await listFiles(repo))
     for (const filepath of paths) {
       const path = dir + '/' + filepath
@@ -250,8 +330,8 @@ async function planWrite(repo, args, request, drive, plan, cwd) {
     pending.set(meta + ref, Buffer.from(oid + '\n'))
     stdout = '[' + ref.slice(11) + ' ' + oid.slice(0, 7) + '] ' + options[1].split('\n')[0] + '\n'
   }
-  const entries = [...pending].map(([path, data]) => ({ path, bytes: data.toString('base64') }))
-  if (entries.length > 32 || entries.reduce((n, e) => n + e.bytes.length, 0) > 1398104) throw Error('Git write exceeds 32 entries or 1 MiB')
+  const entries = [...pending].map(([path, data]) => ({ path, bytes: data === null ? null : data.toString('base64') }))
+  if (entries.length > 32 || entries.reduce((n, e) => n + (e.bytes?.length ?? 0), 0) > 1398104) throw Error('Git write exceeds 32 entries or 1 MiB')
   plan.entries = entries
   return stdout
 }
@@ -266,7 +346,8 @@ export function gitCommand(request, dirty, drive, plan) {
       }
       const repo = await repository(ctx.cwd, request)
       if (args[0] === 'config') return await identity(repo, args.slice(1), plan, request)
-      if (plan && ['add', 'restore', 'commit'].includes(args[0])) {
+      if (plan && (['add', 'restore', 'commit', 'switch', 'checkout'].includes(args[0]) ||
+          (args[0] === 'branch' && args.length > 1 && args[1] !== '--show-current'))) {
         const stdout = await planWrite(repo, args, request, drive, plan, ctx.cwd)
         return { exitCode: 0, stdout, stderr: '' }
       }

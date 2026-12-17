@@ -8,7 +8,9 @@ import java.io.ByteArrayOutputStream
 internal class GitSnapshot(private val files: ShellFiles, private val active: () -> Unit) {
     private data class Input(val file: ShellPath, val before: ByteArray?)
     private val inputs = mutableMapOf<String, Input>()
-    private val writes = linkedMapOf<ShellPath, ByteArray>()
+    private val writes = linkedMapOf<ShellPath, ByteArray?>()
+    private val checkout = mutableSetOf<String>()
+    private var targetRef: String? = null
     private val staged = linkedSetOf<String>()
     private var total = 0
     private var watched = false
@@ -41,6 +43,22 @@ internal class GitSnapshot(private val files: ShellFiles, private val active: ()
             Input(file, bytes)
         }
         if (op == "gitRead") return Base64.encodeToString(checkNotNull(input.before), Base64.NO_WRAP)
+        if (op == "gitBranch" || op == "gitCheckout") {
+            val root = checkNotNull(meta)
+            require(input.file.root === root.root)
+            if (op == "gitBranch") {
+                val ref = input.file.path.removePrefix(root.path + "/")
+                require(input.file.path == root.path + "/" + ref && ref.startsWith("refs/heads/") &&
+                    !ref.equals(branch, true) && targetRef == null)
+                targetRef = ref
+            } else {
+                val base = root.path.removeSuffix(".git")
+                require(targetRef != null && input.file.path.startsWith(base) &&
+                    workspacePath(input.file.path).none { it.equals(".git", true) })
+                checkout.add(key)
+            }
+            return input.before != null
+        }
         if (op == "gitStage") staged.add(input.file.label)
         watched = true
         if (key.endsWith("/.git/HEAD")) {
@@ -60,9 +78,23 @@ internal class GitSnapshot(private val files: ShellFiles, private val active: ()
         for (i in 0 until entries.length()) {
             val entry = entries.getJSONObject(i)
             val key = entry.getString("path")
+            if (key in checkout) {
+                val dest = inputs.getValue(key).file
+                require(writes.keys.none { it.path.equals(dest.path, true) })
+                val data = if (entry.isNull("bytes")) null else Base64.decode(entry.getString("bytes"), Base64.NO_WRAP)
+                bytes += data?.size ?: 0
+                require(bytes <= 1048576) { "[limit] Git writes exceed 1 MiB." }
+                writes[dest] = data
+                continue
+            }
             require(key.startsWith(prefix))
             val path = key.removePrefix(prefix)
             workspacePath(path)
+            if (entry.isNull("bytes")) {
+                require(path == targetRef && entries.length() == 1 && inputs[key]?.before != null)
+                writes[inputs.getValue(key).file] = null
+                continue
+            }
             val data = Base64.decode(entry.getString("bytes"), Base64.NO_WRAP)
             bytes += data.size
             require(bytes <= 1048576) { "[limit] Git writes exceed 1 MiB." }
@@ -71,6 +103,13 @@ internal class GitSnapshot(private val files: ShellFiles, private val active: ()
             when {
                 path.matches(Regex("objects/[0-9a-f]{2}/[0-9a-f]{38}")) -> {
                     check(!dest.root.exists(dest.path)) { "Git object already exists. Check repository state." }
+                }
+                path == "HEAD" -> {
+                    require(targetRef != null && data.toString(Charsets.UTF_8) == "ref: $targetRef\n")
+                }
+                path == targetRef -> {
+                    require(key in inputs && inputs[key]?.before == null &&
+                        data.toString(Charsets.UTF_8).matches(Regex("[0-9a-f]{40}\n")))
                 }
                 path == "config" -> {
                     require(entries.length() == 1 && key in inputs && data.isNotEmpty() && 0.toByte() !in data)
@@ -85,22 +124,33 @@ internal class GitSnapshot(private val files: ShellFiles, private val active: ()
             }
             writes[dest] = data
         }
-        require(writes.keys.count { !it.path.startsWith(root.path + "/objects/") } == 1)
+        if (targetRef == null) {
+            require(writes.keys.count { !it.path.startsWith(root.path + "/objects/") } == 1)
+        } else {
+            val paths = writes.keys.map { it.path.removePrefix(root.path + "/") }
+            val workFiles = checkout.map { inputs.getValue(it).file.path }.toSet()
+            require(paths.all { it == targetRef || it == "HEAD" || it == "index" || it in workFiles })
+            require(paths.containsAll(workFiles))
+            require(if (checkout.isEmpty()) "index" !in paths else "HEAD" in paths && "index" in paths)
+        }
         check(root.root.canWriteWorkspace()) { "$denied Read-only scope." }
     }
 
     fun describe(summary: JSONArray) {
         staged.forEach { summary.put("git add " + it) }
         writes.keys.forEach { file ->
-            if (!file.path.startsWith(checkNotNull(meta).path + "/objects/")) summary.put("Git " + file.label)
+            if (!file.path.startsWith(checkNotNull(meta).path + "/objects/")) summary.put((if (writes[file] == null) "- " else "Git ") + file.label)
         }
     }
 
     fun verify() {
         if (!watched) return
         val root = checkNotNull(meta)
+        if (targetRef != null) check(!root.root.exists(root.path + "/worktrees")) {
+            "Branch changes are unavailable in a repository with linked worktrees."
+        }
         for (lock in listOf("config.lock", "index.lock", "HEAD.lock", "packed-refs.lock", "MERGE_HEAD", "CHERRY_PICK_HEAD",
-            "REVERT_HEAD", "rebase-apply", "rebase-merge", checkNotNull(branch) + ".lock")) {
+            "REVERT_HEAD", "rebase-apply", "rebase-merge", checkNotNull(branch) + ".lock") + listOfNotNull(targetRef?.let { "$it.lock" })) {
             active()
             check(!root.root.exists(root.path + "/" + lock)) { "Repository busy: $lock" }
         }
@@ -110,32 +160,62 @@ internal class GitSnapshot(private val files: ShellFiles, private val active: ()
         }
     }
 
-    fun publish() {
+    fun publish(observe: (String, String?) -> Unit, record: ChangeRecorder) {
         if (!hasChanges) return
         val root = checkNotNull(meta)
-        val objects = root.path + "/objects/"
-        for ((file, data) in writes.entries.sortedBy { !it.key.path.startsWith(objects) }) {
-            active()
-            val storage = file.root
-            val parent = file.path.substringBeforeLast('/')
-            if (!storage.exists(parent)) {
-                val parts = workspacePath(parent)
-                for (i in parts.indices) {
-                    val dir = parts.take(i + 1).joinToString("/")
-                    if (!storage.exists(dir)) check(storage.createFolder(dir) == dir)
-                }
-            }
-            val before = inputs.values.firstOrNull { it.file == file }?.before
-            check(before.contentEquals(read(file))) { "Git destination changed: " + file.label }
-            active()
-            try {
-                storage.write(file.path) { it.write(data) }
-            } catch (e: Exception) {
-                // SAF may truncate an existing destination before its stream reports failure.
-                if (before != null) runCatching { storage.write(file.path) { it.write(before) } }
-                    .onFailure { e.addSuppressed(it) }
-                throw e
-            }
+        val original = inputs.values.associate { it.file to it.before }
+        val touched = mutableListOf<ShellPath>()
+        val created = mutableListOf<ShellPath>()
+        fun order(file: ShellPath) = when {
+            file.path == root.path + "/HEAD" -> 3
+            file.path == root.path + "/index" -> 2
+            file.path.startsWith(root.path + "/refs/") -> 1
+            else -> 0
         }
+        try {
+            for ((file, data) in writes.entries.sortedBy { order(it.key) }) {
+                active()
+                val storage = file.root
+                val parent = file.path.substringBeforeLast('/', "")
+                if (parent.isNotEmpty() && !storage.exists(parent)) {
+                    val parts = workspacePath(parent)
+                    for (i in parts.indices) {
+                        val dir = parts.take(i + 1).joinToString("/")
+                        if (!storage.exists(dir)) {
+                            check(storage.createFolder(dir) == dir)
+                            created.add(file.copy(path = dir))
+                        }
+                    }
+                }
+                check(original[file].contentEquals(read(file))) { "Git destination changed: " + file.label }
+                active()
+                touched.add(file)
+                if (data == null) storage.deleteFile(file.path)
+                else storage.write(file.path) { it.write(data) }
+            }
+        } catch (e: Exception) {
+            // Providers can truncate on open. Restore only paths touched by this operation.
+            for (file in touched.asReversed()) runCatching {
+                val before = original[file]
+                if (before != null) file.root.write(file.path) { it.write(before) }
+                else if (file.root.exists(file.path)) file.root.deleteFile(file.path)
+            }.onFailure { e.addSuppressed(it) }
+            for (folder in created.asReversed()) runCatching { folder.root.deleteFolder(folder.path, false) }
+            if (e.suppressed.isNotEmpty()) throw IllegalStateException("Git rollback incomplete. Check repository state.", e)
+            throw e
+        }
+        for (key in checkout) {
+            val input = inputs.getValue(key)
+            val after = version(writes[input.file])
+            observe(input.file.label, (after as? WorkspaceChanges.Version.Text)?.content)
+            record(input.file.label, version(input.before), after)
+        }
+    }
+
+    private fun version(bytes: ByteArray?): WorkspaceChanges.Version = when {
+        bytes == null -> WorkspaceChanges.Version.Missing
+        bytes.size > FILTER_LIMIT -> WorkspaceChanges.Version.Oversized
+        else -> runCatching { WorkspaceChanges.Version.Text(WorkspaceFiles.readText(bytes.inputStream(), FILTER_LIMIT)) }
+            .getOrElse { WorkspaceChanges.Version.Binary }
     }
 }

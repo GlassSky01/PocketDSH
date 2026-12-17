@@ -47,7 +47,7 @@ internal class ScriptSnapshot(
                     require(entries.sumOf { it.length } <= 131072) { "[limit] Directory listing too large." }
                     JSONArray(entries)
                 }
-                "gitRead", "gitWatch", "gitStage" -> {
+                "gitRead", "gitWatch", "gitStage", "gitBranch", "gitCheckout" -> {
                     require(relative.isNotEmpty())
                     git.request(op, key, name)
                 }
@@ -135,7 +135,7 @@ internal class ScriptSnapshot(
             synchronized(WorkspaceFiles) {
                 active()
                 git.verify()
-                git.publish()
+                git.publish(observe, record)
                 targets.values.forEach { entry ->
                     val file = entry.file
                     if (entry.folder) {

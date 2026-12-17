@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { mkdtempSync, readFileSync, readdirSync, writeFileSync, mkdirSync, rmSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, readdirSync, writeFileSync, mkdirSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { workspace } from './workspace.mjs'
@@ -127,6 +127,7 @@ test('empty workspace to first local commit, scoped add, ignored files and delet
   const request = async (op, key) => {
     assert.ok(key.startsWith('/work') && !key.includes('..'))
     const file = local(key)
+    if (op === 'gitBranch' || op === 'gitCheckout') return existsSync(file)
     if (op === 'list') return readdirSync(file, { withFileTypes: true }).map(f => f.name + (f.isDirectory() ? '/' : ''))
     if (op === 'gitWatch' || op === 'gitStage' || op === 'directory') return true
     try { return readFileSync(file, op === 'gitRead' ? 'base64' : 'utf8') }
@@ -142,6 +143,7 @@ test('empty workspace to first local commit, scoped add, ignored files and delet
     for (const edit of edits) if (!edit.directory) writeFileSync(local(edit.path), edit.text)
     for (const entry of plan.entries ?? []) {
       const path = local(entry.path)
+      if (entry.bytes === null) { rmSync(path); continue }
       mkdirSync(join(path, '..'), { recursive: true })
       writeFileSync(path, Buffer.from(entry.bytes, 'base64'))
     }
@@ -151,6 +153,7 @@ test('empty workspace to first local commit, scoped add, ignored files and delet
   await run(['init', '-b', 'topic'])
   await assert.rejects(run(['init']))
   assert.equal(git('symbolic-ref', '--short', 'HEAD'), 'topic\n')
+  git('config', '--local', 'core.autocrlf', 'false')
   git('config', '--local', 'core.editor', 'example')
   await run(['config', '--local', 'user.name', 'Mobile Tester'])
   assert.equal(git('config', '--local', 'core.editor'), 'example\n')
@@ -171,6 +174,39 @@ test('empty workspace to first local commit, scoped add, ignored files and delet
   await run(['commit', '-m', 'first local commit'])
   assert.equal(git('log', '-1', '--format=%an <%ae>'), 'Mobile Tester <tester@example.invalid>\n')
   assert.equal(git('status', '--porcelain'), '')
+  await run(['branch', 'backup'])
+  await run(['switch', '-c', 'feature/ui'])
+  assert.equal(git('branch', '--show-current'), 'feature/ui\n')
+  writeFileSync(join(dir, 'b.txt'), 'feature\n')
+  writeFileSync(join(dir, 'new.txt'), 'new\n')
+  await run(['add', '.'])
+  await run(['commit', '-m', 'feature'])
+  writeFileSync(join(dir, 'b.txt'), 'unsaved')
+  await assert.rejects(run(['switch', 'topic']), /overwritten/)
+  git('add', 'b.txt')
+  await assert.rejects(run(['switch', 'topic']), /Staged/)
+  git('restore', '--staged', 'b.txt')
+  git('restore', 'b.txt')
+  writeFileSync(join(dir, 'sub/a.txt'), 'local staged\n')
+  git('add', 'sub/a.txt')
+  writeFileSync(join(dir, 'sub/a.txt'), 'local unstaged\n')
+  await run(['checkout', 'topic'])
+  assert.equal(git('show', ':sub/a.txt'), 'local staged\n')
+  assert.equal(readFileSync(join(dir, 'sub/a.txt'), 'utf8'), 'local unstaged\n')
+  git('restore', '--staged', 'sub/a.txt')
+  git('restore', 'sub/a.txt')
+  assert.equal(readFileSync(join(dir, 'b.txt'), 'utf8'), 'root\n')
+  assert.equal(existsSync(join(dir, 'new.txt')), false)
+  assert.equal(git('status', '--porcelain'), '')
+  await assert.rejects(run(['branch', '-d', 'feature/ui']), /not merged/)
+  await assert.rejects(run(['branch', '-d', 'topic']), /current branch/)
+  await run(['branch', '-d', 'backup'])
+  writeFileSync(join(dir, 'new.txt'), 'untracked\n')
+  await assert.rejects(run(['switch', 'feature/ui']), /overwritten/)
+  rmSync(join(dir, 'new.txt'))
+  await run(['switch', 'feature/ui'])
+  assert.equal(git('status', '--porcelain'), '')
+  await run(['switch', 'topic'])
   rmSync(join(dir, 'sub/a.txt'))
   writeFileSync(join(dir, 'b.txt'), 'updated\n')
   await run(['add', '.'])

@@ -83,6 +83,49 @@ internal class JustBashVerification(private val test: Instrumentation) : AutoClo
             runGit("git commit -m 'first commit'")
             check(runGit("git show HEAD:first.txt", "read-only") == "first\n")
             check(runGit("git status --short", "read-only") == "(no output)")
+            runGit("git branch saved")
+            runGit("git branch -d saved")
+            check(runCatching { runGit("git switch -c blocked", "read-only") }.isFailure)
+            check(!storage.exists("$dir/.git/refs/heads/blocked"))
+            runGit("git switch -c feature")
+            WorkspaceFiles.writeText(storage, path, "feature\n")
+            WorkspaceFiles.writeText(storage, "$dir/new.txt", "added\n")
+            runGit("git add .")
+            runGit("git commit -m 'feature'")
+            check(runCatching { execute(storage, path, "git switch main", "ask") { false } }.isFailure)
+            check(WorkspaceFiles.readText(storage, path) == "feature\n")
+            check(runCatching {
+                execute(storage, path, "git switch main", "ask") {
+                    WorkspaceFiles.writeText(storage, path, "concurrent\n")
+                    true
+                }
+            }.exceptionOrNull()?.message?.contains("Git input changed") == true)
+            check(WorkspaceFiles.readText(storage, path) == "concurrent\n")
+            check(runGit("git branch --show-current", "read-only") == "feature\n")
+            WorkspaceFiles.writeText(storage, path, "feature\n")
+            if (storage is LocalHomeStorage) {
+                var failOnce = true
+                val broken = object : WorkspaceStorage by storage {
+                    override fun write(path: String, writer: (java.io.OutputStream) -> Unit) {
+                        if (failOnce && path == "$dir/.git/HEAD") {
+                            failOnce = false
+                            error("Simulated HEAD failure")
+                        }
+                        storage.write(path, writer)
+                    }
+                }
+                val failure = runCatching { execute(broken, path, "git switch main", "workspace-write") }
+                check(failure.exceptionOrNull()?.message == "Simulated HEAD failure")
+                check(runGit("git branch --show-current", "read-only") == "feature\n")
+                check(runGit("git status --short", "read-only") == "(no output)")
+                check(WorkspaceFiles.readText(storage, "$dir/new.txt") == "added\n")
+            }
+            runGit("git switch main")
+            check(!storage.exists("$dir/new.txt") && WorkspaceFiles.readText(storage, path) == "first\n")
+            check(runCatching { runGit("git branch -d feature") }.isFailure)
+            runGit("git checkout feature")
+            check(WorkspaceFiles.readText(storage, "$dir/new.txt") == "added\n")
+            check(runGit("git status --short", "read-only") == "(no output)")
         } finally {
             storage.deleteFolder(dir, true)
         }
