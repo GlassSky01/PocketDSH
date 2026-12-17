@@ -9,9 +9,13 @@ import java.util.concurrent.ConcurrentHashMap
 internal object AgentRuns {
     private val active = ConcurrentHashMap<AgentScope, AgentGroup>()
 
-    fun attach(group: AgentGroup) {
-        check(active.putIfAbsent(group.journal.scope, group) == null) { "Agent group already active." }
-    }
+    // Opening the journal marks orphaned tasks interrupted. Reserve the scope
+    // before constructing a group so a duplicate request cannot touch a live run.
+    fun attach(scope: AgentScope, create: () -> AgentGroup): AgentGroup =
+        checkNotNull(active.compute(scope) { key, current ->
+            check(current == null) { "Agent group already active." }
+            create().also { check(it.journal.scope == key) }
+        })
 
     fun release(group: AgentGroup) {
         try { group.close() } finally { active.remove(group.journal.scope, group) }

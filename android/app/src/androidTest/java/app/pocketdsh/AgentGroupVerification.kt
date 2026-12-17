@@ -124,6 +124,14 @@ internal fun verifyAgentGroup(app: Context): String {
                     val agent = question.getString("agent")
                     check(handled.add(agent))
                     if (agent == "bob") {
+                        var attempted = false
+                        val duplicate = runCatching {
+                            AgentRuns.attach(journal.scope) {
+                                attempted = true
+                                error("Must not open a second journal while a group is active")
+                            }
+                        }
+                        check(!attempted && duplicate.isFailure)
                         check(AgentRuns.handle(app, "agents.interrupt", panel.put("name", "bob")) == true)
                     } else {
                         check(agent == "alice")

@@ -269,11 +269,12 @@ internal object StreamRequests {
                 val collaboration = run.options.optJSONObject("collaboration")
                 if (collaboration?.optString("mode") in setOf("agents", "team") &&
                     run.options.optString("origin", "user") == "user") {
-                    group = AgentGroup(AgentJournal(app, plugins.scope), checkNotNull(collaboration),
-                        JSONObject(body).getString("model"), ::ensureActive, ::disconnect) { child ->
-                        runChild(run, child)
+                    group = AgentRuns.attach(plugins.scope) {
+                        AgentGroup(AgentJournal(app, plugins.scope), checkNotNull(collaboration),
+                            JSONObject(body).getString("model"), ::ensureActive, ::disconnect) { child ->
+                            runChild(run, child)
+                        }
                     }
-                    AgentRuns.attach(group)
                     group.install(plugins)
                     group.enableWorkflows(app, plugins)
                 }
