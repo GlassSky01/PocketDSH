@@ -210,13 +210,34 @@ internal class JustBashVerification(private val test: Instrumentation) : AutoClo
                         storage.write(path, writer)
                     }
                 }
-                val failed = runCatching { execute(failing, path, "git reset HEAD~1", "workspace-write") }
+                val failed = runCatching { execute(failing, path, "git reset --hard HEAD~1", "workspace-write") }
                 check(failed.exceptionOrNull()?.message == "Simulated reset failure")
                 check(runGit("git rev-parse HEAD", "read-only") == tip)
                 check(WorkspaceFiles.readText(storage, "$dir/.git/ORIG_HEAD") == backup)
                 check(runGit("git reflog", "read-only") == history)
                 check(runGit("git status --short", "read-only") == "(no output)")
             }
+            WorkspaceFiles.writeText(storage, path, "edited\n")
+            check(runCatching { runGit("git reset --hard HEAD~1", "read-only") }.isFailure)
+            check(runCatching { execute(storage, path, "git reset --hard", "ask") { false } }.isFailure)
+            check(WorkspaceFiles.readText(storage, path) == "edited\n")
+            runGit("git restore --source=HEAD^ -- first.txt")
+            check(WorkspaceFiles.readText(storage, path) == "first\n")
+            runGit("git reset --hard HEAD")
+            check(WorkspaceFiles.readText(storage, path) == "feature\n")
+            storage.createFolder("$dir/temp")
+            WorkspaceFiles.writeText(storage, "$dir/temp/draft", "original")
+            check(runGit("git clean -nd", "read-only") == "Would remove temp/\n")
+            check(runCatching { runGit("git clean -fd", "read-only") }.isFailure)
+            check(runCatching {
+                execute(storage, path, "git clean -fd", "ask") {
+                    WorkspaceFiles.writeText(storage, "$dir/temp/draft", "newer")
+                    true
+                }
+            }.exceptionOrNull()?.message?.contains("Git input changed") == true)
+            check(WorkspaceFiles.readText(storage, "$dir/temp/draft") == "newer")
+            check(runGit("git clean -fd") == "Removing temp/\n")
+            check(!storage.exists("$dir/temp") && storage.exists("$dir/skipped.tmp"))
             check(runCatching { execute(storage, path, "git switch main", "ask") { false } }.isFailure)
             check(WorkspaceFiles.readText(storage, path) == "feature\n")
             check(runCatching {

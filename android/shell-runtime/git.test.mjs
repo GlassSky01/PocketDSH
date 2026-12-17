@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { existsSync, mkdtempSync, readFileSync, readdirSync, writeFileSync, mkdirSync, rmSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, readdirSync, writeFileSync, mkdirSync, rmSync, rmdirSync, statSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { workspace } from './workspace.mjs'
@@ -37,6 +37,7 @@ test('local Git matches native queries and produces a valid index and commit', a
     assert.ok(key.startsWith('/work') && !key.includes('..'))
     const file = join(dir, key.slice(5))
     if (op === 'list') return readdirSync(file, { withFileTypes: true }).map(f => f.name + (f.isDirectory() ? '/' : ''))
+    if (op === 'gitRestore' || op === 'gitCheckout') return existsSync(file)
     if (op === 'gitWatch' || op === 'gitStage') return true
     if (op === 'read') return readFileSync(file, 'utf8')
     assert.equal(op, 'gitRead')
@@ -139,6 +140,7 @@ function localRepository(t) {
   const request = async (op, key) => {
     assert.ok(key.startsWith('/work') && !key.includes('..'))
     const file = local(key)
+    if (['gitHardReset', 'gitClean', 'gitCleanDir', 'gitRestore'].includes(op)) return existsSync(file)
     if (op === 'gitTag' || op === 'gitSoftReset' || op === 'gitMixedReset' || op === 'gitBranch' || op === 'gitStash' || op === 'gitMerge' || op === 'gitCheckout') return existsSync(file)
     if (op === 'list') return readdirSync(file, { withFileTypes: true }).map(f => f.name + (f.isDirectory() ? '/' : ''))
     if (op === 'gitWatch' || op === 'gitAmend' || op === 'gitStage' || op === 'directory') {
@@ -157,7 +159,7 @@ function localRepository(t) {
     for (const edit of edits) if (!edit.directory) writeFileSync(local(edit.path), edit.text)
     for (const entry of plan.entries ?? []) {
       const path = local(entry.path)
-      if (entry.bytes === null) { rmSync(path); continue }
+      if (entry.bytes === null) { if (statSync(path).isDirectory()) rmdirSync(path); else rmSync(path); continue }
       mkdirSync(join(path, '..'), { recursive: true })
       writeFileSync(path, Buffer.from(entry.bytes, 'base64'))
     }
@@ -473,7 +475,7 @@ test('empty workspace to first local commit, scoped add, ignored files and delet
   writeFileSync(tracked, 'still editing\n')
   const beforeReset = layers()
   const beforeIndex = readFileSync(join(dir, '.git/index'))
-  for (const args of [['--hard'], ['--soft', '--mixed'], ['--mixed', 'HEAD', 'b.txt'], ['HEAD~99'], ['1'.repeat(40)]]) {
+  for (const args of [['--hard', 'HEAD', 'file'], ['--soft', '--mixed'], ['--mixed', 'HEAD', 'b.txt'], ['HEAD~99'], ['1'.repeat(40)]]) {
     await assert.rejects(run(['reset', ...args]))
   }
   await run(['reset', '--soft', 'HEAD~1'])
@@ -572,4 +574,99 @@ test('local tags, packed refs and path/range log queries match native Git', asyn
   assert.equal(git('rev-parse', 'HEAD'), git('rev-parse', 'v4^0'))
   await run(['tag', '-d', 'v4'])
   git('fsck', '--no-dangling')
+})
+
+function project(t) {
+  const repo = localRepository(t)
+  const { git, dir } = repo
+  git('init', '-q', '-b', 'main')
+  git('config', 'user.name', 'Fixture')
+  git('config', 'user.email', 'fixture@example.invalid')
+  git('config', 'core.autocrlf', 'false')
+  const write = (name, value) => {
+    mkdirSync(join(dir, name, '..'), { recursive: true })
+    writeFileSync(join(dir, name), value)
+  }
+  const save = message => { git('add', '-A'); git('commit', '-qm', message); return git('rev-parse', 'HEAD').trim() }
+  write('.gitignore', '*.tmp\noutput/\n')
+  write('src/file', 'first\n')
+  write('src/data', Buffer.from([0, 1, 255]))
+  const first = save('initial')
+  return { ...repo, first, write, save, text: name => readFileSync(join(dir, name), 'utf8') }
+}
+
+test('restore and hard reset update independent layers, binary files and native reflogs', async t => {
+  const { dir, git, run, first, save, text, write } = project(t)
+  write('src/file', 'second\n')
+  write('new', 'added\n')
+  rmSync(join(dir, 'src/data'))
+  const tip = save('second')
+  write('src/file', 'edited\n')
+  write('draft', 'draft\n')
+  git('add', '.')
+  write('src/file', 'more\n')
+  await run(['restore', '--source=HEAD~1', '-SW', '--', 'src'])
+  assert.equal(text('src/file'), 'first\n')
+  assert.deepEqual(readFileSync(join(dir, 'src/data')), Buffer.from([0, 1, 255]))
+  assert.equal(git('show', ':src/file'), 'first\n')
+  assert.equal(git('show', ':draft'), 'draft\n')
+  await run(['restore', '--staged', '--', 'src/'])
+  assert.equal(git('show', ':src/file'), 'second\n')
+  assert.equal(text('src/file'), 'first\n')
+  const before = git('status', '--short')
+  await assert.rejects(run(['reset', '--hard', first]), /Untracked/)
+  assert.equal(git('status', '--short'), before)
+  assert.equal(git('rev-parse', 'HEAD').trim(), tip)
+  rmSync(join(dir, 'src/data'))
+  write('untracked', 'keep')
+  await run(['reset', '--hard', first])
+  assert.equal(git('rev-parse', 'HEAD').trim(), first)
+  assert.equal(git('rev-parse', 'HEAD@{1}').trim(), tip)
+  assert.equal(git('rev-parse', 'ORIG_HEAD').trim(), tip)
+  assert.equal(git('status', '--short'), '?? untracked\n')
+  assert.equal(existsSync(join(dir, 'draft')), false)
+  assert.equal(existsSync(join(dir, 'new')), false)
+  await run(['reset', '--hard', 'ORIG_HEAD'])
+  assert.equal(text('src/file'), 'second\n')
+  write('src/file', 'more\n')
+  await run(['reset', '--hard'])
+  assert.equal(text('src/file'), 'second\n')
+  assert.equal(text('untracked'), 'keep')
+  await assert.rejects(run(['restore', '-W', 'does-not-exist']), /Unknown/)
+  for (const path of ['.git/HEAD', '../outside', '.GIT/config', '/work', '*']) {
+    await assert.rejects(run(['restore', '--source', 'HEAD', '--', path]))
+  }
+  git('fsck', '--no-progress')
+})
+
+test('clean preview matches Git, scopes subdirectories, keeps ignored files and nested repositories', async t => {
+  const { dir, git, run, write, text } = project(t)
+  write('src/spare', 'spare')
+  write('tmp/a.txt', 'untracked')
+  write('tmp/b.tmp', 'ignored')
+  write('whole/left/file', 'test')
+  write('output/log', 'protected')
+  write('spare', 'spare')
+  write('staged', 'stage')
+  git('add', 'staged')
+  for (const opts of [['-n'], ['-nd'], ['--dry-run', '-d', '--', 'src/'], ['-n', '--', 'whole']]) {
+    assert.equal(await run(['clean', ...opts]), git('clean', ...opts))
+  }
+  write('nested/x', 'save')
+  git('-C', 'nested', 'init', '-q')
+  for (const opts of [[], ['-x'], ['-ff'], ['-fdx'], ['-f', '--', '.git'], ['-f', '--', '..']]) {
+    await assert.rejects(run(['clean', ...opts]))
+  }
+  await run(['clean', '-f'], '/work/src')
+  assert.equal(existsSync(join(dir, 'src/spare')), false)
+  assert.equal(text('spare'), 'spare')
+  await run(['clean', '-fd'])
+  assert.equal(existsSync(join(dir, 'whole')), false)
+  assert.equal(existsSync(join(dir, 'tmp/a.txt')), false)
+  assert.equal(text('tmp/b.tmp'), 'ignored')
+  assert.equal(text('nested/x'), 'save')
+  assert.equal(text('output/log'), 'protected')
+  assert.equal(text('staged'), 'stage')
+  assert.equal(text('src/file'), 'first\n')
+  assert.equal(await run(['clean', '-nd']), '')
 })

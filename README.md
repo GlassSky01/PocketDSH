@@ -143,10 +143,12 @@ Android Shell 默认关闭。开启后，模型可通过 `android_shell` 执行�
 | `git add -- src/main.js README.md` | 暂存指定文件的新增、修改或已跟踪文件的删除 |
 | `git add .` | 暂存当前目录及子目录的变动，遵循忽略规则。审批时列出实际暂存路径 |
 | `git restore --staged -- README.md` | 从 HEAD 恢复索引，保留工作区修改 |
-| `git restore -- README.md` | 用暂存区内容覆盖工作区文件，未暂存的修改会丢失。仅支持已有目录下的 UTF-8 文本 |
+| `git restore -- README.md` | 用暂存区内容覆盖工作区文件，未暂存的修改会丢失。支持普通文件和目录，可加 `--source=提交`，用 `-SW` 同时更新暂存区和工作区 |
 | `git reflog [show] [-n 1..99] [HEAD或本地分支名]` | 查看最近的指针移动，默认显示 HEAD 的最新 99 条 |
 | `git reset --soft HEAD~1` | 将当前分支退回上一个提交，保留暂存区和工作区 |
 | `git reset --mixed HEAD~1` | 将当前分支和暂存区恢复到上一个提交，保留工作区文件 |
+| `git reset --hard HEAD~1` | 恢复分支、暂存区和已跟踪文件，丢弃未提交修改。遇到同名未跟踪文件会中止 |
+| `git clean -n`、`git clean -nd -- src` | 预览未跟踪项。用 `-f` 代替 `-n` 执行删除，`-d` 包含未跟踪目录，保留忽略项和嵌套仓库 |
 | `git reset` | 默认使用 `--mixed HEAD`，取消全部暂存，保留工作区文件 |
 | `git commit -m "更新说明"` | 将整个暂存区提交到当前本地分支。需要仓库的 `.git/config` 中已设置 `user.name` 和 `user.email` |
 | `git commit --amend --no-edit` | 用暂存区内容替换最近一次提交，保留原提交说明 |
@@ -161,13 +163,13 @@ Android Shell 默认关闭。开启后，模型可通过 `android_shell` 执行�
 
 从当前目录向上查找到授权根为止。工作区需要能列出真实的 `.git/` 目录。暂不跟随 Git worktree 或子模块的 `.git` 指向文件。不支持联网、运行 Git 钩子或签名提交。工作区比对在 Android 端流式计算 Git 对象 ID，每次最多比对 256 MiB，单个已知长度的文件上限为 32 MiB，长度未知时为 4 MiB。单个 Git 数据文件或解压对象上限为 4 MiB，每次最多传回 16 MiB 的 Git 数据。通过 [Git pack 索引](https://git-scm.com/docs/gitformat-pack)（SHA-1、索引 v2）按需读取对象，支持两种增量压缩，整个 pack 可以大于单个对象的限制。开启自动换行转换时使用 Git 兼容的文件读取方式。仍有执行时间、请求次数和输出大小限制。
 
-每次单独调用一条 Git 写命令。新仓库可依次执行 `git init`，设置姓名、邮箱，执行 `git add .`，用 `git diff --cached` 检查后再提交。除 `git add .` 外，暂存和恢复需指定具体文件，不支持通配符或整目录恢复。Git 元数据单次最多写入 32 项、合计 1 MiB，索引本身占一项。批量暂存超限时请分批指定文件。
+每次单独调用一条 Git 写命令。新仓库可依次执行 `git init`，设置姓名、邮箱，执行 `git add .`，用 `git diff --cached` 检查后再提交。暂存可用 `git add .` 或指定文件，恢复支持目录。暂存、恢复、清理每次至多处理 96 项。Git 单次最多写入 128 项、合计 4 MiB，索引本身占一项。批量暂存超限时请分批指定文件。
 
 `git reflog` 读取原生 Git 日志。提交、切换分支、创建分支、快进合并和重置会更新相应日志，删除分支也会删除该分支的日志。仓库设置 `core.logAllRefUpdates=false` 时不追加日志。应用不会补写升级前的操作。日志与其它 Git 写入共享大小限制。
 
 可用 `git show 'HEAD@{1}'` 查看上一次的位置，或用 `git diff 'main@{1}' main` 对比指定分支的前后变化。确认目标后，可用 `git reset --soft 'HEAD@{1}'` 移动当前分支并保留暂存区和工作区。每次新操作都可能改变记录编号。
 
-`git reset` 需要已有提交，目标可用本地分支名、提交 ID、`HEAD^`、`HEAD~N` 或 `ORIG_HEAD`。每次重置会把操作前的提交 ID 写入 `ORIG_HEAD`。例如执行 `git reset --soft HEAD~1` 后，可立即用 `git reset --soft ORIG_HEAD` 返回原提交。`ORIG_HEAD` 只记录提交，无法找回 `--mixed` 覆盖的未提交暂存内容。此处不支持 `--hard` 或按路径重置。取消单个文件的暂存请用 `git restore --staged -- 文件路径`。
+`git reset` 需要已有提交，目标可用本地分支名、提交 ID、`HEAD^`、`HEAD~N` 或 `ORIG_HEAD`。每次重置会把操作前的提交 ID 写入 `ORIG_HEAD`。例如执行 `git reset --soft HEAD~1` 后，可立即用 `git reset --soft ORIG_HEAD` 返回原提交。`ORIG_HEAD` 只记录提交，无法找回 `--mixed` 或 `--hard` 覆盖的未提交内容，也无法找回 `clean` 删除的文件。清理前请先预览，必要时用 `git stash push -u` 备份。取消单个文件的暂存请用 `git restore --staged -- 文件路径`。
 
 搁置使用 Git 的 `refs/stash` 和 reflog。恢复和删除默认操作最新记录，可用 `git stash pop 1` 或 `git stash pop 'stash@{1}'` 恢复倒数第二条。使用 `-u` 时，未跟踪文件保存在第三个父提交中，恢复后仍未跟踪，遇到同名文件会停止。仅支持普通文件。恢复要求相关路径的暂存区和工作区与搁置前的基准版本一致，不自动合并冲突。暂不支持 `-a` 或已打包的 stash 引用。
 

@@ -53,7 +53,8 @@ internal class ScriptSnapshot(
                     JSONArray(entries)
                 }
                 "gitRead", "gitHash", "gitPacked", "gitWatch", "gitStage", "gitTag", "gitBranch", "gitMerge", "gitAmend",
-                "gitSoftReset", "gitMixedReset", "gitStash", "gitCheckout" -> {
+                "gitSoftReset", "gitMixedReset", "gitHardReset", "gitStash", "gitCheckout",
+                "gitClean", "gitCleanDir", "gitRestore" -> {
                     require(relative.isNotEmpty())
                     git.request(op, key, name)
                 }

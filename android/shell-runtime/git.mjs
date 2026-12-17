@@ -1,4 +1,5 @@
-import { checkPath, inspectGit, logRef, reflog, revision, stagedBlob } from './git-diff.mjs'
+import { checkPath, inspectGit, logRef, reflog, revision } from './git-diff.mjs'
+import { planClean, restoreFiles, restoreOptions, safeFile } from './git-worktree.mjs'
 import { history } from './git-history.mjs'
 import { planTag, tagQuery, tags } from './git-tags.mjs'
 import { matrix, status } from './git-status.mjs'
@@ -139,7 +140,7 @@ async function run(repo, [cmd, ...args]) {
   if (cmd === 'tag' && tagQuery(args)) {
     return tags(repo, args)
   }
-  throw Error('Supported local Git commands: init, config, status, branch, tag, switch, merge, stash, reset, reflog, rev-parse, ls-files, log, diff, show, add, restore, commit')
+  throw Error('Supported local Git commands: init, config, status, branch, tag, switch, merge, stash, reset, clean, reflog, rev-parse, ls-files, log, diff, show, add, restore, commit')
 }
 
 async function initialize(dir, args, drive) {
@@ -497,11 +498,11 @@ async function planBranch(repo, current, request, pending, cmd, options, ref) {
 async function planReset(repo, current, request, pending, options, ref) {
   const args = options.slice()
   const mode = args[0]?.startsWith('-') ? args.shift() : '--mixed'
-  if (!['--soft', '--mixed'].includes(mode) || args.length > 1 || args[0]?.startsWith('-')) {
-    throw Error('Expected git reset [--soft|--mixed] [commit]')
+  if (!['--soft', '--mixed', '--hard'].includes(mode) || args.length > 1 || args[0]?.startsWith('-')) {
+    throw Error('Expected git reset [--soft|--mixed|--hard] [commit]')
   }
   const meta = repo.dir + '/.git/'
-  await request(mode === '--soft' ? 'gitSoftReset' : 'gitMixedReset', meta + 'ORIG_HEAD')
+  await request(mode === '--soft' ? 'gitSoftReset' : mode === '--hard' ? 'gitHardReset' : 'gitMixedReset', meta + 'ORIG_HEAD')
   const head = await resolveRef({ ...repo, ref })
   const spec = args[0] ?? 'HEAD'
   const base = spec.replace(/(?:~\d{1,2}|\^\d{0,2})$/, '')
@@ -513,28 +514,17 @@ async function planReset(repo, current, request, pending, options, ref) {
   }
   const raw = await revision(repo, spec)
   const { oid: target } = await readCommit({ ...repo, oid: raw })
-  if (mode === '--mixed') {
-    const paths = await walk({ ...repo, trees: [TREE({ ref: target }), STAGE()],
-      map: async (path, [entry, staged]) => {
-        if (path === '.') return
-        const types = await Promise.all([entry?.type(), staged?.type()])
-        if (types.every(type => !type || type === 'tree')) return
-        if (await entry?.oid() === await staged?.oid() && await entry?.mode() === await staged?.mode()) return
-        if (types.some(type => type && type !== 'blob') ||
-            [await entry?.mode(), await staged?.mode()].some(mode => mode && mode !== 0o100644) ||
-            path.split('/').some(p => !p || ['.', '..', '.git'].includes(p.toLowerCase())) || /[\\\x00-\x1f]/.test(path)) {
-          throw Error('Unsupported reset path or mode: ' + path)
-        }
-        return path
-      },
+  if (mode !== '--soft') {
+    await restoreFiles(repo, current, request, pending, repo.dir, {
+      source: target, staged: true, work: mode === '--hard', paths: ['.'], hard: true,
     })
-    // Omit dir so the index is built from the commit, without reading working files.
-    for (const filepath of paths) {
-      await resetIndex({ fs: current.fs, cache: current.cache, gitdir: repo.dir + '/.git', ref: target, filepath })
-    }
   }
   pending.set(meta + 'ORIG_HEAD', Buffer.from(head + '\n'))
   if (target !== head) pending.set(meta + ref, Buffer.from(target + '\n'))
+  if (mode === '--hard') {
+    const { commit } = await readCommit({ ...repo, oid: target })
+    return 'HEAD is now at ' + target.slice(0, 7) + ' ' + commit.message.split('\n')[0] + '\n'
+  }
   return ''
 }
 
@@ -599,17 +589,17 @@ async function planWrite(repo, args, request, drive, plan, cwd) {
   const [cmd, ...options] = args
   const branching = ['branch', 'tag', 'switch', 'checkout', 'merge', 'stash', 'reset'].includes(cmd)
   let paths = options.slice()
-  const staged = cmd === 'restore' && paths[0] === '--staged'
-  if (staged) paths.shift()
   if (paths[0] === '--') paths.shift()
   if (cmd === 'add' && paths.length === 1 && paths[0] === '.') {
     paths = await changedFiles(repo, cwd)
     if (!paths.length) return ''
   }
-  if (!branching && cmd !== 'commit' && (!paths.length || paths.length > 32 || paths.some(path =>
-    path.startsWith('-') || /[\\*?\x00-\x1f]/.test(path) ||
-    path.split('/').some(part => !part || ['.', '..', '.git'].includes(part.toLowerCase()))))) {
-    throw Error('Specify 1 to 32 individual repository-relative files')
+  if (cmd === 'add') {
+    if (!paths.length || paths.length > 96 || paths.some(path => path.startsWith('-'))) {
+      throw Error('Specify 1 to 96 individual repository-relative files')
+    }
+    paths.forEach(safeFile)
+    await rejectNested(repo, paths)
   }
   const commitArgs = cmd === 'commit' ? commitOptions(options) : null
   for (const name of ['index', 'HEAD', 'packed-refs']) await request('gitWatch', meta + name)
@@ -643,7 +633,11 @@ async function planWrite(repo, args, request, drive, plan, cwd) {
   let committed
   if (cmd === 'tag') {
     stdout = await planTag(repo, current, request, pending, options)
-  } else if (cmd === 'reset') stdout = await planReset(repo, current, request, pending, options, ref)
+  } else if (cmd === 'restore') {
+    stdout = ''
+    await restoreFiles(repo, current, request, pending, cwd, restoreOptions(options))
+  } else if (cmd === 'clean') stdout = await planClean(repo, options, cwd, request, pending)
+  else if (cmd === 'reset') stdout = await planReset(repo, current, request, pending, options, ref)
   else if (cmd === 'stash') stdout = await planStash(repo, current, request, pending, options, ref)
   else if (branching) stdout = await planBranch(repo, current, request, pending, cmd, options, ref)
   else if (cmd === 'add') {
@@ -659,19 +653,6 @@ async function planWrite(repo, args, request, drive, plan, cwd) {
         if (!tracked.has(filepath) && !(await listFiles(current)).includes(filepath)) throw Error('Ignored file: ' + filepath)
       }
     }
-  } else if (cmd === 'restore') {
-    if (staged) {
-      for (const filepath of paths) await resetIndex({ ...current, filepath })
-    } else {
-      const restored = []
-      for (const filepath of paths) {
-        const { blob } = await stagedBlob(repo, filepath)
-        if (blob.includes(0) || blob.length > 131072) throw Error('Restore supports UTF-8 text up to 128 KiB')
-        restored.push([dir + '/' + filepath, new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(blob)])
-      }
-      for (const [path, value] of restored) await drive.fs.writeFile(path, value)
-      return ''
-    }
   } else if (commitArgs) {
     committed = await planCommit(current, ref, commitArgs)
     pending.set(meta + ref, Buffer.from(committed.oid + '\n'))
@@ -681,8 +662,8 @@ async function planWrite(repo, args, request, drive, plan, cwd) {
     await planReflogs(repo, request, pending, ref, cmd, options, committed)
   }
   const entries = [...pending].map(([path, data]) => ({ path, bytes: data === null ? null : data.toString('base64') }))
-  if (entries.length > 32 || entries.reduce((n, e) => n + (e.bytes?.length ?? 0), 0) > 1398104) throw Error('Git write exceeds 32 entries or 1 MiB')
-  plan.entries = entries
+  if (entries.length > 128 || [...pending.values()].reduce((n, data) => n + (data?.length ?? 0), 0) > 4194304) throw Error('Git write exceeds 128 entries or 4 MiB')
+  if (entries.length) plan.entries = entries
   return stdout
 }
 
@@ -701,7 +682,11 @@ export function gitCommand(request, dirty, drive, plan) {
         return { exitCode: 0, stdout, stderr: '' }
       }
       if (args[0] === 'config') return await identity(repo, args.slice(1), plan, request)
-      if (plan && (['add', 'restore', 'commit', 'switch', 'checkout', 'merge', 'stash', 'reset'].includes(args[0]) ||
+      if (args[0] === 'clean' && (!plan || args.slice(1, args.indexOf('--') === -1 ? undefined : args.indexOf('--'))
+        .some(arg => arg === '--dry-run' || /^-[dfn]*n[dfn]*$/.test(arg)))) {
+        return { exitCode: 0, stdout: await planClean(repo, args.slice(1), ctx.cwd, request), stderr: '' }
+      }
+      if (plan && (['add', 'clean', 'restore', 'commit', 'switch', 'checkout', 'merge', 'stash', 'reset'].includes(args[0]) ||
           (args[0] === 'tag' && !tagQuery(args.slice(1))) ||
           (args[0] === 'branch' && args.length > 1 && args[1] !== '--show-current'))) {
         const stdout = await planWrite(repo, args, request, drive, plan, ctx.cwd)

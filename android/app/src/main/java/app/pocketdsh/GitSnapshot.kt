@@ -11,6 +11,8 @@ internal class GitSnapshot(private val files: ShellFiles, private val active: ()
     private val content = GitContent(files, active)
     private val writes = linkedMapOf<ShellPath, ByteArray?>()
     private val checkout = mutableSetOf<String>()
+    private var workOp: String? = null
+    private val folders = linkedMapOf<ShellPath, List<String>>()
     private var targetRef: String? = null
     private var tag: String? = null
     private var stash = false
@@ -93,8 +95,28 @@ internal class GitSnapshot(private val files: ShellFiles, private val active: ()
             require(workspacePath(file.path).none { it.equals(".git", true) })
             return content.hash(file)
         }
+        if (op == "gitCleanDir") {
+            val root = checkNotNull(meta)
+            val file = files.resolve(name)
+            require(workOp == "gitClean" && file.root === root.root &&
+                file.path.startsWith(root.path.removeSuffix(".git")) && file.path != root.path.substringBeforeLast('/', "") &&
+                workspacePath(file.path).none { it.equals(".git", true) } && key !in inputs)
+            val children = files.reader(file.root).listFolder(file.path).sorted()
+            require(children.none { it.removeSuffix("/").equals(".git", true) })
+            folders[file] = children
+            inputs[key] = Input(file, ByteArray(0))
+            checkout.add(key)
+            return true
+        }
         val input = snapshot(key, name)
         if (op == "gitRead") return Base64.encodeToString(checkNotNull(input.before), Base64.NO_WRAP)
+        if (op == "gitRestore" || op == "gitClean") {
+            val root = checkNotNull(meta)
+            require(workOp == null && tag == null && !stash && resetMode == null && amendFrom == null && targetRef == null &&
+                input.file.root === root.root && input.file.path == root.path + "/index")
+            workOp = op
+            return true
+        }
         if (op == "gitTag") {
             val root = checkNotNull(meta)
             val ref = input.file.path.removePrefix(root.path + "/")
@@ -114,11 +136,15 @@ internal class GitSnapshot(private val files: ShellFiles, private val active: ()
             amendFrom = old
             return true
         }
-        if (op == "gitSoftReset" || op == "gitMixedReset") {
+        if (op == "gitSoftReset" || op == "gitMixedReset" || op == "gitHardReset") {
             val root = checkNotNull(meta)
             require(resetMode == null && !stash && targetRef == null && input.file.root === root.root &&
                 input.file.path == root.path + "/ORIG_HEAD")
-            resetMode = if (op == "gitSoftReset") "--soft" else "--mixed"
+            resetMode = when (op) {
+                "gitSoftReset" -> "--soft"
+                "gitHardReset" -> "--hard"
+                else -> "--mixed"
+            }
             return true
         }
         if (op == "gitStash") {
@@ -140,7 +166,7 @@ internal class GitSnapshot(private val files: ShellFiles, private val active: ()
                 targetRef = ref
             } else {
                 val base = root.path.removeSuffix(".git")
-                require((stash || targetRef != null) && input.file.path.startsWith(base) &&
+                require((stash || targetRef != null || workOp != null || resetMode == "--hard") && input.file.path.startsWith(base) &&
                     workspacePath(input.file.path).none { it.equals(".git", true) })
                 checkout.add(key)
             }
@@ -158,7 +184,7 @@ internal class GitSnapshot(private val files: ShellFiles, private val active: ()
     }
 
     fun prepare(entries: JSONArray) {
-        require(entries.length() in 1..32)
+        require(entries.length() in 1..128)
         val root = checkNotNull(meta)
         val prefix = inputs.entries.single { it.value.file.label == root.label + "/HEAD" }.key.removeSuffix("HEAD")
         val logs = linkedMapOf<String, ByteArray?>()
@@ -171,7 +197,7 @@ internal class GitSnapshot(private val files: ShellFiles, private val active: ()
                 require(writes.keys.none { it.path.equals(dest.path, true) })
                 val data = if (entry.isNull("bytes")) null else Base64.decode(entry.getString("bytes"), Base64.NO_WRAP)
                 bytes += data?.size ?: 0
-                require(bytes <= 1048576) { "[limit] Git writes exceed 1 MiB." }
+                require(bytes <= 4_194_304) { "[limit] Git writes exceed 4 MiB." }
                 writes[dest] = data
                 continue
             }
@@ -183,7 +209,7 @@ internal class GitSnapshot(private val files: ShellFiles, private val active: ()
                 require(ref !in logs && key in inputs && (ref == "HEAD" || ref == branch || ref == targetRef))
                 val data = if (entry.isNull("bytes")) null else Base64.decode(entry.getString("bytes"), Base64.NO_WRAP)
                 bytes += data?.size ?: 0
-                require(bytes <= 1048576) { "[limit] Git writes exceed 1 MiB." }
+                require(bytes <= 4_194_304) { "[limit] Git writes exceed 4 MiB." }
                 logs[ref] = data
                 continue
             }
@@ -192,7 +218,7 @@ internal class GitSnapshot(private val files: ShellFiles, private val active: ()
                 require(dest !in writes)
                 val data = if (entry.isNull("bytes")) null else Base64.decode(entry.getString("bytes"), Base64.NO_WRAP)
                 bytes += data?.size ?: 0
-                require(bytes <= 1048576)
+                require(bytes <= 4_194_304)
                 writes[dest] = data
                 continue
             }
@@ -203,7 +229,7 @@ internal class GitSnapshot(private val files: ShellFiles, private val active: ()
             }
             val data = Base64.decode(entry.getString("bytes"), Base64.NO_WRAP)
             bytes += data.size
-            require(bytes <= 1048576) { "[limit] Git writes exceed 1 MiB." }
+            require(bytes <= 4_194_304) { "[limit] Git writes exceed 4 MiB." }
             val dest = files.resolve(root.label + "/" + path)
             require(dest !in writes)
             when {
@@ -245,7 +271,18 @@ internal class GitSnapshot(private val files: ShellFiles, private val active: ()
             }
             writes[dest] = data
         }
-        if (tag != null) {
+        if (workOp != null) {
+            require(!stash && tag == null && targetRef == null && resetMode == null && amendFrom == null && logs.isEmpty())
+            val workFiles = checkout.map { inputs.getValue(it).file }.toSet()
+            val index = inputs.getValue(prefix + "index").file
+            require(writes.keys.containsAll(workFiles))
+            if (workOp == "gitClean") {
+                require(writes.keys == workFiles && writes.values.all { it == null })
+                require(checkout.all { inputs.getValue(it).before != null })
+            } else {
+                require(writes.keys.all { it == index || it in workFiles })
+            }
+        } else if (tag != null) {
             require(!stash && targetRef == null && resetMode == null && amendFrom == null && logs.isEmpty())
             val pointer = inputs.getValue(prefix + tag).file
             val packed = inputs.getValue(prefix + "packed-refs").file
@@ -268,8 +305,11 @@ internal class GitSnapshot(private val files: ShellFiles, private val active: ()
             val old = previousRef(prefix, ref)
             val backup = inputs.getValue(prefix + "ORIG_HEAD").file
             require(old != null && writes[backup]?.toString(Charsets.UTF_8) == "$old\n")
+            val workFiles = checkout.map { inputs.getValue(it).file }.toSet()
+            require(writes.keys.containsAll(workFiles))
             require(writes.keys.all { it == backup || it == inputs.getValue(prefix + ref).file ||
-                resetMode == "--mixed" && it == inputs.getValue(prefix + "index").file })
+                resetMode != "--soft" && it == inputs.getValue(prefix + "index").file ||
+                resetMode == "--hard" && it in workFiles })
         } else if (stash) {
             val pointer = inputs.getValue(prefix + "refs/stash")
             val history = inputs.getValue(prefix + "logs/refs/stash")
@@ -379,6 +419,8 @@ internal class GitSnapshot(private val files: ShellFiles, private val active: ()
             val target = ref?.value?.toString(Charsets.UTF_8)?.trim() ?: "HEAD"
             summary.put("git reset $mode $target")
         }
+        if (workOp == "gitClean") summary.put("git clean (delete untracked entries)")
+        if (workOp == "gitRestore") summary.put("git restore")
         staged.forEach { summary.put("git add " + it) }
         writes.keys.forEach { file ->
             if (!file.path.startsWith(checkNotNull(meta).path + "/objects/")) summary.put((if (writes[file] == null) "- " else "Git ") + file.label)
@@ -400,7 +442,9 @@ internal class GitSnapshot(private val files: ShellFiles, private val active: ()
         }
         for ((file, before) in inputs.values) {
             active()
-            check(before.contentEquals(read(file))) { "Git input changed: " + file.label }
+            if (file in folders) {
+                check(folders[file] == files.reader(file.root).listFolder(file.path).sorted()) { "Directory changed: " + file.label }
+            } else check(before.contentEquals(read(file))) { "Git input changed: " + file.label }
         }
     }
 
@@ -420,11 +464,12 @@ internal class GitSnapshot(private val files: ShellFiles, private val active: ()
         for ((file, data) in writes.entries.sortedBy { order(it.key) }) {
             active()
             if (data != null) batch.parents(file)
-            batch.put(file, original[file], data)
+            batch.put(file, original[file], data, folder = file in folders)
         }
         batch.commit()
         for (key in checkout) {
             val input = inputs.getValue(key)
+            if (input.file in folders) continue
             val after = version(writes[input.file])
             observe(input.file.label, (after as? WorkspaceChanges.Version.Text)?.content)
             record(input.file.label, version(input.before), after)
