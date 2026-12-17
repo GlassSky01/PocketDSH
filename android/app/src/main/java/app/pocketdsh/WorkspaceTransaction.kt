@@ -24,6 +24,9 @@ internal class WorkspaceTransaction(private val directory: File, private val act
     private val steps = mutableListOf<Step>()
     private val names = mutableSetOf<Pair<String, String>>()
     private val roots = mutableMapOf<WorkspaceStorage, String>()
+    // Only during planning. The old path and the saved value are both resolved
+    // afresh for every step. Never reuse a directory listing across a write.
+    private val existingParents = mutableSetOf<Pair<String, String>>()
 
     fun put(file: ShellPath, before: ByteArray?, after: ByteArray?, folder: Boolean = false) {
         workspacePath(file.path)
@@ -39,7 +42,11 @@ internal class WorkspaceTransaction(private val directory: File, private val act
     fun parents(file: ShellPath) {
         val root = roots.getOrPut(file.root) { identity(file.root) }
         val parent = file.path.substringBeforeLast('/', "")
-        if (parent.isEmpty() || (root to parent.lowercase()) in names || file.root.exists(parent)) return
+        if (parent.isEmpty() || (root to parent.lowercase()) in names || (root to parent) in existingParents) return
+        if (file.root.exists(parent)) {
+            existingParents.add(root to parent)
+            return
+        }
         val folder = file.copy(path = parent, label = file.label.substringBeforeLast('/'))
         parents(folder)
         put(folder, null, ByteArray(0), folder = true)
@@ -134,14 +141,22 @@ internal class WorkspaceTransaction(private val directory: File, private val act
         private fun identity(root: WorkspaceStorage) = digest(root.instructionIdentity().toByteArray()).gitHex()
 
         private fun matches(root: WorkspaceStorage, path: String, folder: Boolean, expected: ByteArray?): Boolean {
-            if (!root.exists(path)) return expected == null
-            if (expected == null) return false
+            if (expected == null) return !root.exists(path)
             if (folder) {
+                if (root is DocumentWorkspaceStorage) return root.isFolder(path)
+                if (!root.exists(path)) return false
                 root.listFolder(path)
                 return true
             }
             val hash = MessageDigest.getInstance("SHA-256")
-            root.open(path).use { input ->
+            // A SAF lookup walks each level of the tree. Resolve the name and
+            // open that exact document in a single pass, including after writes.
+            val stream = when {
+                root is DocumentWorkspaceStorage -> root.openIfPresent(path) ?: return false
+                root.exists(path) -> root.open(path)
+                else -> return false
+            }
+            stream.use { input ->
                 val buffer = ByteArray(32768)
                 var total = 0
                 while (true) {

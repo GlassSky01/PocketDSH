@@ -112,6 +112,7 @@ internal class RecoveryVerification(private val test: Instrumentation) {
 
     fun run(mode: String): String {
         if (mode == "restore") {
+            TransactionRecoveryFixture(context).restore()
             val logs = checkpoints()
             check(logs.size == 2)
             for (entry in logs) {
@@ -125,10 +126,13 @@ internal class RecoveryVerification(private val test: Instrumentation) {
             }
             check(checkpoints().isEmpty())
             check(notifications.activeNotifications.none { it.id == 103 })
-            return "PASS: two interrupted checkpoints survived process death without live decisions.\n"
+            return "PASS: file rollback preserved external changes and both interrupted checkpoints survived without live decisions.\n"
         }
         start()
-        if (mode == "seed") return "PASS: active approval and question persisted in parallel with private notifications.\n"
+        if (mode == "seed") {
+            TransactionRecoveryFixture(context).begin()
+            return "PASS: suspended multi-file write, approval and question persisted with private notifications.\n"
+        }
         check(mode == "notifications")
         val release = CountDownLatch(1)
         try {

@@ -307,6 +307,8 @@ internal class DocumentWorkspaceStorage(
     fun documentUri(path: String) = uri(resolve(workspacePath(path))?.takeUnless { it.isDirectory }?.id
         ?: error("The file does not exist."))
 
+    internal fun isFolder(path: String) = resolve(workspacePath(path))?.isDirectory == true
+
     internal fun openIfPresent(path: String): InputStream? {
         val entry = resolve(workspacePath(path)) ?: return null
         check(!entry.isDirectory) { "Expected a regular file." }
