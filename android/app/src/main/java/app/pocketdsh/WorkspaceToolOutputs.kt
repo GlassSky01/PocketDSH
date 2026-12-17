@@ -56,13 +56,21 @@ internal class WorkspaceToolOutputs(private val directory: File, refs: JSONArray
 
     /** Save the sorted, unsampled result before applying either display budget. */
     fun search(tool: String, full: String, path: String, sample: Boolean): Preview {
-        val partial = full.endsWith("[Results limited. Narrow the search path.]")
-        val page = if (tool == "glob") globPage(full, path, sample, partial) else grepPage(full)
-        if (page == null) return keep(full, 8192)
+        val incomplete = full.endsWith(INCOMPLETE_SEARCH)
+        val results = if (incomplete) full.substringBeforeLast("\n\n[Skipped ") else full
+        val partial = results.endsWith("[Results limited. Narrow the search path.]")
+        val page = if (tool == "glob") globPage(results, path, sample, partial) else grepPage(results)
+        if (page == null) {
+            val saved = keep(full, 8192)
+            if (!incomplete || saved.text == full) return saved
+            val suffix = "\n\n$INCOMPLETE_SEARCH"
+            val model = saved.inline(full)
+            return Preview(saved.text + suffix, saved.ref, if (model == full) model else model + suffix)
+        }
         val saved = keep(full, 0)
         val hint = saved.ref?.let { notice(it) }
             ?: "\n[The complete result could not be saved. Narrow the search.]"
-        val warning = if (partial || full.endsWith(" unreadable files.]")) "\n[Search incomplete. Narrow the search path.]" else ""
+        val warning = if (incomplete) "\n\n$INCOMPLETE_SEARCH" else if (partial) "\n[Search incomplete. Narrow the search path.]" else ""
         fun display(limit: Int) = utf8Prefix(page, limit) + warning + hint
         return Preview(display(8192), saved.ref, display(32000))
     }

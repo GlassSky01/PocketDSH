@@ -18,6 +18,31 @@ use std::{
     time::Duration,
 };
 
+mod provider;
+
+fn regex(pattern: &str) -> Result<grep_regex::RegexMatcher, String> {
+    RegexMatcherBuilder::new()
+        .line_terminator(Some(b'\n'))
+        .build(pattern)
+        .map_err(|e| e.to_string())
+}
+
+fn format_line(number: u64, bytes: &[u8]) -> String {
+    let bytes = bytes.strip_suffix(b"\n").unwrap_or(bytes);
+    let bytes = bytes.strip_suffix(b"\r").unwrap_or(bytes);
+    let mut end = bytes.len().min(2000);
+    while end < bytes.len() && end > 0 && bytes[end] & 0xc0 == 0x80 {
+        end -= 1;
+    }
+    let text = String::from_utf8_lossy(&bytes[..end]);
+    let suffix = if end < bytes.len() {
+        " (line truncated)"
+    } else {
+        ""
+    };
+    format!("Line {number}: {text}{suffix}\n")
+}
+
 const MAX_BYTES: usize = 20_000_000;
 const OVERFLOW: &str = "SEARCH_RAW_OUTPUT_OVERFLOW: narrow the search path or pattern.";
 type Output = Result<String, String>;
@@ -91,10 +116,7 @@ fn search(
         return files(root, walk, prefix, cancelled);
     }
     walk.add_custom_ignore_filename(".rgignore");
-    let matcher = RegexMatcherBuilder::new()
-        .line_terminator(Some(b'\n'))
-        .build(pattern)
-        .map_err(|e| e.to_string())?;
+    let matcher = regex(pattern)?;
     let threads = thread::available_parallelism()
         .map_or(2, usize::from)
         .min(6);
@@ -220,23 +242,19 @@ fn grep(
                     if stop.load(Ordering::Relaxed) {
                         return Ok(false);
                     }
-                    let mut end = line.len().min(2000);
-                    while end < line.len() && end > 0 && line[end] & 0xc0 == 0x80 {
-                        end -= 1;
-                    }
-                    let text = String::from_utf8_lossy(&line[..end]);
-                    let line = format!("Line {number}: {}\n", text.trim_end_matches(['\r', '\n']));
+                    let raw_len = line.len();
+                    let line = format_line(number, line);
                     let key = label.get_or_insert_with(|| {
                         format!("{prefix}{}", relative.to_string_lossy().replace('\\', "/"))
                     });
                     let mut hits = shared.lock().unwrap();
-                    if hits.bytes + line.len() + key.len() + 2 > MAX_BYTES {
+                    if hits.bytes + line.len().max(raw_len) + key.len() + 2 > MAX_BYTES {
                         hits.limited = true;
                         stop.store(true, Ordering::Relaxed);
                         return Ok(false);
                     }
                     hits.count += 1;
-                    hits.bytes += line.len();
+                    hits.bytes += line.len().max(raw_len);
                     if let Some(lines) = hits.files.get_mut(key) {
                         lines.push_str(&line);
                     } else {
@@ -273,7 +291,10 @@ fn grep(
         return Ok("No matches found".into());
     }
     let noun = if count == 1 { "match" } else { "matches" };
-    Ok(format!("Found {count} {noun}\n\n{}", body.trim_end()))
+    Ok(format!(
+        "Found {count} {noun}\n\n{}",
+        body.trim_end_matches('\n')
+    ))
 }
 
 // Null signals an I/O failure: retry via the original provider.

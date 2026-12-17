@@ -16,6 +16,28 @@ internal object NativeSearch {
     private external fun search(root: String, base: String, pattern: String, include: String,
                                 prefix: String, thread: Thread, glob: Boolean): ByteArray?
 
+    private external fun compile(pattern: String, include: String, glob: Boolean): Long
+    private external fun release(id: Long)
+    private external fun rules(id: Long, dir: String, priority: Int, body: String)
+    private external fun select(id: Long, dir: String, relative: String, names: String): ByteArray
+    private external fun scan(id: Long, input: java.io.InputStream, thread: Thread): ByteArray
+
+    class Provider(private val id: Long) : AutoCloseable {
+        fun ignore(dir: String, priority: Int, body: String) = rules(id, dir, priority, body)
+        fun filter(dir: String, relative: String, names: List<String>): List<String> {
+            if (names.isEmpty()) return emptyList()
+            val mask = select(id, dir, relative, names.joinToString("\n"))
+            check(mask.size == names.size)
+            return names.filterIndexed { index, _ -> mask[index].toInt() != 0 }
+        }
+        fun grep(input: java.io.InputStream): String =
+            scan(id, input, Thread.currentThread()).toString(Charsets.UTF_8)
+        override fun close() = release(id)
+    }
+
+    fun provider(pattern: String, include: String, glob: Boolean): Provider? =
+        if (loaded) Provider(compile(pattern, include, glob)) else null
+
     fun run(storage: WorkspaceStorage, base: String, global: Boolean, args: JSONObject, glob: Boolean = false): String? {
         val path = when (storage) {
             is LocalHomeStorage -> storage.runtimeDirectory()

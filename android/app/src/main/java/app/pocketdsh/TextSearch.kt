@@ -3,8 +3,6 @@ package app.pocketdsh
 import org.json.JSONObject
 import java.io.ByteArrayInputStream
 import java.io.InputStreamReader
-import java.nio.file.FileSystems
-import java.nio.file.Paths
 import java.util.concurrent.ExecutionException
 import java.util.concurrent.Future
 import java.util.concurrent.Executors
@@ -20,11 +18,25 @@ internal fun vcsNames(glob: Boolean) = if (glob) setOf(".git", ".hg", ".svn", ".
 
 internal fun searchFiles(root: WorkspaceStorage, base: String, global: Boolean, tool: String,
                          args: JSONObject, active: () -> Unit, timeoutMs: Long = 30_000): String {
-    return boundedSearch(active, timeoutMs) { checkActive ->
-        NativeSearch.run(root, base, global, args, tool == "glob")?.let { return@boundedSearch it }
+    validateSearch(tool, args)
+    val resources = SearchResources()
+    return searches.run(active, timeoutMs, resources::cancel) { checkActive ->
+        val glob = tool == "glob"
+        searchPattern(tool) { NativeSearch.run(root, base, global, args, glob) }?.let { return@run it }
         checkActive()
-        val view = if (root is DocumentWorkspaceStorage) root.searchView() else root
-        scanFiles(view, base, global, tool, args, checkActive)
+        val source = if (root is DocumentWorkspaceStorage) root.searchView(resources) else root
+        val view = object : WorkspaceStorage by source {
+            override fun open(path: String) = resources.track(source.open(path))
+        }
+        searchPattern(tool) {
+            NativeSearch.provider(args.getString("pattern"), args.optString("include"), glob)
+        }.use { provider ->
+            try {
+                scanFiles(view, base, global, tool, args, checkActive, provider)
+            } finally {
+                resources.cancel()
+            }
+        }
     }
 }
 
@@ -83,28 +95,15 @@ private class LiteralProbe(pattern: String) {
     }
 }
 
-private data class Hits(val text: String = "", val count: Int = 0, val skipped: Boolean = false, val limited: Boolean = false)
+private data class Hits(val text: String = "", val count: Int = 0, val skipped: Boolean = false)
 
 private fun scanFiles(root: WorkspaceStorage, base: String, global: Boolean, tool: String,
-                         args: JSONObject, active: () -> Unit): String {
+                      args: JSONObject, active: () -> Unit, native: NativeSearch.Provider?): String {
     val pattern = args.getString("pattern")
-    require(pattern.isNotEmpty()) { "INVALID_ARGUMENT: pattern is required." }
     val grep = tool == "grep"
-    val regex = if (grep && pattern.any { it in "\\.^$|?*+()[]{}" }) Regex(pattern) else null
-    val glob = if (!grep) pattern else args.optString("include")
-    val matchers = if (glob.isEmpty()) emptyList() else {
-        val normalized = glob.removePrefix("./")
-        val patterns = mutableSetOf(normalized)
-        for (index in normalized.indices.reversed()) {
-            if (normalized.startsWith("**/", index) && (index == 0 || normalized[index - 1] == '/')) {
-                require(patterns.size <= 32) { "Too many globstar segments." }
-                patterns.addAll(patterns.map { it.removeRange(index, index + 3) })
-            }
-        }
-        patterns.map {
-            FileSystems.getDefault().getPathMatcher("glob:$it")
-        }
-    }
+    val regex = if (native == null && grep && pattern.any { it in "\\.^$|?*+()[]{}" })
+        searchPattern(tool) { Regex(pattern) } else null
+    val selection = SearchSelection(root, base, !grep, pattern, args.optString("include"), active, native)
     val output = StringBuilder()
     val remaining = java.util.concurrent.atomic.AtomicInteger(20_000_000)
     fun account(text: String) {
@@ -118,7 +117,7 @@ private fun scanFiles(root: WorkspaceStorage, base: String, global: Boolean, too
     var matches = 0
     val vcs = vcsNames(!grep)
     val globPaths = mutableListOf<Pair<Long, String>>()
-    val probe = if (grep && regex == null && pattern.length in 4..8192) LiteralProbe(pattern) else null
+    val probe = if (native == null && grep && regex == null && pattern.length in 4..8192) LiteralProbe(pattern) else null
     val pool = Executors.newFixedThreadPool(6) { task ->
         Thread(task, "PocketDSH-grep").apply { isDaemon = true }
     }
@@ -132,6 +131,14 @@ private fun scanFiles(root: WorkspaceStorage, base: String, global: Boolean, too
         val lines = StringBuilder()
         var count = 0
         try {
+            if (native != null) {
+                val result = root.open(path).use(native::grep)
+                val found = result.substringBefore('\n').toInt()
+                if (found == 0) return Hits()
+                val text = label + "\n" + result.substringAfter('\n')
+                account(text)
+                return Hits(text, found)
+            }
             val stream = if (probe == null) root.open(path)
                 else probe.matchingInput(root.open(path), { root.open(path) }, ::checkWorker) ?: return Hits()
             InputStreamReader(stream, Charsets.UTF_8.newDecoder()).buffered().use { input ->
@@ -143,13 +150,18 @@ private fun scanFiles(root: WorkspaceStorage, base: String, global: Boolean, too
                     if ('\u0000' in line) break
                     if (regex?.containsMatchIn(line) ?: line.contains(pattern)) {
                         if (count++ == 0) { account(label); lines.appendLine(label) }
-                        val preview = "Line $number: " + utf8Prefix(line.take(2000), 2000)
+                        val prefix = utf8Prefix(line.take(2000), 2000)
+                        val preview = "Line $number: $prefix" + if (line.length > prefix.length) " (line truncated)" else ""
                         account(preview)
                         lines.appendLine(preview)
                     }
                 }
             }
-        } catch (_: java.io.IOException) { return Hits(skipped = true) }
+        } catch (e: Exception) {
+            if (e is java.io.IOException || e is SecurityException ||
+                e is IllegalArgumentException && e.message.orEmpty().startsWith("SEARCH_FAILED:")) return Hits(skipped = true)
+            throw e
+        }
         return Hits(lines.toString(), count)
     }
     fun collect() {
@@ -164,11 +176,6 @@ private fun scanFiles(root: WorkspaceStorage, base: String, global: Boolean, too
     }
     fun inspect(path: String) {
         active()
-        if (matchers.isNotEmpty()) {
-            val relative = if (base == ".") path else path.removePrefix("$base/")
-            val candidate = Paths.get(if ('/' in glob) relative else relative.substringAfterLast('/'))
-            if (matchers.none { it.matches(candidate) }) return
-        }
         val label = if (global) "~/.dsh/$path" else path
         if (!grep) {
             account(label)
@@ -184,7 +191,14 @@ private fun scanFiles(root: WorkspaceStorage, base: String, global: Boolean, too
     }
     fun visit(dir: String, entries: List<String>) {
         val stack = java.util.ArrayDeque<Pair<String, Iterator<String>>>()
-        stack.push(dir to entries.iterator())
+        selection.parents()
+        fun push(name: String, items: List<String>) {
+            val take = (100_000 - visited).coerceAtLeast(0)
+            if (items.size > take) limited = true
+            visited += minOf(items.size, take)
+            if (take > 0) stack.push(name to selection.accept(name, items.take(take)).iterator())
+        }
+        push(dir, entries)
         while (stack.isNotEmpty()) {
             active()
             val (parent, iterator) = stack.peek()
@@ -192,27 +206,34 @@ private fun scanFiles(root: WorkspaceStorage, base: String, global: Boolean, too
                 stack.pop()
                 continue
             }
-            if (++visited > 5000) {
-                limited = true
-                return
-            }
             val entry = iterator.next()
             val name = entry.removeSuffix("/")
             if (!validPathPart(name) || name in vcs) continue
             val path = if (parent == ".") name else "$parent/$name"
-            if (entry.endsWith("/")) stack.push(path to root.listFolder(path).iterator()) else inspect(path)
+            if (entry.endsWith("/")) {
+                if (visited >= 100_000 || path.length > 4096) {
+                    limited = true
+                    continue
+                }
+                val items = try { root.listFolder(path) } catch (error: Exception) {
+                    if (error !is java.io.IOException && error !is SecurityException && error !is IllegalArgumentException) throw error
+                    skipped++
+                    continue
+                }
+                push(path, items)
+            } else inspect(path)
         }
     }
     try {
         if (base.split('/').none { it in vcs }) {
             val entries = try { root.listFolder(base) } catch (error: Exception) {
+                if (error is InterruptedException || error is ToolTimeoutError || error is java.util.concurrent.CancellationException) throw error
                 if (!grep || base == "." || !root.exists(base)) throw error
                 null
             }
             if (entries == null) inspect(base) else visit(base, entries)
         }
         while (pending.isNotEmpty()) collect()
-        if (pending.isNotEmpty()) limited = true
     } finally {
         pool.shutdownNow()
     }
@@ -220,9 +241,12 @@ private fun scanFiles(root: WorkspaceStorage, base: String, global: Boolean, too
         globPaths.sortWith(compareBy({ it.first }, { it.second }))
         globPaths.forEach { output.appendLine(it.second) }
     }
+    skipped += selection.warnings
+    if (skipped > 0 && matches == 0 && globPaths.isEmpty()) throw SearchFailure("SEARCH_FAILED",
+        "$tool search failed: $skipped paths could not be read.")
     if (limited) output.appendLine("[Results limited. Narrow the search path.]")
-    if (skipped > 0) output.appendLine("[Skipped $skipped unreadable files.]")
-    val body = output.toString().trimEnd()
+    if (skipped > 0) output.appendLine().appendLine("[Skipped $skipped unreadable paths.]").appendLine(INCOMPLETE_SEARCH)
+    val body = output.toString().trimEnd('\n')
     if (!grep) return body.ifEmpty { "No files found" }
     if (matches == 0) return if (body.isEmpty()) "No matches found" else "Search incomplete.\n$body"
     val noun = if (matches == 1) "match" else "matches"

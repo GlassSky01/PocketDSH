@@ -32,12 +32,13 @@ internal class DocumentWorkspaceStorage(
 
     private fun uri(id: String) = DocumentsContract.buildDocumentUriUsingTree(tree, id)
 
-    private fun entries(location: Uri): List<Entry> =
-        resolver.query(location, projection, null, null, null)?.use { cursor ->
+    private fun entries(location: Uri, signal: android.os.CancellationSignal? = null): List<Entry> =
+        resolver.query(location, projection, null, null, null, signal)?.use { cursor ->
             val modified = cursor.getColumnIndex(Document.COLUMN_LAST_MODIFIED)
             val sizeColumn = cursor.getColumnIndex(Document.COLUMN_SIZE)
             buildList {
                 while (cursor.moveToNext()) {
+                    signal?.throwIfCanceled()
                     val id = cursor.getString(0) ?: continue
                     val name = cursor.getString(1) ?: continue
                     val time = if (modified >= 0 && !cursor.isNull(modified)) cursor.getLong(modified) else null
@@ -92,10 +93,10 @@ internal class DocumentWorkspaceStorage(
 
     private fun listed(id: String): List<Entry> = listed(children(id))
 
-    private fun listed(entries: List<Entry>): List<Entry> =
+    private fun listed(entries: List<Entry>, limit: Int = 5001): List<Entry> =
         entries.filter { validPathPart(it.name) }
             .sortedWith(compareByDescending<Entry> { it.isDirectory }.thenBy(String.CASE_INSENSITIVE_ORDER) { it.name })
-            .take(5001)
+            .take(limit)
 
     private fun Entry.displayName() = name + if (isDirectory) "/" else ""
 
@@ -152,7 +153,7 @@ internal class DocumentWorkspaceStorage(
         }
     }
 
-    private fun openEntry(entry: Entry, path: String, local: String?): InputStream {
+    private fun openEntry(entry: Entry, path: String, local: String?, signal: android.os.CancellationSignal? = null): InputStream {
         if (local != null && entry.id == "$rootId/$path") {
             val file = java.io.File(local, path)
             try {
@@ -163,19 +164,33 @@ internal class DocumentWorkspaceStorage(
                 // Retry through the original tree grant.
             }
         }
+        if (signal != null) {
+            val descriptor = resolver.openAssetFileDescriptor(uri(entry.id), "r", signal)
+                ?: throw java.io.IOException("Could not read $path")
+            return try { descriptor.createInputStream() } catch (error: Exception) {
+                descriptor.close()
+                throw error
+            }
+        }
         return resolver.openInputStream(uri(entry.id)) ?: throw java.io.IOException("Could not read $path")
     }
 
     /** Reuse IDs only during this read-only traversal. Mutations still resolve fresh paths. */
-    fun searchView(): WorkspaceStorage = object : WorkspaceStorage by this {
+    fun searchView(resources: SearchResources): WorkspaceStorage = object : WorkspaceStorage by this {
         private val found = java.util.concurrent.ConcurrentHashMap<String, Entry>()
         private val local = searchDirectory()
+        private fun find(path: String): Entry? = found[path] ?: resources.request { signal ->
+            resolve(folderPath(path), signal)
+        }
+        override fun exists(path: String) = find(path) != null
         override fun modifiedAt(path: String) = found[path]?.modified
         override fun listFolder(path: String): List<String> {
-            val parent = found[path] ?: folder(folderPath(path))
+            val parent = find(path) ?: throw java.io.FileNotFoundException(path)
             check(parent.isDirectory) { "Not a directory." }
             val prefix = if (path == ".") "" else "$path/"
-            return listed(parent.id).map { entry ->
+            val directory = DocumentsContract.buildChildDocumentsUriUsingTree(tree, parent.id)
+            val children = resources.request { entries(directory, it) }
+            return listed(children, 100_001).map { entry ->
                 val key = prefix + entry.name
                 check(found.put(key, entry) == null) { "Ambiguous document path: $key" }
                 entry.displayName()
@@ -183,9 +198,9 @@ internal class DocumentWorkspaceStorage(
         }
 
         override fun open(path: String): InputStream {
-            val entry = found[path] ?: return this@DocumentWorkspaceStorage.open(path)
+            val entry = find(path) ?: throw java.io.FileNotFoundException(path)
             check(!entry.isDirectory)
-            return openEntry(entry, path, local)
+            return resources.request { openEntry(entry, path, local, it) }
         }
     }
 
@@ -237,11 +252,11 @@ internal class DocumentWorkspaceStorage(
 
     private fun rootEntry() = entries(uri(rootId)).singleOrNull() ?: error("The selected folder is unavailable.")
 
-    private fun resolve(path: List<String>): Entry? {
-        var current = rootEntry()
+    private fun resolve(path: List<String>, signal: android.os.CancellationSignal? = null): Entry? {
+        var current = if (signal == null) rootEntry() else entries(uri(rootId), signal).singleOrNull() ?: return null
         for (part in path) {
             require(current.isDirectory) { "The parent path is not a folder." }
-            val matches = children(current.id).filter { it.name == part }
+            val matches = entries(DocumentsContract.buildChildDocumentsUriUsingTree(tree, current.id), signal).filter { it.name == part }
             require(matches.size < 2) { "More than one document has the requested name." }
             current = matches.firstOrNull() ?: return null
         }

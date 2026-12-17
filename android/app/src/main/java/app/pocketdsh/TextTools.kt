@@ -111,6 +111,7 @@ internal class TextTools(private val workspace: WorkspaceStorage?, private val h
             }) { "INVALID_ARGUMENT: missing or invalid $key." }
         }
         if (name == "glob" || name == "grep") {
+            validateSearch(name, args)
             val base = target(args.optString("path", if (workspace == null) "~/.dsh" else "."), true)
             return searchFiles(base.root, base.path, base.label.startsWith("~/.dsh/"), name, args, active, searchTimeoutMs)
         }

@@ -4,6 +4,7 @@ import java.io.File
 import org.json.JSONObject
 
 internal fun verifyTextTools(cache: File) {
+    verifyProviderSearch(cache)
     val directory = File(cache, "tools").apply { check(mkdir()) }
     val root = LocalHomeStorage(directory)
     val recovery = File(cache, "test-transactions")
