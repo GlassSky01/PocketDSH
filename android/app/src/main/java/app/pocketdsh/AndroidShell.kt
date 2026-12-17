@@ -47,29 +47,15 @@ internal class AndroidShell(
             check(!closed) { "Shell reset." }
         }
         verify()
-        if (args.has("script_files")) {
-            check(mode != ShellJobs.FULL_ACCESS) { "Script snapshots cannot be escalated to native sh." }
-            val state = (sandbox ?: ShellState(if (workspace == null) "~/.dsh" else ".")).snapshot()
-            val plan = ScriptSnapshot(checkNotNull(context), workspace, home, state, args, policy, observe)
-            if (background) return synchronized(Companion) {
-                verify()
-                val changes = JSONArray()
-                WorkspaceMcp.Result(ShellJobs.startSandbox(session, command, reply, changes) { running ->
-                    plan.execute(running, { error("Background write needs approval. Run in foreground.") }) { path, before, after ->
-                        if (backgroundChange != null) changes.put(backgroundChange(path, before, after))
-                    }
-                }, false)
-            }
-            busy = true
-            return try {
-                plan.execute(::verify, approve, record)
-            } finally {
-                lastUse = System.nanoTime()
-                busy = false
-            }
-        }
         if (policy == ShellJobs.FULL_ACCESS || mode == ShellJobs.FULL_ACCESS) {
-            if (policy == ShellJobs.FULL_ACCESS) return run(command, active, background = background, reply = reply) { true }
+            if (policy == ShellJobs.FULL_ACCESS) {
+                val wait = if (args.has("timeoutMs")) {
+                    val ms = (args.get("timeoutMs") as? Number)?.toDouble()
+                    require(ms != null && ms.isFinite() && ms > 0) { "timeoutMs must be positive." }
+                    ms.toLong().coerceIn(1, 600_000)
+                } else 120_000L
+                return run(command, active, wait, background, reply, promote = !background) { true }
+            }
             // Do not carry elevated environment variables or a changed cwd into the next approval.
             return AndroidShell(session, start, executable).use { once ->
                 once.run(command, ::verify, background = background, reply = reply) {
@@ -79,7 +65,32 @@ internal class AndroidShell(
         }
         val foreground = sandbox ?: ShellState(if (workspace == null) "~/.dsh" else ".").also { sandbox = it }
         val state = if (background) foreground.snapshot() else foreground
-        val plan = WorkspaceShell(command, workspace, home, state, observe)
+        // Choose once before any command executes. Never retry a partially executed pipeline.
+        val plan = try {
+            WorkspaceShell(command, workspace, home, state, observe)
+        } catch (e: IllegalArgumentException) {
+            if (e.message != unsupported || !scriptSyntax.containsMatchIn(command)) throw e
+            null
+        }
+        if (plan == null) {
+            val script = ScriptSnapshot(checkNotNull(context), workspace, home, state.snapshot(), args, policy, observe)
+            if (background) return synchronized(Companion) {
+                verify()
+                val changes = JSONArray()
+                WorkspaceMcp.Result(ShellJobs.startSandbox(session, command, reply, changes) { running ->
+                    script.execute(running, { error("Background write needs approval. Run in foreground.") }) { path, before, after ->
+                        if (backgroundChange != null) changes.put(backgroundChange(path, before, after))
+                    }
+                }, false)
+            }
+            busy = true
+            return try {
+                script.execute(::verify, approve, record)
+            } finally {
+                lastUse = System.nanoTime()
+                busy = false
+            }
+        }
         var writable = policy == "workspace-write"
         if (plan.writes && !writable) {
             check(policy in setOf("ask", "request-write")) { "$denied Strict read-only mode prohibits writes." }
@@ -115,7 +126,7 @@ internal class AndroidShell(
 
     @Synchronized
     fun run(command: String, active: () -> Unit, timeout: Long = 300_000, background: Boolean = false, reply: String = "",
-            approve: (JSONObject) -> Boolean): WorkspaceMcp.Result {
+            promote: Boolean = false, approve: (JSONObject) -> Boolean): WorkspaceMcp.Result {
         require(command.isNotBlank() && '\u0000' !in command && command.length <= 65_536) {
             "Provide a non-empty shell command of at most 65536 characters."
         }
@@ -140,46 +151,13 @@ internal class AndroidShell(
                 .start().also { process = it }
             if (closed) { child.destroyForcibly(); error("Shell has been disabled or reset.") }
             try {
-                return workers.run(active, timeout, { close() }) { checkActive ->
-                    val marker = "pdsh_" + UUID.randomUUID().toString().replace("-", "")
-                    val quoted = command.replace("'", "'\\''")
-                    // Keep stdin for the protocol, not commands waiting for interactive input.
-                    val script = "eval '$quoted' </dev/null\ncommand printf '\\n$marker:%s:%s\\n' \"\$?\" \"\$(command pwd -P)\"\n"
-                    child.outputStream.write(script.toByteArray())
-                    child.outputStream.flush()
-                    val output = ByteArrayOutputStream()
-                    val input = child.inputStream.buffered()
-                    val line = ByteArrayOutputStream()
-                    var truncated = false
-                    var status: Int
-                    while (true) {
-                        if (line.size() % 8192 == 0) checkActive()
-                        val ch = input.read()
-                        check(ch >= 0) { "Shell exited before reporting its status. Verify any side effects before retrying." }
-                        if (ch != 10) {
-                            if (line.size() < 1_048_576) line.write(ch) else truncated = true
-                            continue
-                        }
-                        val text = line.toString("UTF-8")
-                        if (text.startsWith("$marker:")) {
-                            val fields = text.split(':', limit = 3)
-                            status = fields[1].toInt()
-                            cwd = fields[2]
-                            break
-                        }
-                        val room = 1_048_576 - output.size()
-                        if (room > line.size()) {
-                            line.writeTo(output)
-                            output.write(10)
-                        } else {
-                            if (room > 0) output.write(line.toByteArray(), 0, room)
-                            truncated = true
-                        }
-                        line.reset()
-                    }
-                    val body = output.toString("UTF-8").removeSuffix("\n")
-                    shellResult(status, body + if (truncated) "\n[Output truncated at 1 MiB]" else "")
+                val output = NativeOutput()
+                if (promote) return waitOrPromote(child, command, reply, timeout, output, active)
+                val completed = workers.run(active, timeout, { close() }) { checkActive ->
+                    executeNative(child, command, output, checkActive)
                 }
+                cwd = completed.directory
+                return shellResult(completed.status, completed.text)
             } catch (error: Exception) {
                 close()
                 throw error
@@ -190,13 +168,138 @@ internal class AndroidShell(
         }
     }
 
+    // Switch the destination atomically, including bytes received while the job was registering.
+    private class NativeOutput {
+        private val buffer = ByteArrayOutputStream()
+        private var truncated = false
+        private var sink: ((String) -> Unit)? = null
+
+        @Synchronized fun append(text: String) {
+            sink?.let { it(text); return }
+            if (truncated) return
+            val bytes = text.toByteArray()
+            val room = 1_048_576 - buffer.size()
+            buffer.write(bytes, 0, minOf(room, bytes.size))
+            truncated = bytes.size > room
+        }
+
+        @Synchronized fun text() = buffer.toString("UTF-8") + if (truncated) "\n[Output truncated at 1 MiB]" else ""
+
+        @Synchronized fun attach(early: String, emit: (String) -> Unit) {
+            sink = emit
+            emit(text().removePrefix(early))
+            buffer.reset()
+        }
+    }
+
+    private data class NativeResult(val status: Int, val directory: String, val text: String)
+
+    private fun executeNative(child: Process, command: String, output: NativeOutput,
+                              checkActive: () -> Unit): NativeResult {
+        val marker = "pdsh_" + UUID.randomUUID().toString().replace("-", "")
+        val quoted = command.replace("'", "'\\''")
+        // Keep stdin for the protocol, not commands waiting for interactive input.
+        val script = "eval '$quoted' </dev/null\ncommand printf '\\n$marker:%s:%s\\n' \"\$?\" \"\$(command pwd -P)\"\n"
+        child.outputStream.write(script.toByteArray())
+        child.outputStream.flush()
+        val input = child.inputStream.reader(Charsets.UTF_8)
+        val chunk = CharArray(8192)
+        val prefix = "\n$marker:"
+        val pending = StringBuilder()
+        while (true) {
+            checkActive()
+            val n = input.read(chunk)
+            check(n >= 0) { "Shell exited before reporting its status. Verify any side effects before retrying." }
+            pending.append(chunk, 0, n)
+            val at = pending.indexOf(prefix)
+            if (at >= 0) {
+                val end = pending.indexOf("\n", at + prefix.length)
+                if (end < 0) {
+                    check(pending.length <= 65536) { "Invalid shell status." }
+                    continue
+                }
+                output.append(pending.substring(0, at))
+                val fields = pending.substring(at + prefix.length, end).split(':', limit = 2)
+                return NativeResult(fields[0].toInt(), fields[1], output.text())
+            }
+            // Only hold back a possible partial protocol marker or UTF-16 pair.
+            val newline = pending.lastIndexOf("\n")
+            val safe = when {
+                newline >= 0 && pending.length - newline < prefix.length &&
+                    prefix.startsWith(pending.substring(newline)) -> newline
+                pending.last().isHighSurrogate() -> pending.length - 1
+                else -> pending.length
+            }
+            if (safe > 0) {
+                output.append(pending.substring(0, safe))
+                pending.delete(0, safe)
+            }
+        }
+    }
+
+    // The reader owns the marker protocol. Transfer that same reader and process, never replay the command.
+    private fun waitOrPromote(child: Process, command: String, reply: String, wait: Long,
+                              output: NativeOutput, active: () -> Unit): WorkspaceMcp.Result {
+        val reader = nativeReaders.submit<NativeResult> {
+            executeNative(child, command, output) { check(!Thread.currentThread().isInterrupted) }
+        }
+        val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(wait)
+        try {
+            while (true) {
+                active()
+                check(!closed) { "Shell reset." }
+                val left = deadline - System.nanoTime()
+                if (left <= 0 && !reader.isDone) break
+                val result = try {
+                    reader.get(left.coerceIn(0L, 100_000_000L), TimeUnit.NANOSECONDS)
+                } catch (_: java.util.concurrent.TimeoutException) { continue }
+                cwd = result.directory
+                return shellResult(result.status, result.text)
+            }
+            return synchronized(Companion) {
+                active()
+                check(!closed) { "Shell reset." }
+                val early = output.text().take(8192).dropLastWhile { it.isHighSurrogate() }
+                val job = ShellJobs.startPromoted(session, command, reply, early) { running, emit ->
+                    try {
+                        output.attach(early, emit)
+                        var result: NativeResult
+                        while (true) {
+                            running()
+                            try {
+                                result = reader.get(100, TimeUnit.MILLISECONDS)
+                                break
+                            } catch (_: java.util.concurrent.TimeoutException) { continue }
+                        }
+                        result.status
+                    } finally {
+                        reader.cancel(true)
+                        child.destroyForcibly()
+                    }
+                }
+                process = null
+                cwd = start.absolutePath
+                val id = job.substringAfterLast(' ')
+                WorkspaceMcp.Result((if (early.isEmpty() || early.endsWith("\n")) early else early + "\n") +
+                    "[still running after ${wait}ms; moved to background job $id]")
+            }
+        } catch (e: Exception) {
+            reader.cancel(true)
+            throw (e as? java.util.concurrent.ExecutionException)?.cause ?: e
+        }
+    }
+
     override fun close() {
         closed = true
         process?.destroyForcibly()
     }
 
     companion object {
+        private val scriptSyntax = Regex("""(?m)(?:^|[;|&])\s*(?:(?:for|while|until|if|case|function|printf|read|test|true|false|exit|break|continue)\b|[a-zA-Z_]\w*(?:=|\s*\(\))|\[)|[\n`<]|\$\(|\$\{[^}]*[:#%/^]|\(\(""")
         private val filterWorkers = ToolDeadline("filter", "All isolated filter workers are busy.")
+        private val nativeReaders = Executors.newFixedThreadPool(12) { task ->
+            Thread(task, "PocketDSH-native-reader").apply { isDaemon = true }
+        }
         private val workers = ToolDeadline("shell", "All shell workers are busy.")
         private val sessions = mutableMapOf<String, AndroidShell>()
         private val timer = Executors.newSingleThreadScheduledExecutor { task ->

@@ -15,10 +15,12 @@ import java.util.UUID
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 
-/** No WebView bridge. Only the explicit snapshot reaches this disposable Worker. */
+/** Reuse only the static loader. Each invocation gets a fresh Worker and virtual filesystem. */
 internal class ScriptWorker(private val context: Context, private val active: () -> Unit) {
-    private val main = Handler(Looper.getMainLooper())
-    private var web: WebView? = null
+    private class Renderer(val view: WebView) {
+        var error: java.util.concurrent.atomic.AtomicReference<Throwable>? = null
+    }
+    private var renderer: Renderer? = null
     private val failure = java.util.concurrent.atomic.AtomicReference<Throwable>()
     private fun await(latch: CountDownLatch) {
         val deadline = SystemClock.elapsedRealtime() + 15000
@@ -36,41 +38,62 @@ internal class ScriptWorker(private val context: Context, private val active: ()
 
     @android.annotation.SuppressLint("SetJavaScriptEnabled")
     private fun load() {
+        val acquired = CountDownLatch(1)
+        post {
+            renderer = idle
+            idle = null
+            main.removeCallbacks(expire)
+            renderer?.error = failure
+            acquired.countDown()
+        }
+        await(acquired)
+        if (renderer != null) return
         val source = context.assets.open("shell/worker.js").use { Base64.encodeToString(it.readBytes(), Base64.NO_WRAP) }
         val loaded = CountDownLatch(1)
         post {
             check(WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROCESS) &&
                 WebViewCompat.isMultiProcessEnabled()) { "Multiprocess WebView required for Bash." }
             val web = WebView(context.applicationContext)
-            this.web = web
+            val host = Renderer(web)
+            renderer = host
+            host.error = failure
             web.settings.apply {
                 javaScriptEnabled = true
                 allowFileAccess = false
                 allowContentAccess = false
                 blockNetworkLoads = true
             }
-            web.webViewClient = object : WebViewClient() {
-                override fun onRenderProcessGone(view: WebView, detail: android.webkit.RenderProcessGoneDetail): Boolean {
-                    failure.set(IllegalStateException("Bash renderer stopped."))
-                    this@ScriptWorker.web = null
-                    view.destroy()
-                    return true
-                }
-                override fun onPageFinished(view: WebView, url: String) { loaded.countDown() }
-            }
+            web.webViewClient = LoaderClient(host, loaded)
             web.loadDataWithBaseURL("https://${UUID.randomUUID()}.invalid/", """
                 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; worker-src blob:; connect-src 'none'">
                 <script>
                 const url = URL.createObjectURL(new Blob([Uint8Array.from(atob('$source'),c=>c.charCodeAt(0))],{type:'text/javascript'}))
-                let result = null
+                const queue = []
+                let worker = null
+                function next(reply) {
+                    if (reply) worker.postMessage(JSON.parse(new TextDecoder().decode(Uint8Array.from(atob(reply),c=>c.charCodeAt(0)))))
+                    return queue.shift() || null
+                }
                 function run(input) {
-                    result = null
-                    const worker = new Worker(url)
-                    const timer = setTimeout(()=>finish({error:'timeout'}),15000)
-                    function finish(value) { clearTimeout(timer); worker.terminate(); result = JSON.stringify(value) }
-                    worker.onerror = e=>finish({error:e.message || 'worker error'})
-                    worker.onmessage = e=>finish(e.data)
-                    worker.postMessage(input)
+                    if (worker || queue.length) return 'busy'
+                    const current = worker = new Worker(url)
+                    const timer = setTimeout(()=>finish({error:'timeout'}),30000)
+                    function finish(value) {
+                        if (worker !== current) return
+                        clearTimeout(timer)
+                        current.terminate()
+                        worker = null
+                        queue.length = 0
+                        queue.push(JSON.stringify(value))
+                    }
+                    current.onerror = e=>finish({error:e.message || 'worker error'})
+                    current.onmessage = e=>{
+                        if (worker !== current) return
+                        if (!e.data.id) return finish(e.data)
+                        if (queue.length >= 256) return finish({error:'pending request limit'})
+                        queue.push(JSON.stringify(e.data))
+                    }
+                    current.postMessage(input)
                     return 'started'
                 }
                 </script>
@@ -82,41 +105,84 @@ internal class ScriptWorker(private val context: Context, private val active: ()
     private fun evaluate(script: String): String {
         val done = CountDownLatch(1)
         var output = ""
-        post { web?.evaluateJavascript(script) { output = it; done.countDown() } }
+        post { renderer?.view?.evaluateJavascript(script) { output = it; done.countDown() } }
         await(done)
         return output
     }
 
-    private fun run(input: JSONObject): JSONObject {
+    private fun run(input: JSONObject, resolve: (String, String) -> Any): JSONObject {
         val payload = Base64.encodeToString(input.toString().toByteArray(), Base64.NO_WRAP)
         check(evaluate("run(JSON.parse(new TextDecoder().decode(Uint8Array.from(atob('$payload'),c=>c.charCodeAt(0)))))") == "\"started\"") { "Worker startup failed" }
-        val end = SystemClock.elapsedRealtime() + 20000
+        val end = SystemClock.elapsedRealtime() + 32000
+        var next = "next()"
+        var requests = 0
         while (SystemClock.elapsedRealtime() < end) {
-            Thread.sleep(50)
-            val value = evaluate("result")
-            if (value == "null") continue
+            val value = evaluate(next)
+            next = "next()"
+            if (value == "null") { Thread.sleep(10); continue }
             val json = JSONObject(JSONTokener(value).nextValue() as String)
+            if (json.optString("error") == "timeout") throw ToolTimeoutError(30000)
             check(!json.has("error")) { json.toString() }
-            return json
+            if (!json.has("id")) return json
+            require(++requests <= 512) { "[limit] Too many file requests." }
+            val response = JSONObject().put("id", json.getInt("id"))
+                .put("value", resolve(json.getString("op"), json.getString("path")))
+            val encoded = Base64.encodeToString(response.toString().toByteArray(), Base64.NO_WRAP)
+            next = "next('$encoded')"
         }
-        error("Worker timed out")
+        throw ToolTimeoutError(32000)
     }
 
-    fun execute(input: JSONObject): JSONObject {
+    fun execute(input: JSONObject, resolve: (String, String) -> Any = { _, _ -> error("No file broker") }): JSONObject {
         check(Looper.myLooper() != Looper.getMainLooper())
         val deadline = SystemClock.elapsedRealtime() + 30000
         while (!slot.tryAcquire(100, TimeUnit.MILLISECONDS)) {
             active()
             if (SystemClock.elapsedRealtime() >= deadline) throw ToolTimeoutError(30000)
         }
-        return try {
+        var healthy = false
+        try {
             active()
             load()
-            run(input)
+            return run(input, resolve).also { healthy = true }
         } finally {
-            main.post { try { web?.destroy() } finally { slot.release() } }
+            main.post {
+                try {
+                    renderer?.let { host ->
+                        if (host.error != null) {
+                            host.error = null
+                            if (healthy && failure.get() == null) {
+                                idle = host
+                                main.postDelayed(expire, 60_000)
+                            } else host.view.destroy()
+                        }
+                    }
+                    renderer = null
+                } finally { slot.release() }
+            }
         }
     }
 
-    companion object { private val slot = java.util.concurrent.Semaphore(1) }
+    private class LoaderClient(private val host: Renderer, private val loaded: CountDownLatch) : WebViewClient() {
+        override fun onRenderProcessGone(view: WebView, detail: android.webkit.RenderProcessGoneDetail): Boolean {
+            host.error?.set(IllegalStateException("Bash renderer stopped."))
+            host.error = null
+            if (idle === host) idle = null
+            view.destroy()
+            return true
+        }
+
+        override fun onPageFinished(view: WebView, url: String) { loaded.countDown() }
+    }
+
+    companion object {
+        private val slot = java.util.concurrent.Semaphore(1, true)
+        private val main = Handler(Looper.getMainLooper())
+        private var idle: Renderer? = null
+        private val expire = Runnable {
+            val host = idle
+            idle = null
+            host?.view?.destroy()
+        }
+    }
 }

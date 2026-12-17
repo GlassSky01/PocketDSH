@@ -9,6 +9,8 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import kotlin.concurrent.thread
 
+private typealias PromotedCommand = (() -> Unit, (String) -> Unit) -> Int
+
 /** Only processes launched here can be controlled. Session IDs never come from tool arguments. */
 internal object ShellJobs {
     private val jobs = linkedMapOf<String, Job>()
@@ -32,10 +34,10 @@ internal object ShellJobs {
 
     fun declarations(openAI: Boolean, cwd: String, policy: String = "workspace-write") = listOf(
         toolDeclaration(openAI, "android_shell",
-            (if (policy == FULL_ACCESS) "Full app access. Native Android sh, no approval. Foreground retains cd and exports. Current directory: " +
+            (if (policy == FULL_ACCESS) "Full app access. Native Android sh, no approval. Foreground retains cd and exports until moved to background. On timeout the same process becomes a job and the next command starts a fresh terminal. Current directory: " +
                 JSONObject.quote(cwd) + ". Use file tools for SAF. "
             else "Isolated text commands, no network. Use relative workspace paths or ~/.dsh/. 128 KiB per stage, 60s per call. cd and export persist per session. Background gets a snapshot. " +
-                "For scripts set script_files, including every desired output name. Otherwise supports pwd, cd, export, unset, ls -la, find -name/-type, tree, echo, cat, grep (-r uses workspace search), wc, sort, uniq, cut, tr, awk print fields, diff, head/tail -n, simple sed s/old/new/g, pipes, &&, ||, ; and last-component * or ? inputs. " +
+                "Bash loops, functions, heredocs, substitutions and conditions automatically use a disposable script workspace. Use /work for the workspace and ~/.dsh for global files. Script changes to cd and exports do not persist. Text changes are saved only on success, up to 32 files in existing directories. Run scripts requiring approval in foreground. Simple commands support pwd, cd, export, unset, ls -la, find -name/-type, tree, echo, cat, grep (-r uses workspace search), wc, sort, uniq, cut, tr, awk print fields, diff, head/tail -n, simple sed s/old/new/g, pipes, &&, ||, ; and last-component * or ? inputs. " +
                 when (policy) {
                     "read-only" -> "Strict read-only. No writes or escalation."
                     "workspace-write" -> "Use mkdir, touch (create), cp, mv, rm (one text file), >, >> or sed -i within granted folders without approval."
@@ -47,9 +49,9 @@ internal object ShellJobs {
             JSONObject("""{"type":"object","additionalProperties":false,"required":["command"],"properties":{
                 "sandbox_permissions":{"type":"string","enum":["workspace-write","danger-full-access"],"description":"Pair with justification."},
                 "justification":{"type":"string","minLength":1,"description":"Explain why this command requires the requested permissions."},
-                "script_files":{"type":"array","maxItems":64,"items":{"type":"string"},"description":"Restricted Bash mode for loops, functions, heredocs and substitutions. List all relative UTF-8 inputs AND output names under the current sandbox directory. Final-component * and ? expand existing files. Use [] for no files. Fresh /work snapshot, no network, no persistent cd or exports. 256 KiB total, 32 changes, existing parents only. Nonzero exit discards changes. Run writes in foreground if approval needed."},
                 "command":{"type":"string"},"run_in_background":{"type":"boolean","description":"Return a job id immediately. Maximum runtime 30 minutes."}}}""").apply {
-                if (policy == FULL_ACCESS) getJSONObject("properties").remove("script_files")
+                if (policy == FULL_ACCESS) getJSONObject("properties").put("timeoutMs", JSONObject()
+                    .put("type", "number").put("description", "Foreground wait before automatic background promotion, default 120000 ms, capped at 600000 ms."))
                 if (policy == "read-only" || policy == FULL_ACCESS) {
                     getJSONObject("properties").remove("sandbox_permissions")
                     getJSONObject("properties").remove("justification")
@@ -81,6 +83,14 @@ internal object ShellJobs {
                                    work: (() -> Unit) -> WorkspaceMcp.Result): String =
         register(owner, command, reply, work, null, changes)
 
+    @Synchronized fun startPromoted(owner: String, command: String, reply: String, early: String,
+                                     waitForExit: PromotedCommand): String {
+        check(jobs.values.count { it.live } < 4) {
+            "Background jobs full. Foreground shell stopped after timeout. Verify side effects before retrying."
+        }
+        return register(owner, command, reply, null, null, early = early, promoted = waitForExit)
+    }
+
     @Synchronized fun start(owner: String, executable: String, directory: File, command: String, reply: String): String {
         check(jobs.values.count { it.live } < 4) { "Four jobs already running. Collect or stop one first." }
         val child = ProcessBuilder(executable, "-c", command).directory(directory)
@@ -89,14 +99,15 @@ internal object ShellJobs {
     }
 
     private fun register(owner: String, command: String, reply: String,
-                         work: ((() -> Unit) -> WorkspaceMcp.Result)?, child: Process?, changes: JSONArray = JSONArray()): String {
+                         work: ((() -> Unit) -> WorkspaceMcp.Result)?, child: Process?, changes: JSONArray = JSONArray(),
+                         early: String = "", promoted: PromotedCommand? = null): String {
         check(jobs.values.count { it.live } < 4) { "Four jobs already running. Collect or stop one first." }
         if (jobs.size >= 32) jobs.remove(jobs.values.first { !it.live }.id)
         val job = Job(owner, command, child, reply, work, changes)
         jobs[job.id] = job
         try {
             child?.outputStream?.close()
-            job.launch()
+            job.launch(early, promoted)
         } catch (error: Throwable) {
             jobs.remove(job.id)
             child?.destroyForcibly()
@@ -191,22 +202,7 @@ internal object ShellJobs {
                     while (true) {
                         val n = reader.read(buffer)
                         if (n < 0) break
-                        synchronized(this@Job) {
-                            if (!live) return@thread
-                            // The panel observes a separate tail and never advances the model cursor.
-                            retained.append(buffer, 0, n)
-                            revision++
-                            if (retained.length > 65536) {
-                                retained.delete(0, retained.length - 61440)
-                                if (retained.first().isLowSurrogate()) retained.deleteCharAt(0)
-                                gap = true
-                            }
-                            target.append(buffer, 0, n)
-                            if (target.length > 131072) {
-                                target.delete(0, target.length - 114688)
-                                dropped = true
-                            }
-                        }
+                        if (!append(String(buffer, 0, n), target)) return@thread
                     }
                 }
             } catch (_: java.io.IOException) {
@@ -214,25 +210,52 @@ internal object ShellJobs {
             }
         }
 
-        fun launch() = thread(isDaemon = true, name = "job-$id") {
+        @Synchronized private fun append(text: String, target: StringBuilder?): Boolean {
+            if (status != "running") return false
+            if (text.isEmpty()) return true
+            // Panel history is independent of the model's consuming cursor.
+            retained.append(text)
+            revision++
+            if (retained.length > 65536) {
+                retained.delete(0, retained.length - 61440)
+                if (retained.first().isLowSurrogate()) retained.deleteCharAt(0)
+                gap = true
+            }
+            target?.append(text)
+            if (target != null && target.length > 131072) {
+                target.delete(0, target.length - 114688)
+                if (target.first().isLowSurrogate()) target.deleteCharAt(0)
+                dropped = true
+            }
+            return true
+        }
+
+        fun launch(early: String, promoted: PromotedCommand?) = thread(isDaemon = true, name = "job-$id") {
             var result = "failed"
             var reason = "process error"
             try {
                 if (child == null) {
                     val deadline = System.nanoTime() + TimeUnit.MINUTES.toNanos(30)
-                    val answer = try {
-                        checkNotNull(work).invoke {
-                            check(status == "running" && System.nanoTime() < deadline) { "Sandbox job stopped." }
-                        }
-                    } catch (e: Exception) { WorkspaceMcp.Result(e.message ?: "Sandbox job failed.", true) }
-                    synchronized(this@Job) {
-                        stdout.append(answer.content)
-                        retained.append(answer.content.takeLast(65536))
-                        gap = answer.content.length > 65536
-                        revision++
+                    val running = {
+                        check(status == "running" && System.nanoTime() < deadline) { "Background job stopped." }
                     }
+                    if (promoted != null) {
+                        append(early, null)
+                        try {
+                            val code = promoted(running) { append(it, stdout) }
+                            if (code == 0) result = "completed"
+                            reason = "exit code $code"
+                        } catch (e: Exception) {
+                            append(e.cause?.message ?: e.message ?: "Background job failed.", stdout)
+                        }
+                        return@thread
+                    }
+                    val answer = try {
+                        checkNotNull(work).invoke(running)
+                    } catch (e: Exception) { WorkspaceMcp.Result(e.message ?: "Background job failed.", true) }
+                    append(answer.content, stdout)
                     if (!answer.isError) result = "completed"
-                    reason = if (answer.isError) "sandbox error" else "exit code 0"
+                    reason = if (answer.isError) "command failed" else "exit code 0"
                     return@thread
                 }
                 val out = pump(child.inputStream, stdout)

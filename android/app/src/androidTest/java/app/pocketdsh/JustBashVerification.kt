@@ -16,7 +16,7 @@ internal class JustBashVerification(private val test: Instrumentation) : AutoClo
                         active: () -> Unit = {}, approve: () -> Boolean = { error("Unexpected approval") }): String {
         val directory = path.substringBeforeLast('/', ".")
         val name = path.substringAfterLast('/')
-        val args = JSONObject().put("script_files", JSONArray().put(name))
+        val args = JSONObject()
             .put("command", cmd.replace("note.md", name))
         val result = ScriptSnapshot(context, storage, null, ShellState(directory), args, policy, { _, _ -> })
             .execute(active, { approve() }) { _, _, _ -> }
@@ -26,7 +26,7 @@ internal class JustBashVerification(private val test: Instrumentation) : AutoClo
 
     fun verifyStorage(storage: WorkspaceStorage, path: String) {
         val original = WorkspaceFiles.readText(storage, path)
-        val cmd = "for f in *; do echo verified >> \"\$f\"; done"
+        val cmd = "for f in note.md; do echo verified >> \"\$f\"; done"
         check(execute(storage, path, "cat note.md", "read-only") == original)
         check(runCatching { execute(storage, path, cmd, "read-only") }.exceptionOrNull()?.message?.contains("Read-only") == true)
         check(runCatching { execute(storage, path, cmd, "ask") { false } }.exceptionOrNull()?.message?.contains("rejected") == true)
@@ -38,8 +38,7 @@ internal class JustBashVerification(private val test: Instrumentation) : AutoClo
 
     private fun verifyDispatch(dir: File, storage: WorkspaceStorage) {
         val terminal = AndroidShell.acquire(session, dir, context)
-        val names = JSONArray().put("*.md").put("report.txt")
-        val args = JSONObject().put("script_files", names)
+        val args = JSONObject()
             .put("command", "for f in *.md; do cat \"\$f\"; done > report.txt")
         val changes = mutableListOf<String>()
         var reviews = 0
@@ -48,21 +47,33 @@ internal class JustBashVerification(private val test: Instrumentation) : AutoClo
             check(request.getJSONArray("changes").getString(0) == "+ report.txt")
             true
         }) { path, _, _ -> changes.add(path) }
+        val ignored = File(dir, "large.bin").apply { writeBytes(ByteArray(300000)) }
         val second = File(dir, "second.md").apply { writeText("second\n") }
         val report = File(dir, "report.txt")
+        val folder = File(dir, "nested").apply { check(mkdir()) }
+        val source = File(folder, "one.txt").apply { writeText("nested\n") }
+        val renamed = File(folder, "one.txt.new")
         try {
             check(!dispatch("ask").isError)
             check(reviews == 1 && changes == listOf("report.txt"))
             check(report.readText() == "Metadata 笔记\nsecond\n")
-            args.put("command", "echo wrong > second.md; echo outside > undeclared")
-            check(runCatching { dispatch("workspace-write") }.exceptionOrNull()?.message?.contains("script_files") == true)
+            args.put("command", "for f in nested/*.txt; do if [ -s \"\$f\" ]; then mv \"\$f\" \"\$f.new\"; fi; done")
+            check(!dispatch("workspace-write").isError)
+            check(!source.exists() && renamed.readText() == "nested\n")
+            check(changes.containsAll(listOf("nested/one.txt", "nested/one.txt.new")))
+            args.put("command", "if true; then echo wrong > second.md; echo outside > ../undeclared; fi")
+            check(runCatching { dispatch("workspace-write").isError }.getOrDefault(true))
             check(second.readText() == "second\n" && !File(dir, "undeclared").exists())
-            args.put("command", "echo updated > report.txt").put("run_in_background", true)
+            args.put("command", "for n in updated; do echo \$n > report.txt; done").put("run_in_background", true)
             val job = dispatch("workspace-write").content.substringAfterLast(' ')
             val output = ShellJobs.call(session, "job_output", JSONObject().put("job_id", job).put("wait", true)) {}
             check(report.readText() == "updated\n" && "completed" in output) { output }
             check(reviews == 1)
         } finally {
+            source.delete()
+            renamed.delete()
+            folder.delete()
+            ignored.delete()
             second.delete()
             report.delete()
         }
@@ -79,12 +90,20 @@ internal class JustBashVerification(private val test: Instrumentation) : AutoClo
         }
         val passed = cases.length()
         val elapsed = SystemClock.elapsedRealtime() - start
+        fun isolated(command: String) = run(JSONObject().put("command", command).put("files", JSONObject()))
+        check(isolated("export PDSH_TEMP=old; echo old > /work/temp").getInt("exitCode") == 0)
+        val fresh = isolated("if [ -e /work/temp ]; then echo stale; else echo fresh\$PDSH_TEMP; fi")
+        check(fresh.getString("stdout") == "fresh\n") { fresh }
         val dir = File(test.targetContext.cacheDir, session).apply { check(mkdir()) }
         val storage = LocalHomeStorage(dir)
         val note = File(dir, "note.md").apply { writeText("Metadata 笔记\n") }
         try {
             verifyStorage(storage, note.name)
             verifyDispatch(dir, storage)
+            val global = JSONObject().put("command", "for f in ~/.dsh/*.md; do cat \"\$f\"; done")
+            val globalResult = ScriptSnapshot(context, null, storage, ShellState("~/.dsh"), global, "read-only") { _, _ -> }
+                .execute({}, { error("Unexpected review") }) { _, _, _ -> error("Unexpected mutation") }
+            check(globalResult.content == note.readText()) { globalResult.content }
             val original = note.readText()
             // Even a path known to exist on the device must be absent in the worker.
             val hidden = File(dir, "hidden.txt").apply { writeText("private fixture") }

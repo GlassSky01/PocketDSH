@@ -58,6 +58,40 @@ internal fun verifyShell(cache: File) {
             check(timeout is ToolTimeoutError)
             check(runCatching { shell.run("echo after", {}) { true } }.isFailure)
         }
+        AndroidShell("promote", dir, executable).use { shell ->
+            fun dispatch(cmd: String, wait: Long) = shell.dispatch(JSONObject().put("command", cmd).put("timeoutMs", wait),
+                "danger-full-access", null, null, "fixture", {}, { error("Unexpected approval") }) { _, _, _ -> }
+            check(dispatch("export TEST_NATIVE=kept", 5000).content == "(no output)")
+            check(dispatch("echo \$TEST_NATIVE", 5000).content.trim() == "kept")
+            check(ShellJobs.notices("promote").isEmpty())
+            val started = dispatch("echo once >> count; echo before; sleep 1; echo after", 100)
+            val id = started.content.substringAfter("background job ").removeSuffix("]")
+            check("still running after 100ms" in started.content)
+            check(dispatch("echo fresh\$TEST_NATIVE", 5000).content.trim() == "fresh")
+            val result = ShellJobs.call("promote", "job_output", JSONObject().put("job_id", id).put("wait", true)) {}
+            check("after" in result && "completed" in result)
+            check(("before" in started.content) xor ("before" in result))
+            check(File(dir, "count").readLines() == listOf("once"))
+            val live = dispatch("printf begin; sleep 1; printf middle; sleep 2; printf end; false", 100)
+            val liveId = live.content.substringAfter("background job ").removeSuffix("]")
+            val args = JSONObject().put("job_id", liveId)
+            val until = System.nanoTime() + 5_000_000_000L
+            while ("middle" !in ShellJobs.inspect("promote", liveId).getString("output") &&
+                System.nanoTime() < until) Thread.sleep(25)
+            val partial = ShellJobs.call("promote", "job_output", args) {}
+            check("middle" in partial && "[status: running]" in partial) { partial }
+            check(("begin" in live.content) xor ("begin" in partial))
+            check("middle" !in ShellJobs.call("promote", "job_output", args) {})
+            val last = ShellJobs.call("promote", "job_output", args.put("wait", true)) {}
+            check(last == "end\n[status: failed, exit code 1]") { last }
+            check(ShellJobs.inspect("promote", liveId).getString("output") == "beginmiddleend")
+            val slow = dispatch("sleep 3; echo unexpected", 100)
+            val stop = JSONObject().put("job_id", slow.content.substringAfter("background job ").removeSuffix("]"))
+            ShellJobs.call("promote", "job_kill", stop) {}
+            val stopped = ShellJobs.call("promote", "job_output", stop.put("wait", true)) {}
+            check("killed" in stopped && "unexpected" !in stopped) { stopped }
+            ShellJobs.reset("promote")
+        }
         AndroidShell("jobs", dir, executable).use { shell ->
             fun launch(command: String) = shell.run(command, {}, background = true) {
                 it.getBoolean("run_in_background") && it.getString("command") == command
