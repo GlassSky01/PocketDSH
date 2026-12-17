@@ -199,9 +199,9 @@ private fun scanFiles(root: WorkspaceStorage, base: String, global: Boolean, too
             if (take > 0) stack.push(name to selection.accept(name, items.take(take)).iterator())
         }
         push(dir, entries)
-        while (stack.isNotEmpty()) {
+        while (true) {
             active()
-            val (parent, iterator) = stack.peek()
+            val (parent, iterator) = stack.peek() ?: break
             if (!iterator.hasNext()) {
                 stack.pop()
                 continue
