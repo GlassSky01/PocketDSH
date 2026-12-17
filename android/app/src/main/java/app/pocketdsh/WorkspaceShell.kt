@@ -11,15 +11,41 @@ internal fun shellResult(status: Int, output: String): WorkspaceMcp.Result {
 internal class WorkspaceShell(
     command: String, private val workspace: WorkspaceStorage?, private val home: WorkspaceStorage?,
     private val state: ShellState = ShellState(if (workspace == null) "~/.dsh" else "."),
-    private val observe: (String, String?) -> Unit = { _, _ -> }
+    private val observe: (String, String?) -> Unit = { _, _ -> },
+    private val stream: ((StreamPlan, ShellFiles, () -> Unit) -> FilterResult)? = null
 ) {
     private val lines = parseShell(command)
     val writes = lines.any { it.writes }
+    // Decide before executing any stage. A late retry could duplicate earlier writes.
+    val needsInterpreter = lines.any { line -> line.stages.any { stage ->
+        val args = stage.drop(1)
+        val options = args.filter { it.startsWith('-') }
+        val first = options.firstOrNull().orEmpty()
+        when (stage.first()) {
+            "awk" -> !args.any { it.contains("system(") }
+            "sed" -> options.any { it != "-i" } || args.none { it.matches(Regex("s/[^/\\r\\n]+/[^/\\r\\n]*/g?")) } ||
+                args.any { '\\' in it }
+            "grep" -> options.size > 1 || first.isNotEmpty() && !first.matches(Regex("-(?:[inFvEcw]+|rn?|nr|R)"))
+            "head", "tail" -> options.size > 1 || first.isNotEmpty() && first != "-n" && !first.matches(Regex("-[0-9]{1,5}")) || args.any { it.startsWith('+') }
+            "sort" -> options.size > 1 || first.isNotEmpty() && !first.matches(Regex("-[nru]+"))
+            "uniq" -> options.size > 1 || first.isNotEmpty() && !first.matches(Regex("-[cd]+"))
+            "wc" -> options.size > 1 || first.isNotEmpty() && !first.matches(Regex("-[clwm]+"))
+            "cut", "tr" -> first.startsWith("--")
+            "base64", "md5sum", "sha1sum", "sha256sum", "strings", "tac", "nl" ->
+                options.isNotEmpty() || line.stages.first().first() !in streamPrograms ||
+                    line.stages.any { it.first() !in streamPrograms }
+            "cat", "echo" -> options.isNotEmpty()
+            "ls" -> options.size > 1 || first.isNotEmpty() && !first.matches(Regex("-[la]+"))
+            "find" -> options.size > 1 || first.isNotEmpty() && first !in setOf("-name", "-type")
+            "diff" -> options.size > 1 || first.isNotEmpty() && first != "-u"
+            else -> false
+        }
+    } }
     private val builtins = setOf("pwd", "cd", "export", "unset", "echo", "ls", "find", "tree", "mkdir", "touch", "rm", "mv", "cp", "diff")
     init {
         for (line in lines) for ((index, words) in line.stages.withIndex()) {
             val op = words.first()
-            require(if (op in builtins) index == 0 else op in filterNames) { unsupported }
+            require(if (op in builtins) index == 0 else op in filterNames || op in streamPrograms) { unsupported }
             if (op in setOf("cd", "export", "unset", "mkdir", "touch", "rm", "mv", "cp")) {
                 require(line.stages.size == 1 && line.target == null) { unsupported }
             }
@@ -58,6 +84,16 @@ internal class WorkspaceShell(
                          filter: (List<String>, String) -> FilterResult): FilterResult {
         var target = line.target?.let { files.resolve(expandWord(it, state)) }
         var before = target?.let(files::prior)
+        if (stream != null) {
+            val plan = StreamPlan.parse(line, state, files)
+            if (plan != null) {
+                val result = stream.invoke(plan, files, active)
+                if (result.code != 0 || target == null) return result
+                active()
+                files.save(target, before, (if (line.redirect == ">>") before.orEmpty() else "") + result.text)
+                return FilterResult(0, "")
+            }
+        }
         var text = ""
         for ((index, words) in line.stages.withIndex()) {
             active()

@@ -69,6 +69,39 @@ internal class ShellFiles(
         return matches.map { if (prefix.isEmpty()) it else "$prefix/$it" }
     }
 
+    fun stream(input: List<ShellPath>, sink: java.io.OutputStream, checkActive: () -> Unit) {
+        val buffer = ByteArray(32768)
+        var budget = 64L * 1024 * 1024
+        for (file in input) {
+            checkActive()
+            require(file.path != ".")
+            val small = java.io.ByteArrayOutputStream()
+            var size = 0
+            reader(file.root).open(file.path).use { source ->
+                while (true) {
+                    checkActive()
+                    val n = source.read(buffer)
+                    if (n < 0) break
+                    budget -= n
+                    size += n
+                    require(budget >= 0) { "[limit] Pipeline input exceeds 64 MiB." }
+                    if (size <= FILTER_LIMIT) small.write(buffer, 0, n)
+                    try {
+                        sink.write(buffer, 0, n)
+                    } catch (e: java.io.IOException) {
+                        checkActive()
+                        if (e.message.orEmpty().contains("EPIPE") || e.message.orEmpty().contains("Broken pipe")) return
+                        throw e
+                    }
+                }
+            }
+            if (size <= FILTER_LIMIT) {
+                val text = runCatching { WorkspaceFiles.readText(small.toByteArray().inputStream(), FILTER_LIMIT) }.getOrNull()
+                if (text != null) observe(file.label, text)
+            }
+        }
+    }
+
     fun read(file: ShellPath, remember: Boolean = true): String {
         active()
         require(file.path != ".") { "Expected a regular file." }
@@ -78,6 +111,19 @@ internal class ShellFiles(
         require(bytes <= 1048576) { "Shell input exceeds 1 MiB." }
         if (remember) observe(file.label, text)
         return text
+    }
+
+    /** Script snapshots have an independent aggregate byte budget. */
+    fun scriptText(file: ShellPath): String? {
+        active()
+        require(file.path != ".")
+        val source = reader(file.root)
+        val stream = when {
+            source is DocumentWorkspaceStorage -> source.openIfPresent(file.path) ?: return null
+            source.exists(file.path) -> source.open(file.path)
+            else -> return null
+        }
+        return stream.use { WorkspaceFiles.readText(it, SCRIPT_FILE_LIMIT) }
     }
 
     fun prior(file: ShellPath): String? = if (reader(file.root).exists(file.path)) read(file, false) else null

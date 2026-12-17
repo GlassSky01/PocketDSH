@@ -28,7 +28,7 @@ private fun verifyBroker(context: Context) {
     val recorded = mutableListOf<String>()
     fun run(cmd: String, policy: String = "read-only", approve: Boolean = false, background: Boolean = false,
             mode: String? = null): String {
-        val args = org.json.JSONObject().put("command", cmd).put("run_in_background", background)
+        val args = org.json.JSONObject().put("command", cmd).put("run_in_background", background).put("timeoutMs", 60_000)
         if (mode != null) args.put("sandbox_permissions", mode).put("justification", "test")
         val result = terminal.dispatch(args, policy, LocalHomeStorage(dir), LocalHomeStorage(home), "reply", {}, {
             reviews++
@@ -40,6 +40,31 @@ private fun verifyBroker(context: Context) {
     try {
         check(run("cat note.txt | grep old | wc -l").trim().endsWith("1"))
         check(run("grep -r old .").contains("note.txt"))
+        val big = File(dir, "big.log")
+        try {
+            big.bufferedWriter().use { out ->
+                repeat(100_000) { row -> out.write("line-" + row + " payload for the filter pipeline\n") }
+            }
+            check(run("wc -l big.log").trim().toInt() == 100_000)
+            check(run("cat big.log | grep -F line-99 | wc -l").trim().toInt() == 1111)
+            check(run("head -n 1 big.log").startsWith("line-0 "))
+            check(run("tail -n 1 big.log").startsWith("line-99999 "))
+            check(run("cat big.log | head -n 2 | wc -l").trim().toInt() == 2)
+            val hash = java.security.MessageDigest.getInstance("SHA-256").digest(big.readBytes()).gitHex()
+            check(run("sha256sum big.log").startsWith(hash))
+        } finally { big.delete() }
+        val script = File(dir, "entry.sh")
+        val library = File(dir, "lib.sh")
+        try {
+            library.writeText("twice() { echo \"\$1\$1\"; }\n")
+            script.writeText("#!/bin/sh\nsource ./lib.sh\ntwice \"\$1\"\n")
+            check(run("./entry.sh 'hello world'").trim() == "hello worldhello world")
+            check(run("bash entry.sh test").trim() == "testtest")
+            check(run("echo '[1,2,3]' | jq 'add'").trim() == "6")
+            check(run("sed -n '2p' note.txt").trim() == "line two")
+            check(run("printf '3 5\\n' | awk '{print $1 + $2}'").trim() == "8")
+            check(run("rg -n old note.txt").contains("1:old"))
+        } finally { script.delete(); library.delete() }
         check(run("cat ~/.dsh/secret", "ask").endsWith("global"))
         java.nio.file.Files.createSymbolicLink(File(dir, "link").toPath(), marker.toPath())
         for (bad in listOf("cat link", "cat ../secret", "cat /etc/hosts", "echo hidden > note.txt",

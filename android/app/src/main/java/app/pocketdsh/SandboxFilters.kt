@@ -23,6 +23,11 @@ internal data class FilterResult(val code: Int, val text: String)
 class SandboxFilters : Service() {
     override fun onBind(intent: Intent): IBinder = object : Binder() {
         override fun onTransact(code: Int, data: Parcel, reply: Parcel?, flags: Int): Boolean {
+            if (code == PIPELINE || code == STOP_PIPELINE) {
+                check(Process.myUid() != Binder.getCallingUid()) { "Shell isolation unavailable" }
+                if (code == PIPELINE) IsolatedPipelines.execute(data, checkNotNull(reply)) else IsolatedPipelines.stop(data)
+                return true
+            }
             if (code != FIRST_CALL_TRANSACTION || reply == null) return super.onTransact(code, data, reply, flags)
             check(Process.myUid() != Binder.getCallingUid()) { "Shell isolation unavailable" }
             val args = requireNotNull(data.createStringArrayList())

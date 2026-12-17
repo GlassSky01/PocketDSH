@@ -81,7 +81,7 @@ internal fun parseShell(command: String): List<ShellLine> {
     }
     fun stage() {
         require(words.isNotEmpty() && stages.size < 8 && redirect == null) { unsupported }
-        require(words.first().matches(Regex("[a-z]+"))) { unsupported }
+        require(words.first().matches(Regex("[a-z][a-z0-9]*"))) { unsupported }
         stages.add(words.toList())
         words.clear()
     }

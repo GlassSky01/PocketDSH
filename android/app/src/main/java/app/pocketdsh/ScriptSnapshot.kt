@@ -4,6 +4,8 @@ import android.content.Context
 import org.json.JSONArray
 import org.json.JSONObject
 
+internal const val SCRIPT_FILE_LIMIT = 2_097_152
+
 /** File requests and returned changes are both checked against the active Android grants. */
 internal class ScriptSnapshot(
     private val context: Context, private val workspace: WorkspaceStorage?, private val home: WorkspaceStorage?,
@@ -59,7 +61,7 @@ internal class ScriptSnapshot(
                     git.request(op, key, name)
                 }
                 "read", "directory" -> {
-                    require(relative.isNotEmpty() && targets.size < 256)
+                    require(relative.isNotEmpty() && (key in targets || targets.size < 1024))
                     require(targets.keys.none { it != key && it.equals(key, true) }) { "Ambiguous paths." }
                     val entry = targets.getOrPut(key) {
                         val file = files.resolve(name)
@@ -67,9 +69,9 @@ internal class ScriptSnapshot(
                             val children = if (files.reader(file.root).exists(file.path)) files.list(name) else null
                             return@getOrPut Entry(file, if (children == null) null else "", true, children)
                         }
-                        val text = files.prior(file)
+                        val text = files.scriptText(file)
                         total += text?.toByteArray()?.size ?: 0
-                        require(total <= 262144) { "[limit] Snapshot exceeds 256 KiB." }
+                        require(total <= 8_388_608) { "[limit] Snapshot exceeds 8 MiB." }
                         Entry(file, text)
                     }
                     require(entry.folder == (op == "directory"))
@@ -78,14 +80,15 @@ internal class ScriptSnapshot(
                 else -> error("$denied Unknown file request.")
             }
             if (op != "gitRead" && op != "gitPacked") traffic += response.toString().toByteArray().size
-            require(traffic <= 4_194_304) { "[limit] Script file messages exceed 4 MiB." }
+            require(traffic <= 12_582_912) { "[limit] Script file messages exceed 12 MiB." }
             return response
         }
         val result = ScriptWorker(context, active).execute(input) { op, key ->
-            if (op == "gitHashBatch" || op == "listBatch") {
+            if (op == "gitHashBatch" || op == "listBatch" || op == "readBatch") {
                 require(key.length <= 524_288)
                 val paths = JSONArray(key)
-                require(paths.length() in 1..(if (op == "listBatch") 16 else 64))
+                val limit = when (op) { "listBatch" -> 16; "readBatch" -> 8; else -> 64 }
+                require(paths.length() in 1..limit)
                 JSONArray().apply {
                     for (i in 0 until paths.length()) put(resolve(op.removeSuffix("Batch"), paths.getString(i)))
                 }
@@ -119,8 +122,9 @@ internal class ScriptSnapshot(
             }.toMutableMap())
         }
         val edits = result.getJSONArray("changes")
-        require(edits.length() <= 32) { "[limit] At most 32 changed files." }
+        require(edits.length() <= 96) { "[limit] At most 96 changed files." }
         val changes = mutableMapOf<Entry, String?>()
+        var savedBytes = 0
         for (i in 0 until edits.length()) {
             val edit = edits.getJSONObject(i)
             val name = edit.getString("path")
@@ -129,7 +133,9 @@ internal class ScriptSnapshot(
                 if (edit.get("directory") as Boolean) "" else null
             } else edit.get("text").let { if (it === JSONObject.NULL) null else it as String }
             require(entry !in changes && after != entry.before)
-            require(after == null || ('\u0000' !in after && after.toByteArray().size <= FILTER_LIMIT))
+            require(after == null || ('\u0000' !in after && after.toByteArray().size <= SCRIPT_FILE_LIMIT))
+            savedBytes += after?.toByteArray()?.size ?: 0
+            require(savedBytes <= 4_194_304) { "[limit] Script changes exceed 4 MiB." }
             changes[entry] = after
         }
         result.optJSONArray("git")?.takeIf { it.length() > 0 }?.let {
@@ -162,7 +168,7 @@ internal class ScriptSnapshot(
                         val source = files.reader(file.root)
                         val now = if (source.exists(file.path)) source.listFolder(file.path).sorted() else null
                         check(now == entry.children) { "Directory changed during script: " + file.label }
-                    } else check(files.prior(file) == entry.before) { "File changed during script: " + file.label }
+                    } else check(files.scriptText(file) == entry.before) { "File changed during script: " + file.label }
                 }
                 files.endReadPhase()
                 val batch = WorkspaceTransaction(recovery, active)

@@ -10,7 +10,7 @@ const blocked = new Set(['link', 'symlink', 'chmod', 'utimes'])
 
 // Directory entries are names only. Never materialize unrelated binary/large siblings.
 export function workspace(request) {
-  const memory = new InMemoryFs({}, { maxTotalBytes: 2097152 })
+  const memory = new InMemoryFs({}, { maxTotalBytes: 12582912 })
   for (const root of roots) memory.mkdirSync(root, { recursive: true })
   const dirs = new Set(roots)
   const loaded = new Map()
@@ -40,14 +40,18 @@ export function workspace(request) {
     if (!mapped(path) || dirs.has(path)) return
     if (!originals.has(path)) originals.set(path, (async () => {
       const text = await request('read', path)
-      if (text !== null) memory.writeFileSync(path, text)
+      if (text !== null) {
+        memory.writeFileSync(path, text)
+        // Virtual permission only. Android document providers have no executable bit.
+        if (/\.(?:ba)?sh$/.test(path) || /^#![^\n]*\b(?:ba)?sh(?:\s|$)/.test(text)) await memory.chmod(path, 0o755)
+      }
       return text
     })())
     await originals.get(path)
   }
 
   function limit() {
-    if (changed.size + directoryChanges.size > 32) throw Error('Too many changes')
+    if (changed.size + directoryChanges.size > 96) throw Error('Too many changes')
   }
 
   async function directory(path) {
@@ -143,7 +147,9 @@ export function workspace(request) {
         if (before !== directory) edits.push({ path, directory })
       }
       for (const path of changed) {
-        const text = await memory.exists(path) ? await memory.readFile(path, 'utf8') : null
+        const text = await memory.exists(path)
+          ? new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(await memory.readFileBuffer(path)) : null
+        if (text?.includes('\0')) throw Error('Binary writes are unsupported')
         if (text !== await originals.get(path)) edits.push({ path, text })
       }
       return edits
