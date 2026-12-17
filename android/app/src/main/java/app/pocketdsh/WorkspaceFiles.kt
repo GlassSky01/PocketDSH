@@ -21,6 +21,7 @@ internal interface WorkspaceStorage {
     fun runtimeDirectory(): String? = location()
     fun canWriteWorkspace(): Boolean = true
     fun listFolder(path: String): List<String>
+    fun listForRemoval(path: String): List<String> = listFolder(path)
     fun createFolder(path: String): String
     fun renameFolder(path: String, name: String): String
     fun moveFolder(path: String, destination: String): String
@@ -28,6 +29,21 @@ internal interface WorkspaceStorage {
     fun readInstruction(path: String): String? =
         if (exists(path)) open(path).use { WorkspaceFiles.readText(it, 1_048_576) } else null
 }
+
+/** Bound the actual stream even when a provider omits or misreports size. */
+internal fun WorkspaceStorage.readBounded(path: String, limit: Int, active: () -> Unit = {}): ByteArray =
+    open(path).use { input ->
+        val result = ByteArrayOutputStream()
+        val buffer = ByteArray(32_768)
+        while (true) {
+            active()
+            val count = input.read(buffer)
+            if (count < 0) break
+            require(result.size() + count <= limit) { "[limit] File exceeds $limit bytes." }
+            result.write(buffer, 0, count)
+        }
+        result.toByteArray()
+    }
 
 private val workspaceIdPattern = Regex("[A-Za-z0-9-]{1,80}")
 internal fun validateWorkspaceId(id: String): String =
@@ -69,13 +85,5 @@ internal object WorkspaceFiles {
         val bytes = text.toByteArray()
         require(bytes.size <= maxBytes) { "Text output exceeds the size limit." }
         return bytes
-    }
-
-    @Synchronized
-    fun deleteFile(storage: WorkspaceStorage, path: String, onPrevious: ((WorkspaceChanges.Version) -> Unit)? = null): String {
-        val previous = onPrevious?.let { WorkspaceChanges.capture(storage, path) }
-        storage.deleteFile(path)
-        if (previous != null) onPrevious?.invoke(previous)
-        return "Deleted $path."
     }
 }

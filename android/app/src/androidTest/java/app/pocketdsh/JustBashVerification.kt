@@ -519,11 +519,12 @@ internal class JustBashVerification(private val test: Instrumentation) : AutoClo
             .put("command", "for f in *.md; do cat \"\$f\"; done > report.txt")
         val changes = mutableListOf<String>()
         var reviews = 0
+        val owner = checkNotNull(WorkspaceHistory.owner(session, "probe"))
         fun dispatch(policy: String) = terminal.dispatch(args, policy, storage, null, "probe", {}, { request ->
             reviews++
             check(request.getJSONArray("changes").getString(0) == "+ report.txt")
             true
-        }) { path, _, _ -> changes.add(path) }
+        }, historyOwner = owner) { path, _, _ -> changes.add(path) }
         val ignored = File(dir, "large.bin").apply { writeBytes(ByteArray(300000)) }
         val second = File(dir, "second.md").apply { writeText("second\n") }
         val report = File(dir, "report.txt")
@@ -568,6 +569,11 @@ internal class JustBashVerification(private val test: Instrumentation) : AutoClo
             args.remove("timeoutMs")
             args.put("command", "pwd")
             check(dispatch("read-only").content.trim() == ".")
+            val history = WorkspaceHistory(context.fileTransactions)
+            val review = history.review(owner)
+            check(review.items.map { it.path }.toSet() == setOf("report.txt", "nested/one.txt", "nested/one.txt.new"))
+            history.undo(storage, null, owner, review.revision)
+            check(!report.exists() && source.readText() == "nested\n" && !renamed.exists())
         } finally {
             source.delete()
             renamed.delete()

@@ -5,6 +5,7 @@ import { memo, useCallback, useRef, useState } from 'react'
 import {
   IconChevronDownOutline14,
   IconPaperclipOutline16,
+  IconTrashOutline16,
   IconAddOutline16,
   IconDataOutline16,
   IconSendOutline16,
@@ -47,6 +48,7 @@ import { showToast } from '../base/toastState.js'
 import { ACCEPT, useUploads } from '../../services/attachments.js'
 import { DraftAttachments } from './DraftAttachments.js'
 import { AgentPanel, AgentIcon } from './AgentPanel.js'
+import { FileHistoryDialog } from '../files/FileHistoryDialog.js'
 import { ScheduleIcon, SchedulePanel } from './SchedulePanel.js'
 import { SkillMenu } from './SkillMenu.js'
 import { ModelPicker } from './ModelPicker.js'
@@ -129,6 +131,7 @@ const Input = ({ sessionId, draftId }: { sessionId: string | null; draftId: stri
   const policy = session?.filePolicy ?? draft.filePolicy ?? lastCreated
   const [agentsOpen, setAgentsOpen] = useState(false)
   const [calendarOpen, setCalendarOpen] = useState(false)
+  const [trashOpen, setTrashOpen] = useState(false)
   const collaboration = sessionId ? session?.collaboration : draft.collaboration
   const workspace = useWorkspaceSettings((state) => state.custom.find((item) =>
     item.id === (sessionId ? session?.workspaceId : state.activeId))?.id)
@@ -311,6 +314,9 @@ const Input = ({ sessionId, draftId }: { sessionId: string | null; draftId: stri
               onSelect: () => fileInputRef.current?.click(),
             },
             ...(isAndroidApp ? [{
+              key: 'trash', label: t('fileHistoryTrash'), icon: <IconTrashOutline16 />,
+              onSelect: () => setTrashOpen(true),
+            }, {
               key: 'collaboration', label: t('collaboration'), icon: <AgentIcon />,
               selected: !!collaboration, onSelect: () => setAgentsOpen(true),
             }, {
@@ -407,6 +413,8 @@ const Input = ({ sessionId, draftId }: { sessionId: string | null; draftId: stri
           )}
         </div>
       </div>
+      {trashOpen && <FileHistoryDialog session={sessionId ?? undefined} workspace={workspace}
+        readOnly={policy === 'read-only'} onClose={() => setTrashOpen(false)} />}
       {calendarOpen && session && <SchedulePanel session={session.id} workspace={workspace}
         settings={{modelSelection: getSessionModelConnection(session.id).selection,
           presetId: resolvePreset(session.presetId).id, filePolicy: policy}}

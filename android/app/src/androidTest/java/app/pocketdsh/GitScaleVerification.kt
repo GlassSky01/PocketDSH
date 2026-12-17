@@ -18,7 +18,7 @@ internal fun verifyGitScale(context: Context): String {
     check(packs.mkdirs())
     val storage = LocalHomeStorage(root)
     fun run(command: String) = ScriptSnapshot(context, storage, null, ShellState(), JSONObject().put("command", command),
-        "read-only", { _, _ -> }).execute({}, { error("Unexpected approval") }, { _, _, _ -> }).also {
+        "read-only", { _, _ -> }).execute({}, { error("Unexpected approval") }) { _, _, _ -> }.also {
         check(!it.isError) { it.content }
     }.content
     fun bytes(block: DataOutputStream.() -> Unit): ByteArray = ByteArrayOutputStream().also {

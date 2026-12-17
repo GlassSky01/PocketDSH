@@ -9,7 +9,8 @@ internal class ShellFiles(
     private val workspace: WorkspaceStorage?, private val home: WorkspaceStorage?,
     private val state: ShellState, private val writable: Boolean, private val active: () -> Unit,
     private val observe: (String, String?) -> Unit, private val record: ChangeRecorder,
-    private val recovery: java.io.File? = null
+    private val recovery: java.io.File? = null,
+    private val historyOwner: WorkspaceHistory.Owner? = null
 ) {
     private val views = mutableMapOf<WorkspaceStorage, WorkspaceStorage>()
 
@@ -135,7 +136,7 @@ internal class ShellFiles(
         require(++writes <= 32) { "Shell mutation limit exceeded." }
     }
 
-    private fun transaction() = WorkspaceTransaction(checkNotNull(recovery) { "No undo directory for this command." }, active)
+    private fun transaction() = WorkspaceTransaction(checkNotNull(recovery) { "No undo directory for this command." }, active).retain(historyOwner)
 
     private data class Edit(val file: ShellPath, val before: String?, val after: String?)
 
@@ -168,6 +169,7 @@ internal class ShellFiles(
         when (op) {
             "mkdir" -> synchronized(WorkspaceFiles) {
                 mutation(file)
+                val existed = parents && file.root.exists(file.path)
                 val batch = transaction()
                 if (!parents) batch.put(file, null, ByteArray(0), folder = true)
                 else {
@@ -185,6 +187,7 @@ internal class ShellFiles(
                     }
                 }
                 batch.commit()
+                if (!parents || !existed) record(file.label + "/", WorkspaceChanges.Version.Missing, WorkspaceChanges.Version.Text(""))
             }
             "touch" -> {
                 if (!file.root.exists(file.path)) save(file, null, "")

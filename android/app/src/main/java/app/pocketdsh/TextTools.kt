@@ -6,6 +6,7 @@ import java.security.MessageDigest
 
 internal class TextTools(private val workspace: WorkspaceStorage?, private val home: WorkspaceStorage?,
                          private val recovery: java.io.File, private val searchTimeoutMs: Long = 30_000, observation: JSONObject? = null,
+                         private val historyOwner: WorkspaceHistory.Owner? = null,
                          private val active: () -> Unit) {
     private val observed = FileObservations.open(observation, workspace, home)
 
@@ -144,7 +145,7 @@ internal class TextTools(private val workspace: WorkspaceStorage?, private val h
                     record(change.path, change.before.version(), change.after.version())
                 }
             }
-            val batch = WorkspaceTransaction(recovery, active)
+            val batch = WorkspaceTransaction(recovery, active).retain(historyOwner)
             if (name == "apply_patch") {
                 var root: WorkspaceStorage? = null
                 val plan = planPatch(args.getString("input"), resolve = { raw ->

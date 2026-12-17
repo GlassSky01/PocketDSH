@@ -14,7 +14,8 @@ internal class ScriptSnapshot(
 ) {
     private data class Entry(val file: ShellPath, val before: String?, val folder: Boolean = false, val children: List<String>? = null)
 
-    fun execute(active: () -> Unit, approve: (JSONObject) -> Boolean, record: ChangeRecorder): WorkspaceMcp.Result {
+    fun execute(active: () -> Unit, approve: (JSONObject) -> Boolean,
+                historyOwner: WorkspaceHistory.Owner? = null, record: ChangeRecorder): WorkspaceMcp.Result {
         val command = args.get("command") as String
         require(command.isNotBlank() && command.length <= 16384 && '\u0000' !in command)
         val recovery = context.fileTransactions
@@ -177,7 +178,10 @@ internal class ScriptSnapshot(
                     } else check(files.scriptText(file) == entry.before) { "File changed during script: " + file.label }
                 }
                 files.endReadPhase()
-                val batch = WorkspaceTransaction(recovery, active)
+                val batch = WorkspaceTransaction(recovery, active).retain(
+                    historyOwner?.copy(omitGit = git.hasChanges || changes.any { (entry, after) ->
+                        entry.folder && entry.file.path.substringAfterLast('/').equals(".git", true) && after != null
+                    }))
                 if (git.hasChanges) git.publish(batch, observe, record)
                 if (changes.isNotEmpty()) {
                     val folders = changes.keys.filter { it.folder }.sortedBy { it.file.path.length }

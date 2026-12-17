@@ -555,16 +555,9 @@ internal class GitSnapshot(private val files: ShellFiles, private val active: ()
         for (key in checkout) {
             val input = inputs.getValue(key)
             if (input.file in folders) continue
-            val after = version(writes[input.file])
+            val after = WorkspaceChanges.version(writes[input.file])
             observe(input.file.label, (after as? WorkspaceChanges.Version.Text)?.content)
-            record(input.file.label, version(input.before), after)
+            record(input.file.label, WorkspaceChanges.version(input.before), after)
         }
-    }
-
-    private fun version(bytes: ByteArray?): WorkspaceChanges.Version = when {
-        bytes == null -> WorkspaceChanges.Version.Missing
-        bytes.size > FILTER_LIMIT -> WorkspaceChanges.Version.Oversized
-        else -> runCatching { WorkspaceChanges.Version.Text(WorkspaceFiles.readText(bytes.inputStream(), FILTER_LIMIT)) }
-            .getOrElse { WorkspaceChanges.Version.Binary }
     }
 }

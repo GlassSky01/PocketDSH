@@ -35,21 +35,25 @@ internal class FileRoute(val root: WorkspaceStorage, private val global: Boolean
             if (tool in changes) {
                 check(root.canWriteWorkspace()) { "This folder is read-only." }
                 val other = if (global) workspace else home
-                if (tool == "delete_workspace_folder" && other != null) {
-                    // The workspace and the global directory can be nested in either direction.
-                    val path = args.getString(field)
-                    val base = root.homePath().replace(java.io.File.separatorChar, '/')
-                    val otherPath = other.homePath().replace(java.io.File.separatorChar, '/')
-                    if (base != HOME && otherPath != HOME) {
-                        require(!"$otherPath/".startsWith("$base/$path/", ignoreCase = true)) {
-                            "Cannot delete an active root or its parent."
-                        }
-                    } else if (root is DocumentWorkspaceStorage && other is DocumentWorkspaceStorage) {
-                        root.checkOutsideOtherRoot(path, other)
-                    }
+                if (tool in setOf("delete_workspace_folder", "rename_workspace_folder", "move_workspace_folder")) {
+                    protectOtherRoot(root, other, args.getString(field))
                 }
             }
             return FileRoute(root, global)
+        }
+
+        // An undo must honor the current root bindings as well as the old grant.
+        fun protectOtherRoot(root: WorkspaceStorage, other: WorkspaceStorage?, path: String) {
+            if (other == null) return
+            val base = root.homePath().replace(java.io.File.separatorChar, '/')
+            val otherPath = other.homePath().replace(java.io.File.separatorChar, '/')
+            if (base != HOME && otherPath != HOME) {
+                require(!"$otherPath/".startsWith("$base/$path/", ignoreCase = true)) {
+                    "Cannot delete an active root or its parent."
+                }
+            } else if (root is DocumentWorkspaceStorage && other is DocumentWorkspaceStorage) {
+                root.checkOutsideOtherRoot(path, other)
+            }
         }
     }
 }

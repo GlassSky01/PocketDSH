@@ -26,6 +26,10 @@ internal class WorkspaceTransaction(private val directory: File, private val act
         val file: ShellPath, val before: ByteArray?, val afterHash: ByteArray?, val folder: Boolean,
     )
 
+    private var history: WorkspaceHistory.Owner? = null
+
+    fun retain(owner: WorkspaceHistory.Owner?) = apply { history = owner }
+
     var destination: String? = null
         private set
     var incomplete = false
@@ -47,6 +51,60 @@ internal class WorkspaceTransaction(private val directory: File, private val act
         saved += before?.size ?: 0
         require(saved <= 33_554_432) { "[limit] Undo data exceeds 32 MiB." }
         steps.add(Step(file, before, after, folder))
+    }
+
+    /** Enumerate and bound the entire tree before deleting the first child.
+     * Delete directories only when the provider still reports them empty. */
+    private fun stageTree(folder: ShellPath, recursive: Boolean, limit: Int) {
+        require(steps.isEmpty())
+        var count = 0
+        fun visit(file: ShellPath, directory: Boolean, depth: Int) {
+            active()
+            require(++count <= limit && depth <= 64) { "[limit] Folder exceeds the recovery limit." }
+            workspacePath(file.path)
+            if (directory) {
+                val children = file.root.listForRemoval(file.path)
+                require(recursive || children.isEmpty()) { "Folder is not empty. Recursive deletion is required." }
+                for (child in children) {
+                    val name = child.removeSuffix("/")
+                    require(validPathPart(name))
+                    visit(file.copy(path = file.path + "/" + name, label = file.label + "/" + name),
+                        child.endsWith('/'), depth + 1)
+                }
+                put(file, ByteArray(0), null, folder = true)
+            } else {
+                val remaining = minOf(MAX_FILE, 33_554_432 - saved.toInt())
+                put(file, file.root.readBounded(file.path, remaining, active), null)
+            }
+        }
+        visit(folder, true, 0)
+    }
+
+    fun removeTree(folder: ShellPath, recursive: Boolean) = synchronized(WorkspaceFiles) {
+        stageTree(folder, recursive, 512)
+        commit()
+    }
+
+    private class Relocation(val source: ShellPath, val target: ShellPath, val perform: () -> String)
+    private var relocation: Relocation? = null
+
+    /** Use one provider move, while recording both ends for recovery and undo. */
+    fun relocateTree(source: ShellPath, target: ShellPath, perform: () -> String) = synchronized(WorkspaceFiles) {
+        require(source.root === target.root && !target.path.startsWith(source.path + "/", true))
+        workspacePath(target.path)
+        if (source.path == target.path) {
+            source.root.listFolder(source.path)
+            return@synchronized
+        }
+        check(!source.root.exists(target.path)) { "The destination already exists." }
+        stageTree(source, true, 256)
+        for ((file, before, _, folder) in steps.reversed()) {
+            val suffix = file.path.removePrefix(source.path)
+            put(target.copy(path = target.path + suffix, label = target.label + suffix), null, before, folder)
+        }
+        relocation = Relocation(source, target, perform)
+        history = history?.copy(move = true)
+        commit()
     }
 
     /** Git creates missing object/ref directories before writing the first child. */
@@ -75,6 +133,7 @@ internal class WorkspaceTransaction(private val directory: File, private val act
         check(roots.keys.all { it.canWriteWorkspace() }) { "Write grant expired." }
         check(directory.isDirectory || directory.mkdirs())
         val id = UUID.randomUUID().toString()
+        val archive = history?.takeIf { owner -> steps.any { owner.includes(it.file.path) } }
         val pending = File(directory, "$id.pending")
         val temp = File(directory, "$id.tmp")
         try {
@@ -92,6 +151,14 @@ internal class WorkspaceTransaction(private val directory: File, private val act
                     if (before != null) data.write(before)
                     data.writeBoolean(after != null)
                     if (after != null) data.write(digest(after))
+                }
+                if (archive != null) {
+                    data.writeInt(WorkspaceHistory.FOOTER)
+                    for ((file, before) in steps) {
+                        data.writeBoolean(archive.includes(file.path))
+                        data.writeBoolean(file.label.startsWith("~/.dsh/"))
+                        if (before != null) data.write(digest(before))
+                    }
                 }
                 data.flush()
                 output.fd.sync()
@@ -114,6 +181,27 @@ internal class WorkspaceTransaction(private val directory: File, private val act
                     }
                     active()
                     beforeWrite(file)
+                    val move = relocation
+                    if (move != null) {
+                        // Validate the entire source tree and destination before
+                        // marking the one native operation as attempted.
+                        if (i < steps.lastIndex) continue
+                        marker.markAttempted(steps.size)
+                        attempted = steps.size
+                        try {
+                            val actual = move.perform()
+                            check(actual == move.target.path) { "Unexpected moved folder name: $actual" }
+                        } catch (failure: Exception) {
+                            // If the source is still there, a destination may
+                            // have been created by somebody else. Leave it alone.
+                            if (runCatching { move.source.root.exists(move.source.path) }.getOrDefault(true)) {
+                                attempted = steps.size / 2
+                                marker.markAttempted(attempted)
+                            }
+                            throw failure
+                        }
+                        break
+                    }
                     marker.markAttempted(i + 1)
                     attempted++
                     if (folder) {
@@ -149,7 +237,8 @@ internal class WorkspaceTransaction(private val directory: File, private val act
             }
             beforeFinish()
             active()
-            check(pending.delete()) { "Could not finish workspace transaction." }
+            if (archive != null) WorkspaceHistory(directory).finish(archive, pending)
+            else check(pending.delete()) { "Could not finish workspace transaction." }
         } catch (error: Exception) {
             val blocked = mutableListOf<String>()
             for (i in attempted - 1 downTo 0) {
@@ -172,9 +261,9 @@ internal class WorkspaceTransaction(private val directory: File, private val act
 
     companion object {
         private const val MAX_FILE = 16_777_216
-        private const val MAGIC = 0x50445431
-        private fun digest(bytes: ByteArray) = MessageDigest.getInstance("SHA-256").digest(bytes)
-        private fun identity(root: WorkspaceStorage) = digest(root.instructionIdentity().toByteArray()).gitHex()
+        internal const val MAGIC = 0x50445431
+        internal fun digest(bytes: ByteArray) = MessageDigest.getInstance("SHA-256").digest(bytes)
+        internal fun identity(root: WorkspaceStorage) = digest(root.instructionIdentity().toByteArray()).gitHex()
 
         private fun matches(root: WorkspaceStorage, path: String, folder: Boolean, expected: ByteArray?): Boolean {
             if (expected == null) return !root.exists(path)

@@ -5,6 +5,10 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 
+internal fun JSONObject.historyOwner() = optJSONObject("fileObservation")?.let {
+    WorkspaceHistory.owner(it.optString("session"), it.optString("reply"))
+}
+
 /** The native service owns all model/tool steps for a workspace-enabled request. */
 internal class WorkspaceAgent(
     private val storage: WorkspaceStorage?,
@@ -20,6 +24,7 @@ internal class WorkspaceAgent(
     private val shell: AndroidShell? = null,
     private val recovery: File = File(journal.parentFile, "transactions"),
     private val plugins: AgentPlugins = AgentPlugins(AgentScope.main(options)),
+    private val historyOwner: WorkspaceHistory.Owner? = options.historyOwner(),
 ) {
     private val filePolicy = options.optString("filePolicy", "workspace-write").also {
         require(it in setOf("workspace-write", "ask", "read-only", "request-write", ShellJobs.FULL_ACCESS))
@@ -86,7 +91,7 @@ internal class WorkspaceAgent(
         }
         val web = WorkspaceWeb(ensureActive, exchange)
         val textTools = TextTools(storage, home, recovery, options.optLong("searchTimeoutMs", 30_000).coerceIn(1, 300_000),
-            options.optJSONObject("fileObservation"), ensureActive)
+            options.optJSONObject("fileObservation"), historyOwner, ensureActive)
         if (storage != null || home != null) textTools.declarations(openAI, filePolicy != "read-only").forEach(existing::put)
         val imageEnabled = options.optBoolean("imageInput") && (storage != null || home != null)
         if (storage != null || home != null) existing.put(Deliverables.declaration(openAI))
@@ -347,7 +352,7 @@ internal class WorkspaceAgent(
                         terminal.dispatch(checkNotNull(call.args), filePolicy, storage, home,
                             options.getJSONObject("fileObservation").getString("reply"), ensureActive, { request ->
                                 questions.approve(call.name, request).also { approval = if (it) "approved" else "rejected" }
-                            }, textTools::observe, changes::record, ::record)
+                            }, textTools::observe, changes::record, historyOwner, ::record)
                     } else if (call.name in ShellJobs.controls) {
                         val input = checkNotNull(call.args)
                         val workflows = plugins.workflows?.control(call.name, input)
@@ -562,21 +567,53 @@ internal class WorkspaceAgent(
                 val contents = items.take(200).joinToString("\n").ifEmpty { "Empty folder." }
                 if (items.size > 200) "$contents\n[Output truncated]" else contents
             }
-            "create_workspace_folder" -> "Created ${storage.createFolder(args.getString("path"))}/."
-            "rename_workspace_folder" -> "Renamed to ${storage.renameFolder(args.getString("path"), args.getString("name"))}/."
-                .also { textTools.forget(route.display(args.getString("path"))) }
-            "move_workspace_folder" -> "Moved to ${storage.moveFolder(args.getString("path"), args.getString("destination"))}/."
-                .also { textTools.forget(route.display(args.getString("path"))) }
+            "create_workspace_folder" -> {
+                val path = args.getString("path")
+                val file = ShellPath(storage, path, route.display(path))
+                val batch = WorkspaceTransaction(recovery, ensureActive).retain(historyOwner)
+                batch.put(file, null, ByteArray(0), folder = true)
+                batch.commit()
+                record(file.label + "/", WorkspaceChanges.Version.Missing, WorkspaceChanges.Version.Text(""))
+                "Created ${file.label}/."
+            }
+            "rename_workspace_folder", "move_workspace_folder" -> {
+                val path = args.getString("path")
+                val rename = call.name == "rename_workspace_folder"
+                val argument = args.getString(if (rename) "name" else "destination")
+                val next = if (rename) (workspacePath(path).dropLast(1) + argument).joinToString("/")
+                    else (if (argument == ".") "" else "$argument/") + path.substringAfterLast('/')
+                val source = ShellPath(storage, path, route.display(path))
+                val target = ShellPath(storage, next, route.display(next))
+                WorkspaceTransaction(recovery, ensureActive).retain(historyOwner).relocateTree(source, target) {
+                    if (rename) storage.renameFolder(path, argument) else storage.moveFolder(path, argument)
+                }
+                if (path != next) {
+                    textTools.forget(source.label)
+                    textTools.forget(target.label)
+                    record(source.label + "/", WorkspaceChanges.Version.Text(""), WorkspaceChanges.Version.Missing)
+                    record(target.label + "/", WorkspaceChanges.Version.Missing, WorkspaceChanges.Version.Text(""))
+                }
+                (if (rename) "Renamed to " else "Moved to ") + target.label + "/."
+            }
             deleteFolderDefinition.name -> {
                 val path = args.getString("path")
-                storage.deleteFolder(path, args.opt("recursive") == true)
-                textTools.forget(route.display(path))
+                val file = ShellPath(storage, path, route.display(path))
+                WorkspaceTransaction(recovery, ensureActive).retain(historyOwner)
+                    .removeTree(file, args.opt("recursive") == true)
+                record(file.label + "/", WorkspaceChanges.Version.Text(""), WorkspaceChanges.Version.Missing)
+                textTools.forget(file.label)
                 "Deleted folder ${route.display(path)}/."
             }
             deleteDefinition.name -> {
                 val path = args.getString("name")
-                WorkspaceFiles.deleteFile(storage, path) { record(route.display(path), it, WorkspaceChanges.Version.Missing) }
-                    .also { textTools.forget(route.display(path)) }
+                val file = ShellPath(storage, path, route.display(path))
+                val before = storage.readBounded(path, 16_777_216, ensureActive)
+                val batch = WorkspaceTransaction(recovery, ensureActive).retain(historyOwner)
+                batch.put(file, before, null)
+                batch.commit()
+                record(file.label, WorkspaceChanges.version(before), WorkspaceChanges.Version.Missing)
+                textTools.forget(file.label)
+                "Deleted ${file.label}."
             }
             else -> error("Unknown workspace tool.")
         }
@@ -600,11 +637,11 @@ internal class WorkspaceAgent(
         private val mutations = setOf("write", "edit", "apply_patch", "create_workspace_folder",
             "rename_workspace_folder", "move_workspace_folder", "delete_workspace_file", "delete_workspace_folder")
         private val deleteFolderDefinition = Tool("delete_workspace_folder",
-            "Permanently delete a subfolder from the workspace or ~/.dsh only when explicitly requested. Never delete a root.",
+            "Move a subfolder to the local recycle bin from the workspace or ~/.dsh only when explicitly requested. Never delete a root.",
             mapOf("path" to "Relative folder path or ~/.dsh/ path",
                 "recursive" to "Set true only when the user requested deletion including the folder contents. False deletes only empty folders."))
         private val deleteDefinition = Tool("delete_workspace_file",
-            "Permanently delete one existing file from the workspace or ~/.dsh. Use only when the user explicitly requests deleting that file.",
+            "Move one existing file to the local recycle bin from the workspace or ~/.dsh. Use only when the user explicitly requests deleting that file.",
             mapOf("name" to "Existing file path relative to the workspace or prefixed with ~/.dsh/"))
         private val outputDefinition = Tool("read_tool_output",
             "Read a saved full tool result. Start at offset 0 and follow nextOffset until null.",

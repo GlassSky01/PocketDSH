@@ -335,7 +335,7 @@ internal object StreamRequests {
                     { request, consume ->
                         child.active()
                         streamTurn(request, { frame -> child.active(); consume(frame) }, true)
-                    }, run.home, questions, run.documentation, shell, run.recovery, child.plugins)
+                    }, run.home, questions, run.documentation, shell, run.recovery, child.plugins, run.options.historyOwner())
                 val response = questions.asAgent(scope.name) { agent.run(input) {} }
                 if (response != null) error("Child model returned HTTP " + response.status)
             } finally {

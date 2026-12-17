@@ -29,6 +29,7 @@ internal class AndroidShell(
                  reply: String, active: () -> Unit, approve: (JSONObject) -> Boolean,
                  observe: (String, String?) -> Unit = { _, _ -> },
                  backgroundChange: ((String, WorkspaceChanges.Version, WorkspaceChanges.Version) -> JSONObject)? = null,
+                 historyOwner: WorkspaceHistory.Owner? = null,
                  record: ChangeRecorder): WorkspaceMcp.Result {
         val command = args.get("command") as String
         val background = args.has("run_in_background") && args.get("run_in_background") as Boolean
@@ -69,7 +70,7 @@ internal class AndroidShell(
         val watch: (String, String?) -> Unit = if (timed) { path, value -> observations[path] = value } else observe
         // Choose once before any command executes. Never retry a partially executed pipeline.
         val plan = if (directorySyntax.containsMatchIn(command)) null else try {
-            WorkspaceShell(command, workspace, home, state, watch) { pipe, files, running ->
+            WorkspaceShell(command, workspace, home, state, watch, historyOwner) { pipe, files, running ->
                 val call = FilterPipeline(checkNotNull(context), pipe, files)
                 filterWorkers.run(running, 30_000, call::cancel) { call.run(it) }
             }.takeUnless { it.needsInterpreter }
@@ -95,7 +96,7 @@ internal class AndroidShell(
                 return script.execute(running, { request ->
                     check(!background && !timed) { "Background write needs approval. Run in foreground." }
                     approve(request)
-                }, save)
+                }, historyOwner, save)
             }
             return plan.execute(writable, app.fileTransactions, running, { argv, text ->
                 filterWorkers.run(running, 20_000) { isolatedFilter(app, argv, text) }

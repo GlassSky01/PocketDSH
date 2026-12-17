@@ -552,7 +552,9 @@ private fun verifyHomeTools(home: WorkspaceStorage) {
 
 private fun verifyHomeOnlyAgent(root: File, home: WorkspaceStorage) {
     var step = 0
-    val agent = WorkspaceAgent(null, null, File(root, "home-only.jsonl"), JSONObject().put("openAI", false),
+    val options = JSONObject().put("openAI", false).put("fileObservation", JSONObject()
+        .put("session", "home-only").put("reply", "home-history"))
+    val agent = WorkspaceAgent(null, null, File(root, "home-only.jsonl"), options,
         {}, { error("Unexpected auxiliary request") }, { body, consume ->
             val request = JSONObject(body)
             val messages = request.getJSONArray("messages")
@@ -595,6 +597,14 @@ private fun verifyHomeOnlyAgent(root: File, home: WorkspaceStorage) {
     val changes = events.filter { it.startsWith("{") }.map(::JSONObject)
         .mapNotNull { it.optJSONObject("result")?.optJSONArray("workspaceChanges") }.single()
     check(changes.objects().map { it.getString("path") } == listOf("~/.dsh/a.txt", "~/.dsh/b.txt"))
+    val history = WorkspaceHistory(File(root, "transactions"))
+    val owner = checkNotNull(options.historyOwner())
+    check(history.trash(null, home).map { it.path }.toSet() == setOf("~/.dsh/remove/", "~/.dsh/approved.txt"))
+    val review = history.review(owner)
+    check(review.items.all { it.path.startsWith("~/.dsh/") })
+    history.undo(null, home, owner, review.revision)
+    check(!home.exists("a.txt") && !home.exists("b.txt") && home.exists("remove"))
+    check(WorkspaceFiles.readText(home, "approved.txt") == "updated")
 }
 
 private fun verifyToolLoop(root: File, storage: WorkspaceStorage) {

@@ -16,6 +16,7 @@ import java.util.concurrent.Executors
 internal class AndroidBridge(private val activity: MainActivity, private val webView: WebView) {
     private val executor = Executors.newSingleThreadExecutor()
     private val skillExecutor = Executors.newSingleThreadExecutor()
+    private val historyExecutor = Executors.newSingleThreadExecutor()
     private val available = WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)
     private val schedules = ScheduleReceiver.store(activity)
     private val vault = KeyVault(activity.applicationContext)
@@ -26,6 +27,7 @@ internal class AndroidBridge(private val activity: MainActivity, private val web
     private var notificationRequested = false
 
     init {
+        historyExecutor.execute { WorkspaceHistory(activity.fileTransactions).trim() }
         executor.execute {
             // Release obsolete instruction-only grants without removing user files or shared workspace grants.
             for (id in listOf("instruction-home-dsh", "instruction-home-agents")) runCatching { folders.detach(id) }
@@ -91,7 +93,11 @@ internal class AndroidBridge(private val activity: MainActivity, private val web
                     method == "schedules.call" && args.optString("method") == "schedule_create" && !args.optBoolean("preview")) {
                     requestNotifications()
                 }
-                val worker = if (method == "skills.list") skillExecutor else executor
+                val worker = when (method) {
+                    "skills.list" -> skillExecutor
+                    "workspace.history" -> historyExecutor
+                    else -> executor
+                }
                 worker.execute {
                     val result = JSONObject().put("callId", id)
                     var keys: JSONObject? = null
@@ -160,6 +166,7 @@ internal class AndroidBridge(private val activity: MainActivity, private val web
                                 val home = runCatching { GlobalHome(activity).storage() }.getOrNull()
                                 WorkspaceSkills(workspace, home, {}, "", "") { activity.assets.open("skills/pocketdsh-doc/README.md").bufferedReader().use { it.readText() } }.userCatalog()
                             }
+                            "workspace.history" -> HistoryActions(activity.applicationContext).call(args)
                             "workspace.openDelivery" -> Deliverables.open(activity, args)
                             "workspace.diffPage" -> DiffPages.read(java.io.File(activity.filesDir, "workspace-runs/diffs"),
                                 args.getString("ref"), args.getInt("page"))
@@ -234,6 +241,7 @@ internal class AndroidBridge(private val activity: MainActivity, private val web
 
     fun close() {
         skillExecutor.shutdownNow()
+        historyExecutor.shutdown()
         if (available) WebViewCompat.removeWebMessageListener(webView, CHANNEL)
         keysScript?.remove()
         workspacesScript?.remove()

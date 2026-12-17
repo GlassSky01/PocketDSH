@@ -12,6 +12,8 @@ import java.util.UUID
 internal fun WorkspaceLockVerification.verifyPanels(): String {
     val id = UUID.randomUUID().toString()
     val journal = AgentJournal(targetContext, AgentScope(id, ""))
+    val fixtures = File(targetContext.cacheDir, "panel-undo-$id").apply { check(mkdir()) }
+    val owner = checkNotNull(WorkspaceHistory.owner(id, "reply"))
     var activity = launch()
     fun evaluateJS(js: String) = evaluate(activity, js)
     fun waitFor(expression: String, label: String) {
@@ -55,6 +57,13 @@ internal fun WorkspaceLockVerification.verifyPanels(): String {
     }
     try {
         waitFor("document.querySelector('textarea') && window.PocketDSHNative", "chat")
+        val storage = LocalHomeStorage(fixtures)
+        val batch = WorkspaceTransaction(targetContext.fileTransactions) {}.retain(owner)
+        val old = "previous".toByteArray()
+        storage.write("会议记录.md") { it.write(old) }
+        batch.put(ShellPath(storage, "会议记录.md", "会议记录.md"), old, "updated".toByteArray())
+        batch.put(ShellPath(storage, "数据.bin", "数据.bin"), null, byteArrayOf(0, -1))
+        batch.commit()
         journal.saveTasks(JSONArray("""[{"id":"task-1","subject":"核对文件清单","description":"检查输出格式",
             "status":"completed","owner":"reviewer","revision":3,"blockedBy":[],"writeScopes":[]}]"""))
         journal.save(JSONObject("""{"id":"fixture","name":"reviewer","role":"team","depth":1,"parent":"lead",
@@ -68,7 +77,10 @@ internal fun WorkspaceLockVerification.verifyPanels(): String {
                     const summary={id:'$id',title:'本地协作验证',createdAt:now,updatedAt:now};
                     const tx=db.transaction(['sessions','sessionSummaries'],'readwrite');
                     tx.objectStore('sessions').put({...summary,rootMessageId:'q',messages:[
-                      {id:'q',role:'user',createdAt:now,content:'检查工作区中的修改',files:[],parentId:null}]});
+                      {id:'q',role:'user',createdAt:now,content:'检查工作区中的修改',files:[],parentId:null,selectedChildId:'reply'},
+                      {id:'reply',role:'assistant',parentId:'q',createdAt:now,status:'done',blocks:[{type:'text',text:'已更新两个文件。'}],
+                        toolResults:[{id:'fixture',name:'write',input:'{}',output:'ok',isError:false,workspaceChanges:[
+                          {path:'会议记录.md',state:'text',added:1,deleted:1},{path:'数据.bin',state:'binary'}]}]}]});
                     tx.objectStore('sessionSummaries').put({...summary,fileIds:[]});
                     tx.oncomplete=()=>{
                       db.close();
@@ -93,9 +105,25 @@ internal fun WorkspaceLockVerification.verifyPanels(): String {
             click("[role=dialog] button[aria-label='关闭']")
             waitFor("!document.querySelector('[role=dialog]')", "settings closed")
         }
+        button("撤销文件修改")
+        waitFor("document.querySelectorAll('[role=dialog] li').length === 2", "turn backups")
+        capture("file-changes")
+        click("[role=dialog] button[aria-label='撤销 数据.bin']")
+        waitFor("document.body.innerText.includes('将移除本轮新建的项目')", "single undo confirmation")
+        button("取消")
+        button("撤销本轮修改")
+        waitFor("document.body.innerText.includes('剩余的 2 项修改')", "whole turn confirmation")
+        capture("undo")
+        button("取消")
+        click("[role=dialog] button[aria-label='关闭']")
         click("button[aria-label='添加文件或调用指令']")
         waitFor("document.querySelector('[role=menu]')", "more menu")
         capture("composer")
+        button("回收站")
+        waitFor("document.querySelector('[role=dialog]') && !document.body.innerText.includes('正在读取备份')", "recycle bin")
+        capture("trash")
+        click("[role=dialog] button[aria-label='关闭']")
+        click("button[aria-label='添加文件或调用指令']")
         button("Agent 协作")
         button("团队")
         waitFor("document.querySelector('[role=dialog] select') && document.body.innerText.includes('reviewer')", "team")
@@ -158,5 +186,6 @@ internal fun WorkspaceLockVerification.verifyPanels(): String {
         }
         runOnMainSync { activity.finish() }
         AgentJournal.remove(targetContext, id)
+        fixtures.deleteRecursively()
     }
 }

@@ -2,7 +2,6 @@ package app.pocketdsh
 
 import java.io.File
 import org.json.JSONObject
-import java.nio.charset.CharacterCodingException
 import kotlin.math.min
 
 /** Computes net changes from the first version touched by a tool in this turn. */
@@ -21,9 +20,9 @@ internal class WorkspaceChanges(private val directory: File) {
         val original = baselines.getOrPut(path) { before }
         val entry = JSONObject().put("path", path)
         val state = when {
-            original == Version.Unavailable -> "unavailable"
-            original == Version.Oversized -> "oversized"
-            original == Version.Binary -> "binary"
+            original == Version.Unavailable || after == Version.Unavailable -> "unavailable"
+            original == Version.Oversized || after == Version.Oversized -> "oversized"
+            original == Version.Binary || after == Version.Binary -> "binary"
             original == after -> "unchanged"
             else -> {
                 val oldLines = lines(original)
@@ -45,16 +44,11 @@ internal class WorkspaceChanges(private val directory: File) {
     }
 
     companion object {
-        fun capture(storage: WorkspaceStorage, path: String): Version = try {
-            Version.Text(WorkspaceFiles.readText(storage, path))
-        } catch (_: WorkspaceFiles.TextTooLarge) {
-            Version.Oversized
-        } catch (_: WorkspaceFiles.BinaryContent) {
-            Version.Binary
-        } catch (_: CharacterCodingException) {
-            Version.Binary
-        } catch (_: Exception) {
-            Version.Unavailable
+        fun version(bytes: ByteArray?): Version = when {
+            bytes == null -> Version.Missing
+            bytes.size > FILTER_LIMIT -> Version.Oversized
+            else -> runCatching { Version.Text(WorkspaceFiles.readText(bytes.inputStream(), FILTER_LIMIT)) }
+                .getOrElse { Version.Binary }
         }
 
         private fun lines(version: Version): List<String> {

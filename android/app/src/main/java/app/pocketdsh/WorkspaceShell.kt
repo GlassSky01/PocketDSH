@@ -12,6 +12,7 @@ internal class WorkspaceShell(
     command: String, private val workspace: WorkspaceStorage?, private val home: WorkspaceStorage?,
     private val state: ShellState = ShellState(if (workspace == null) "~/.dsh" else "."),
     private val observe: (String, String?) -> Unit = { _, _ -> },
+    private val historyOwner: WorkspaceHistory.Owner? = null,
     private val stream: ((StreamPlan, ShellFiles, () -> Unit) -> FilterResult)? = null
 ) {
     private val lines = parseShell(command)
@@ -62,7 +63,7 @@ internal class WorkspaceShell(
         }
         checkActive()
         if (writes) WorkspaceTransaction.recover(recovery, workspace, home, writable)
-        val files = ShellFiles(workspace, home, state, writable, ::checkActive, observe, record, recovery)
+        val files = ShellFiles(workspace, home, state, writable, ::checkActive, observe, record, recovery, historyOwner)
         val out = StringBuilder()
         var code = 0
         for (line in lines) {

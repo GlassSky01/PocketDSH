@@ -70,6 +70,17 @@ internal class LocalHomeStorage(directory: File) : WorkspaceStorage {
         return checkNotNull(dir.listFiles()).asSequence().filter { validPathPart(it.name) && it.canonicalFile == it }
             .map { it.name + if (it.isDirectory) "/" else "" }.sorted().take(5001).toList()
     }
+    override fun listForRemoval(path: String): List<String> {
+        val dir = file(path)
+        require(dir.isDirectory)
+        return checkNotNull(dir.listFiles()).map { child ->
+            require(child.canonicalFile == child && !Files.isSymbolicLink(child.toPath()) &&
+                validPathPart(child.name) && (child.isDirectory || child.isFile)) {
+                "Cannot back up a link or unsupported folder entry."
+            }
+            child.name + if (child.isDirectory) "/" else ""
+        }
+    }
     override fun createFolder(path: String): String {
         check(file(path).mkdir()) { "Could not create folder." }
         return path

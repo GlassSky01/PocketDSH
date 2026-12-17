@@ -4,7 +4,8 @@ import { sortedChanges } from '../../services/chat/workspaceChanges.js'
 import type { AssistantMessage } from '../../services/chat/types.js'
 import type { WorkspaceDiffHunk, WorkspaceFileChange } from '../../services/api/types.js'
 import { Modal } from '../base/Modal.js'
-import { callAndroid } from '../../services/android/bridge.js'
+import { FileHistoryDialog } from '../files/FileHistoryDialog.js'
+import { callAndroid, isAndroidApp } from '../../services/android/bridge.js'
 import { validHunk } from '../../services/api/parseEvent.js'
 import { CodeFileIcon, FileIcon } from '../files/FileIcon.js'
 import styles from './ChangedFiles.module.css'
@@ -24,6 +25,7 @@ const Counts = ({ added, deleted, coarse }: { added: number; deleted: number; co
 
 const FileStats = ({ file }: { file: WorkspaceFileChange }) => {
   const t = useTranslate()
+  if (file.path.endsWith('/')) {return <span className={styles.status}>{t('fileHistoryFolder')}</span>}
   if (file.state === 'text') {
     return <Counts {...file} />
   }
@@ -140,7 +142,8 @@ const FileRow = ({ file, single, children }: { file: WorkspaceFileChange; single
   )
 }
 
-export function ChangedFiles({ message }: { message: AssistantMessage }) {
+export function ChangedFiles({ message, session, workspace }: { message: AssistantMessage; session: string; workspace?: string }) {
+  const [review, setReview] = useState(false)
   const t = useTranslate()
   const [expanded, setExpanded] = useState(false)
   const id = useId()
@@ -150,7 +153,7 @@ export function ChangedFiles({ message }: { message: AssistantMessage }) {
   }
 
   const single = files.length === 1 ? files[0] : undefined
-  const name = single?.path.split('/').at(-1) ?? ''
+  const name = single?.path.replace(/\/$/, '').split('/').at(-1) ?? ''
   const extension = name.includes('.') ? name.split('.').at(-1)?.toUpperCase() ?? '' : ''
   const total = { added: 0, deleted: 0, coarse: false }
   for (const file of files) {
@@ -194,6 +197,9 @@ export function ChangedFiles({ message }: { message: AssistantMessage }) {
           {expanded ? t('changedFilesLess') : t('changedFilesMore', { count: files.length - visibleRows })}
         </button>
       ) : null}
+      {isAndroidApp && <button className={styles.toggle} type="button" onClick={() => setReview(true)}
+        aria-haspopup="dialog">{t('fileHistoryChanges')}</button>}
+      {review && <FileHistoryDialog workspace={workspace} session={session} reply={message.id} onClose={() => setReview(false)} />}
     </section>
   )
 }

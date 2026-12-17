@@ -384,6 +384,7 @@ class WorkspaceLockVerification : Instrumentation() {
             storage.createFolder("remove")
             storage.createFolder("remove/sub")
             WorkspaceFiles.writeText(storage, "remove/sub/child.txt", "test")
+            verifyRecoveryActions(targetContext, id, storage)
             storage.deleteFolder("remove", true)
             check(!storage.exists("remove") && !storage.exists("nested/renamed"))
             check(runCatching { storage.deleteFile("nested") }.isFailure)

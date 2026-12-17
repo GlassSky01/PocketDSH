@@ -32,13 +32,18 @@ internal class DocumentWorkspaceStorage(
 
     private fun uri(id: String) = DocumentsContract.buildDocumentUriUsingTree(tree, id)
 
-    private fun entries(location: Uri, signal: android.os.CancellationSignal? = null): List<Entry> =
+    private fun entries(location: Uri, signal: android.os.CancellationSignal? = null, complete: Boolean = false): List<Entry> =
         resolver.query(location, projection, null, null, null, signal)?.use { cursor ->
+            if (complete) {
+                check(!cursor.extras.getBoolean(DocumentsContract.EXTRA_LOADING) &&
+                    !cursor.extras.containsKey(DocumentsContract.EXTRA_ERROR)) { "Incomplete folder listing." }
+            }
             val modified = cursor.getColumnIndex(Document.COLUMN_LAST_MODIFIED)
             val sizeColumn = cursor.getColumnIndex(Document.COLUMN_SIZE)
             buildList {
                 while (cursor.moveToNext()) {
                     signal?.throwIfCanceled()
+                    if (complete) check(!cursor.isNull(0) && !cursor.isNull(1) && !cursor.isNull(2)) { "Incomplete folder entry." }
                     val id = cursor.getString(0) ?: continue
                     val name = cursor.getString(1) ?: continue
                     val time = if (modified >= 0 && !cursor.isNull(modified)) cursor.getLong(modified) else null
@@ -357,13 +362,25 @@ internal class DocumentWorkspaceStorage(
         return false
     }
 
+    private fun removalChildren(id: String) = entries(
+        DocumentsContract.buildChildDocumentsUriUsingTree(tree, id), complete = true)
+
+    override fun listForRemoval(path: String): List<String> {
+        val target = folder(workspacePath(path))
+        require(target.id != rootId && target.flags and Document.FLAG_SUPPORTS_DELETE != 0)
+        return removalChildren(target.id).map {
+            require(validPathPart(it.name) && it.id != rootId) { "Cannot back up a folder entry." }
+            it.displayName()
+        }
+    }
+
     override fun deleteFolder(path: String, recursive: Boolean) {
         requireWritable()
         val target = folder(workspacePath(path))
         require(target.id != rootId && target.flags and Document.FLAG_SUPPORTS_DELETE != 0) {
             "This folder cannot be deleted."
         }
-        require(recursive || children(target.id).isEmpty()) { "Folder is not empty. Recursive deletion is required." }
+        require(recursive || removalChildren(target.id).isEmpty()) { "Folder is not empty. Recursive deletion is required." }
         check(DocumentsContract.deleteDocument(resolver, uri(target.id))) { "The folder could not be deleted." }
     }
 
