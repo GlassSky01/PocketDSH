@@ -491,6 +491,12 @@ internal class GitSnapshot(private val files: ShellFiles, private val active: ()
         if (!replay && files.reader(root.root).exists(root.path + "/PDSH_SEQUENCE")) {
             check(workOp == "gitRestore" || staged.isNotEmpty()) { "Complete or abort the pending Git operation first." }
         }
+        checkLocks(root)
+        content.verifyUnloaded(inputs.values.mapTo(mutableSetOf()) { it.file })
+        verifyInputs()
+    }
+
+    private fun checkLocks(root: ShellPath) {
         val logLocks = writes.keys.filter { it.path.startsWith(root.path + "/logs/") }
             .map { it.path.removePrefix(root.path + "/") + ".lock" }
         for (lock in logLocks + listOf("ORIG_HEAD.lock", "refs/stash.lock", "logs/refs/stash.lock", "config.lock", "index.lock", "HEAD.lock", "packed-refs.lock", "MERGE_HEAD", "CHERRY_PICK_HEAD",
@@ -498,7 +504,11 @@ internal class GitSnapshot(private val files: ShellFiles, private val active: ()
             active()
             check(!files.reader(root.root).exists(root.path + "/" + lock)) { "Repository busy: $lock" }
         }
+    }
+
+    private fun verifyInputs(unwrittenOnly: Boolean = false) {
         for ((file, before) in inputs.values) {
+            if (unwrittenOnly && file in writes) continue
             active()
             if (file in folders) {
                 check(folders[file] == files.reader(file.root).listFolder(file.path).sorted()) { "Directory changed: " + file.label }
@@ -525,7 +535,23 @@ internal class GitSnapshot(private val files: ShellFiles, private val active: ()
             if (data != null) batch.parents(file)
             batch.put(file, original[file], data, folder = file in folders)
         }
-        batch.commit()
+        // A provider write can take seconds. Refuse a Git lock acquired in
+        // that window, and revalidate untouched inputs before retiring the undo
+        // journal. Never reuse an approval-time listing across a provider write.
+        batch.commit(beforeWrite = { file ->
+            if (file in writes && file.path.startsWith(root.path + "/") &&
+                !file.path.startsWith(root.path + "/objects/")) {
+                check(!root.root.exists(file.path + ".lock")) { "Repository busy: " + file.label + ".lock" }
+            }
+        }, beforeFinish = {
+            files.beginReadPhase()
+            try {
+                checkLocks(root)
+                verifyInputs(unwrittenOnly = true)
+            } finally {
+                files.endReadPhase()
+            }
+        })
         for (key in checkout) {
             val input = inputs.getValue(key)
             if (input.file in folders) continue

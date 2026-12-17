@@ -47,6 +47,20 @@ internal class GitContent(private val files: ShellFiles, private val active: () 
         (streamHash?.digest() ?: gitDigest("blob", size).digest(checkNotNull(unknown).toByteArray())).gitHex()
     }
 
+    // Status and branch planning stream some work files without ever asking
+    // for their bytes. Re-read those inputs from the new post-approval view,
+    // with a separate bounded scan, before changing the repository.
+    fun verifyUnloaded(loaded: Set<ShellPath>) {
+        val current = GitContent(files, active)
+        for ((file, hash) in hashes) {
+            if (file in loaded) continue
+            active()
+            check(files.reader(file.root).exists(file.path) && current.hash(file) == hash) {
+                "Git input changed: " + file.label
+            }
+        }
+    }
+
     fun verify(file: ShellPath, data: ByteArray?) {
         val expected = hashes[file] ?: return
         check(data != null && gitDigest("blob", data.size.toLong()).digest(data).gitHex() == expected) {

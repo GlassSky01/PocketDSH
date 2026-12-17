@@ -69,7 +69,11 @@ class GitPackTest {
         git("init", "-q")
         check(content.hash(path) == git("hash-object", file.name))
         content.verify(path, bytes)
+        content.verifyUnloaded(emptySet())
         bytes[1234]++
+        file.writeBytes(bytes)
+        check(runCatching { content.verifyUnloaded(emptySet()) }.exceptionOrNull()?.message?.contains("Git input changed") == true)
+        content.verifyUnloaded(setOf(path)) // loaded bytes get a separate exact comparison
         check(runCatching { content.verify(path, bytes) }.isFailure)
     }
 }

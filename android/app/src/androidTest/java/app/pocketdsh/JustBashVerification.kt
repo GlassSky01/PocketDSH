@@ -468,6 +468,32 @@ internal class JustBashVerification(private val test: Instrumentation) : AutoClo
             check(busy.exceptionOrNull()?.message?.contains("Repository busy") == true)
             check(!storage.exists("$meta/index"))
             storage.deleteFile(lock)
+            // Race between the last approval check and publishing the index.
+            // Inject a competing lock or save through the actual provider.
+            for (withLock in listOf(true, false)) {
+                var injected = false
+                val racing = object : WorkspaceStorage by storage {
+                    override fun write(path: String, writer: (java.io.OutputStream) -> Unit) {
+                        storage.write(path, writer)
+                        if (injected || !path.startsWith("$meta/objects/")) return
+                        injected = true
+                        if (withLock) WorkspaceFiles.writeText(storage, lock, "late lock")
+                        else WorkspaceFiles.writeText(storage, sourcePath, "concurrent save")
+                    }
+                    private val sourcePath = path
+                }
+                val error = runCatching { execute(racing, path, add, "workspace-write") }.exceptionOrNull()
+                val reason = if (withLock) "Repository busy" else "Git input changed"
+                check(injected && error?.message?.contains(reason) == true) { "Expected $reason, got $error" }
+                check(!storage.exists("$meta/index"))
+                if (withLock) {
+                    check(WorkspaceFiles.readText(storage, lock) == "late lock")
+                    storage.deleteFile(lock)
+                } else {
+                    check(WorkspaceFiles.readText(storage, path) == "concurrent save")
+                    WorkspaceFiles.writeText(storage, path, original)
+                }
+            }
             execute(storage, path, add, "ask") { true }
             check(execute(storage, path, "git show :note.md", "read-only") == original)
             WorkspaceFiles.writeText(storage, path, "changed\n")

@@ -69,7 +69,7 @@ internal class WorkspaceTransaction(private val directory: File, private val act
         fd.sync()
     }
 
-    fun commit() = synchronized(WorkspaceFiles) {
+    fun commit(beforeWrite: (ShellPath) -> Unit = {}, beforeFinish: () -> Unit = {}) = synchronized(WorkspaceFiles) {
         if (steps.isEmpty()) return@synchronized
         active()
         check(roots.keys.all { it.canWriteWorkspace() }) { "Write grant expired." }
@@ -113,6 +113,7 @@ internal class WorkspaceTransaction(private val directory: File, private val act
                         "Destination changed before write: " + file.label
                     }
                     active()
+                    beforeWrite(file)
                     marker.markAttempted(i + 1)
                     attempted++
                     if (folder) {
@@ -146,6 +147,7 @@ internal class WorkspaceTransaction(private val directory: File, private val act
                     "Destination changed during write: " + file.label
                 }
             }
+            beforeFinish()
             active()
             check(pending.delete()) { "Could not finish workspace transaction." }
         } catch (error: Exception) {
