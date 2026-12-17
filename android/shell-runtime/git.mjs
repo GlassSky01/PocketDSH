@@ -1,7 +1,8 @@
-import { inspectGit, logRef, reflog, revision, stagedBlob } from './git-diff.mjs'
+import { checkPath, inspectGit, logRef, reflog, revision, stagedBlob } from './git-diff.mjs'
+import { matrix, status } from './git-status.mjs'
 import { commitOptions, planCommit } from './git-commit.mjs'
 import { Buffer } from 'buffer'
-import { isDescendent, writeBlob, writeTree, readCommit, readBlob, STAGE, TREE, walk, add, commit, getConfig, init, setConfig, remove, resetIndex, currentBranch, listBranches, listFiles, log, resolveRef, statusMatrix } from 'isomorphic-git'
+import { isDescendent, writeBlob, writeTree, readCommit, readBlob, STAGE, TREE, walk, add, commit, getConfig, init, setConfig, remove, resetIndex, currentBranch, listBranches, listFiles, log, resolveRef } from 'isomorphic-git'
 
 const missing = () => { throw Object.assign(Error('Missing path'), { code: 'ENOENT' }) }
 const denied = async () => { throw Object.assign(Error('Git is read-only'), { code: 'EROFS' }) }
@@ -54,21 +55,36 @@ async function repository(cwd, request) {
       return (await list(path)).map(name => name.replace(/\/$/, ''))
     },
     async readFile(path, options) {
-      if (await type(path) !== 'file') missing()
-      if (!files.has(path)) files.set(path, request('gitRead', path).then(value => Buffer.from(value, 'base64')))
+      if (!files.has(path)) {
+        const relative = path.slice(dir.length + 1)
+        if (request.gitPacked && /^\.git\/objects\/pack\/[^/]+\.pack$/.test(relative)) {
+          throw Error('A packed Git object was unavailable')
+        }
+        const file = (async () => {
+          try {
+            if (await type(path) !== 'file') {
+              missing()
+            }
+          } catch (error) {
+            if (request.gitPacked && error.code === 'ENOENT' && path.startsWith(dir + '/') &&
+                /^\.git\/objects\/[0-9a-f]{2}\/[0-9a-f]{38}$/.test(relative)) {
+              const value = await request.gitPacked(path)
+              if (value) {
+                return Buffer.from(value, 'base64')
+              }
+            }
+            throw error
+          }
+          return Buffer.from(await request('gitRead', path), 'base64')
+        })()
+        files.set(path, file)
+      }
       const data = await files.get(path)
       const encoding = typeof options === 'string' ? options : options?.encoding
       return encoding ? data.toString(encoding) : data
     },
   }
-  return { dir, fs: { promises }, cache: {} }
-}
-
-function shortStatus([path, head, work, index]) {
-  if (!head && !index) return '?? ' + path
-  const code = (a, b) => a === b ? ' ' : !a ? 'A' : !b ? 'D' : 'M'
-  const xy = code(head, index) + code(index, work)
-  return xy === '  ' ? '' : xy + ' ' + path
+  return { dir, fs: { promises }, cache: {}, hash: request.gitHash }
 }
 
 async function run(repo, [cmd, ...args]) {
@@ -92,9 +108,8 @@ async function run(repo, [cmd, ...args]) {
     return [args.includes('--short') ? oid.slice(0, 7) : oid]
   }
   if (cmd === 'ls-files' && !flags) return listFiles(repo)
-  if (cmd === 'status' && ['', '--short', '-s', '--porcelain'].includes(flags)) {
-    const rows = await statusMatrix({ ...repo, refresh: false })
-    return rows.map(shortStatus).filter(Boolean).sort((a, b) => Number(a.startsWith('??')) - Number(b.startsWith('??')))
+  if (cmd === 'status') {
+    return status(repo, args, checkPath)
   }
   if (cmd === 'reflog') {
     if (args[0] === 'show') args.shift()
@@ -184,7 +199,7 @@ async function identity(repo, args, plan, request) {
 
 async function changedFiles(repo, cwd) {
   const scope = cwd.slice(repo.dir.length + 1)
-  const rows = await statusMatrix({ ...repo, refresh: false, filepaths: [scope || '.'] })
+  const rows = await matrix(repo, scope ? [scope] : [])
   const paths = rows.filter(([path, , work, stage]) => work !== stage &&
     (!scope || path.startsWith(scope + '/'))).map(([path]) => path)
   await rejectNested(repo, paths)
@@ -367,7 +382,7 @@ async function planStash(repo, current, request, pending, options, ref) {
   }
 
   const head = await resolveRef({ ...repo, ref })
-  const rows = await statusMatrix({ ...repo, refresh: false })
+  const rows = await matrix(repo)
   const changes = rows.filter(([, h, w, i]) => (h || i) && (h !== i || w !== i))
   const untracked = include ? rows.filter(([, h, w, i]) => !h && !i && w).map(([path]) => path) : []
   if (!changes.length && !untracked.length) return 'No local changes to save\n'

@@ -1,3 +1,4 @@
+import { workingOid } from './git-status.mjs'
 import { createTwoFilesPatch } from 'diff'
 import { expandOid, readBlob, readCommit, resolveRef, STAGE, TREE, walk, WORKDIR } from 'isomorphic-git'
 
@@ -12,7 +13,7 @@ function text(bytes) {
   try { return decoder.decode(bytes) } catch { return null }
 }
 
-function checkPath(path) {
+export function checkPath(path) {
   if (!path || path.split('/').some(part => !part || part === '.' || part === '..' || part === '.git') ||
     /[\\\x00-\x1f]/.test(path)) throw Error('Expected a repository-relative path')
   return path
@@ -86,7 +87,7 @@ export async function revision(repo, ref) {
 }
 
 async function patch(repo, path, old, next, format, work) {
-  const [a, b] = await Promise.all([old?.oid(), next?.oid()])
+  const [a, b] = await Promise.all([old?.oid(), work ? workingOid(repo, path, next) : next?.oid()])
   const from = old && (await old.mode()).toString(8)
   const to = next && (work && from ? from : (await next.mode()).toString(8))
   if (a === b && from === to) return

@@ -2,6 +2,7 @@ import { gitCommand } from './git.mjs'
 import { Bash } from 'just-bash/browser'
 
 import { workspace } from './workspace.mjs'
+import { fileBroker } from './broker.mjs'
 
 const create = options => new Bash({
   ...options,
@@ -12,15 +13,7 @@ const create = options => new Bash({
     maxSourceBytes: 65536, maxSubstitutionDepth: 16, maxExecDepth: 16 },
 })
 
-let sequence = 0
-const pending = new Map()
-function request(op, path) {
-  return new Promise(resolve => {
-    const id = ++sequence
-    pending.set(id, resolve)
-    self.postMessage({ id, op, path })
-  })
-}
+const { request, reply } = fileBroker(data => self.postMessage(data))
 
 async function run({ command, files, cwd = '/work', env = {} }) {
   const drive = files ? null : workspace(request)
@@ -45,8 +38,7 @@ async function run({ command, files, cwd = '/work', env = {} }) {
 
 self.onmessage = async ({ data }) => {
   if (data.id) {
-    pending.get(data.id)?.(data.value)
-    pending.delete(data.id)
+    reply(data)
     return
   }
   try {

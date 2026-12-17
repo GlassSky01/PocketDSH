@@ -40,6 +40,7 @@ class WorkspaceLockVerification : Instrumentation() {
     private var workspaceOnly = false
     private var shellIsolation = false
     private var justBash = false
+    private var gitScale = false
 
     override fun onCreate(arguments: Bundle?) {
         super.onCreate(arguments)
@@ -47,6 +48,7 @@ class WorkspaceLockVerification : Instrumentation() {
         agentContextMode = arguments?.getString("agentContext") == "true"
         workspaceOnly = arguments?.getString("workspaceOnly") == "true"
         shellIsolation = arguments?.getString("shellIsolation") == "true"
+        gitScale = arguments?.getString("gitScale") == "true"
         justBash = arguments?.getString("justBash") == "true"
         start()
     }
@@ -55,7 +57,9 @@ class WorkspaceLockVerification : Instrumentation() {
         val report = Bundle()
         try {
             val mode = sharedStorageMode
-            if (justBash && !workspaceOnly) {
+            if (gitScale) {
+                report.putString("stream", verifyGitScale(targetContext))
+            } else if (justBash && !workspaceOnly) {
                 report.putString("stream", JustBashVerification(this).use { it.verify() })
             } else if (shellIsolation) {
                 report.putString("stream", verifyShellIsolation(targetContext))

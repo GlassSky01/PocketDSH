@@ -27,8 +27,10 @@ internal class ScriptSnapshot(
         var traffic = 0L
         val git = GitSnapshot(files, active)
         files.beginReadPhase()
-        val result = ScriptWorker(context, active).execute(input) { op, key ->
+        var operations = 0
+        fun resolve(op: String, key: String): Any {
             active()
+            require(++operations <= 32_768) { "[limit] Too many file operations." }
             val root = when {
                 key == "/work" || key.startsWith("/work/") -> "/work"
                 key == "/home/user/.dsh" || key.startsWith("/home/user/.dsh/") -> "/home/user/.dsh"
@@ -44,11 +46,11 @@ internal class ScriptSnapshot(
             val response: Any = when (op) {
                 "list" -> {
                     val entries = if (root == "/work" && workspace == null && relative.isEmpty()) emptyList()
-                        else files.list(name)
+                        else files.list(name, 50_000)
                     require(entries.sumOf { it.length } <= 131072) { "[limit] Directory listing too large." }
                     JSONArray(entries)
                 }
-                "gitRead", "gitWatch", "gitStage", "gitBranch", "gitMerge", "gitAmend",
+                "gitRead", "gitHash", "gitPacked", "gitWatch", "gitStage", "gitBranch", "gitMerge", "gitAmend",
                 "gitSoftReset", "gitMixedReset", "gitStash", "gitCheckout" -> {
                     require(relative.isNotEmpty())
                     git.request(op, key, name)
@@ -72,9 +74,19 @@ internal class ScriptSnapshot(
                 }
                 else -> error("$denied Unknown file request.")
             }
-            if (op != "gitRead") traffic += response.toString().toByteArray().size
-            require(traffic <= 1048576) { "[limit] Script file messages exceed 1 MiB." }
-            response
+            if (op != "gitRead" && op != "gitPacked") traffic += response.toString().toByteArray().size
+            require(traffic <= 4_194_304) { "[limit] Script file messages exceed 4 MiB." }
+            return response
+        }
+        val result = ScriptWorker(context, active).execute(input) { op, key ->
+            if (op == "gitHashBatch" || op == "listBatch") {
+                require(key.length <= 524_288)
+                val paths = JSONArray(key)
+                require(paths.length() in 1..(if (op == "listBatch") 16 else 64))
+                JSONArray().apply {
+                    for (i in 0 until paths.length()) put(resolve(op.removeSuffix("Batch"), paths.getString(i)))
+                }
+            } else resolve(op, key)
         }
         files.endReadPhase()
         active()

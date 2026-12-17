@@ -109,7 +109,7 @@ Android Shell 默认关闭。开启后，模型可通过 `android_shell` 执行�
 
 | 命令 | 行为 |
 |---|---|
-| `git status --short` | 列出索引、工作树和未跟踪文件。省略参数也使用短格式 |
+| `git status --short` | 列出索引、工作树和未跟踪文件。识别完整内容一致的暂存重命名，支持 `--no-renames`、`-uno` 和 `-- 路径` |
 | `git branch`、`git branch --show-current` | 列出本地分支或查看当前分支 |
 | `git branch topic` | 从当前提交创建本地分支，保留当前分支 |
 | `git switch -c topic`、`git checkout -b topic` | 从当前提交创建并切换分支 |
@@ -150,7 +150,7 @@ Android Shell 默认关闭。开启后，模型可通过 `android_shell` 执行�
 
 `rev-parse`、`show`、`diff` 和 `reset` 都可以在分支名、提交 ID 或日志编号后追加一个祖先选择符。`~N` 沿第一个父提交回溯 N 次，`^` 取第一个父提交，`^2` 取合并提交的第二个父提交，数字范围为 0 到 99。例如刚修订过合并提交时，`git show 'HEAD@{1}^2'` 可以查看修订前的第二个父提交。
 
-从当前目录向上查找到授权根为止。工作区需要能列出真实的 `.git/` 目录。暂不跟随 Git worktree 或子模块的 `.git` 指向文件。不支持联网、运行 Git 钩子或签名提交。单个文件或 pack 最多读取 1 MiB，每次脚本累计最多读取 4 MiB 的 Git 数据，仍受脚本时间、请求数和输出大小限制。适合小型仓库，状态不做重命名检测。
+从当前目录向上查找到授权根为止。工作区需要能列出真实的 `.git/` 目录。暂不跟随 Git worktree 或子模块的 `.git` 指向文件。不支持联网、运行 Git 钩子或签名提交。工作区比对在 Android 端流式计算 Git 对象 ID，每次最多比对 256 MiB，单个已知长度的文件上限为 32 MiB，长度未知时为 4 MiB。单个 Git 数据文件或解压对象上限为 4 MiB，每次最多传回 16 MiB 的 Git 数据。通过 [Git pack 索引](https://git-scm.com/docs/gitformat-pack)（SHA-1、索引 v2）按需读取对象，支持两种增量压缩，整个 pack 可以大于单个对象的限制。开启自动换行转换时使用 Git 兼容的文件读取方式。仍有执行时间、请求次数和输出大小限制。
 
 每次单独调用一条 Git 写命令。新仓库可依次执行 `git init`，设置姓名、邮箱，执行 `git add .`，用 `git diff --cached` 检查后再提交。除 `git add .` 外，暂存和恢复需指定具体文件，不支持通配符或整目录恢复。Git 元数据单次最多写入 32 项、合计 1 MiB，索引本身占一项。批量暂存超限时请分批指定文件。
 

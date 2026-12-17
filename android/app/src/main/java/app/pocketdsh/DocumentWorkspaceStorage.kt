@@ -15,7 +15,7 @@ internal class DocumentWorkspaceStorage(
     private val tree: Uri,
     private val rootId: String = DocumentsContract.getTreeDocumentId(tree),
 ) : WorkspaceStorage {
-    private data class Entry(val id: String, val name: String, val mime: String, val flags: Int, val modified: Long?) {
+    private data class Entry(val id: String, val name: String, val mime: String, val flags: Int, val modified: Long?, val size: Long?) {
         val isDirectory get() = mime == Document.MIME_TYPE_DIR
     }
 
@@ -28,19 +28,21 @@ internal class DocumentWorkspaceStorage(
     }
 
     private val projection = arrayOf(Document.COLUMN_DOCUMENT_ID, Document.COLUMN_DISPLAY_NAME,
-        Document.COLUMN_MIME_TYPE, Document.COLUMN_FLAGS, Document.COLUMN_LAST_MODIFIED)
+        Document.COLUMN_MIME_TYPE, Document.COLUMN_FLAGS, Document.COLUMN_LAST_MODIFIED, Document.COLUMN_SIZE)
 
     private fun uri(id: String) = DocumentsContract.buildDocumentUriUsingTree(tree, id)
 
     private fun entries(location: Uri): List<Entry> =
         resolver.query(location, projection, null, null, null)?.use { cursor ->
             val modified = cursor.getColumnIndex(Document.COLUMN_LAST_MODIFIED)
+            val sizeColumn = cursor.getColumnIndex(Document.COLUMN_SIZE)
             buildList {
                 while (cursor.moveToNext()) {
                     val id = cursor.getString(0) ?: continue
                     val name = cursor.getString(1) ?: continue
                     val time = if (modified >= 0 && !cursor.isNull(modified)) cursor.getLong(modified) else null
-                    add(Entry(id, name, cursor.getString(2).orEmpty(), cursor.getInt(3), time))
+                    val bytes = if (sizeColumn >= 0 && !cursor.isNull(sizeColumn)) cursor.getLong(sizeColumn) else null
+                    add(Entry(id, name, cursor.getString(2).orEmpty(), cursor.getInt(3), time, bytes?.takeIf { it >= 0 }))
                 }
             }
         } ?: error("The selected folder could not be opened.")
@@ -111,13 +113,14 @@ internal class DocumentWorkspaceStorage(
     internal fun readView(): WorkspaceStorage = object : WorkspaceStorage by this {
         private val root by lazy(LazyThreadSafetyMode.NONE) { rootEntry() }
         private val directories = mutableMapOf<String, Map<String, List<Entry>>>()
-        private var remaining = 10_000
+        private var remaining = 40_000
+        private val direct by lazy(LazyThreadSafetyMode.NONE) { searchDirectory() }
 
         private fun directory(id: String): Map<String, List<Entry>> {
             directories[id]?.let { return it }
             val rows = children(id)
             val index = rows.groupBy { it.name }
-            if (rows.size <= remaining && directories.size < 256) {
+            if (rows.size <= remaining && directories.size < 1024) {
                 remaining -= rows.size
                 directories[id] = index
             }
@@ -141,11 +144,26 @@ internal class DocumentWorkspaceStorage(
         }
 
         override fun exists(path: String) = lookup(path) != null
+        override fun byteSize(path: String) = lookup(path)?.size
         override fun modifiedAt(path: String) = lookup(path)?.modified
         override fun open(path: String): InputStream {
             val entry = lookup(path)?.takeUnless { it.isDirectory } ?: error("The file does not exist.")
-            return resolver.openInputStream(uri(entry.id)) ?: error("Could not read the selected file.")
+            return openEntry(entry, path, direct)
         }
+    }
+
+    private fun openEntry(entry: Entry, path: String, local: String?): InputStream {
+        if (local != null && entry.id == "$rootId/$path") {
+            val file = java.io.File(local, path)
+            try {
+                if (file.absoluteFile == file.canonicalFile && file.isFile) return file.inputStream()
+            } catch (_: java.io.IOException) {
+                // Scoped storage may still require the provider for individual files.
+            } catch (_: SecurityException) {
+                // Retry through the original tree grant.
+            }
+        }
+        return resolver.openInputStream(uri(entry.id)) ?: throw java.io.IOException("Could not read $path")
     }
 
     /** Reuse IDs only during this read-only traversal. Mutations still resolve fresh paths. */
@@ -167,17 +185,7 @@ internal class DocumentWorkspaceStorage(
         override fun open(path: String): InputStream {
             val entry = found[path] ?: return this@DocumentWorkspaceStorage.open(path)
             check(!entry.isDirectory)
-            if (local != null && entry.id == "$rootId/$path") {
-                val file = java.io.File(local, path)
-                try {
-                    if (file.absoluteFile == file.canonicalFile && file.isFile) return file.inputStream()
-                } catch (_: java.io.IOException) {
-                    // Scoped storage may still require the provider for individual files.
-                } catch (_: SecurityException) {
-                    // Retry through the original tree grant.
-                }
-            }
-            return resolver.openInputStream(uri(entry.id)) ?: throw java.io.IOException("Could not read $path")
+            return openEntry(entry, path, local)
         }
     }
 

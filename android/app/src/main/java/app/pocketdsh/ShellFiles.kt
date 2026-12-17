@@ -49,11 +49,11 @@ internal class ShellFiles(
         return ShellPath(root, path, if (global) if (path == ".") "~/.dsh" else "~/.dsh/$path" else path)
     }
 
-    fun list(raw: String): List<String> {
+    fun list(raw: String, limit: Int = 5000): List<String> {
         val dir = resolve(raw)
         val result = reader(dir.root).listFolder(dir.path)
         entries += result.size
-        require(entries <= 5000) { "Directory limit exceeded." }
+        require(entries <= limit) { "Directory limit exceeded." }
         return result.sorted()
     }
 

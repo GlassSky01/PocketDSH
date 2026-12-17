@@ -67,11 +67,18 @@ internal class ScriptWorker(private val context: Context, private val active: ()
             web.loadDataWithBaseURL("https://${UUID.randomUUID()}.invalid/", """
                 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; worker-src blob:; connect-src 'none'">
                 <script>
-                const url = URL.createObjectURL(new Blob([Uint8Array.from(atob('$source'),c=>c.charCodeAt(0))],{type:'text/javascript'}))
+                function decode(input) {
+                    if (Uint8Array.fromBase64) return Uint8Array.fromBase64(input)
+                    const ascii = atob(input)
+                    const bytes = new Uint8Array(ascii.length)
+                    for (let i = 0; i < bytes.length; i++) bytes[i] = ascii.charCodeAt(i)
+                    return bytes
+                }
+                const url = URL.createObjectURL(new Blob([decode('$source')],{type:'text/javascript'}))
                 const queue = []
                 let worker = null
                 function next(reply) {
-                    if (reply) worker.postMessage(JSON.parse(new TextDecoder().decode(Uint8Array.from(atob(reply),c=>c.charCodeAt(0)))))
+                    if (reply) worker.postMessage(JSON.parse(new TextDecoder().decode(decode(reply))))
                     return queue.shift() || null
                 }
                 function run(input) {
@@ -112,7 +119,7 @@ internal class ScriptWorker(private val context: Context, private val active: ()
 
     private fun run(input: JSONObject, resolve: (String, String) -> Any): JSONObject {
         val payload = Base64.encodeToString(input.toString().toByteArray(), Base64.NO_WRAP)
-        check(evaluate("run(JSON.parse(new TextDecoder().decode(Uint8Array.from(atob('$payload'),c=>c.charCodeAt(0)))))") == "\"started\"") { "Worker startup failed" }
+        check(evaluate("run(JSON.parse(new TextDecoder().decode(decode('$payload'))))") == "\"started\"") { "Worker startup failed" }
         val end = SystemClock.elapsedRealtime() + 32000
         var next = "next()"
         var requests = 0
@@ -124,7 +131,7 @@ internal class ScriptWorker(private val context: Context, private val active: ()
             if (json.optString("error") == "timeout") throw ToolTimeoutError(30000)
             check(!json.has("error")) { json.toString() }
             if (!json.has("id")) return json
-            require(++requests <= 512) { "[limit] Too many file requests." }
+            require(++requests <= 2048) { "[limit] Too many file requests." }
             val response = JSONObject().put("id", json.getInt("id"))
                 .put("value", resolve(json.getString("op"), json.getString("path")))
             val encoded = Base64.encodeToString(response.toString().toByteArray(), Base64.NO_WRAP)

@@ -8,6 +8,7 @@ import java.io.ByteArrayOutputStream
 internal class GitSnapshot(private val files: ShellFiles, private val active: () -> Unit) {
     private data class Input(val file: ShellPath, val before: ByteArray?)
     private val inputs = mutableMapOf<String, Input>()
+    private val content = GitContent(files, active)
     private val writes = linkedMapOf<ShellPath, ByteArray?>()
     private val checkout = mutableSetOf<String>()
     private var targetRef: String? = null
@@ -17,6 +18,7 @@ internal class GitSnapshot(private val files: ShellFiles, private val active: ()
     private var amendFrom: String? = null
     private var merging = false
     private val staged = linkedSetOf<String>()
+    private val packs = mutableMapOf<String, List<GitPack>>()
     private var total = 0
     private var watched = false
     private var meta: ShellPath? = null
@@ -37,7 +39,7 @@ internal class GitSnapshot(private val files: ShellFiles, private val active: ()
                 active()
                 val count = stream.read(buffer)
                 if (count < 0) break
-                require(data.size() + count <= 1048576) { "[limit] Git file exceeds 1 MiB." }
+                require(data.size() + count <= 4_194_304) { "[limit] Git file exceeds 4 MiB." }
                 data.write(buffer, 0, count)
             }
         }
@@ -49,14 +51,48 @@ internal class GitSnapshot(private val files: ShellFiles, private val active: ()
             ?: inputs.getValue(prefix + "packed-refs").before?.toString(Charsets.UTF_8)?.lineSequence()
                 ?.singleOrNull { it.endsWith(" $ref") }?.substringBefore(' ')
 
-    fun request(op: String, key: String, name: String): Any {
-        val input = inputs.getOrPut(key) {
-            val file = files.resolve(name)
-            val bytes = read(file)
-            total += bytes?.size ?: 0
-            require(total <= 4194304) { "[limit] Git input exceeds 4 MiB." }
-            Input(file, bytes)
+    private fun packed(key: String, name: String): String {
+        val match = Regex("(.*/)?\\.git/objects/([a-f0-9]{2})/([a-f0-9]{38})").matchEntire(name)
+            ?: error("Invalid Git object path.")
+        val dir = name.dropLast(41) + "pack"
+        val available = packs.getOrPut(dir) {
+            val root = files.resolve(dir)
+            val source = files.reader(root.root)
+            if (!source.exists(root.path)) emptyList()
+            else source.listFolder(root.path).filter { it.matches(Regex("pack-[0-9a-f]{40}\\.idx")) }.map { leaf ->
+                val path = "$dir/$leaf"
+                val index = snapshot(key.dropLast(41) + "pack/" + leaf, path)
+                val pack = files.resolve(path.dropLast(3) + "pack")
+                GitPack(checkNotNull(index.before), { source.open(pack.path) }, active)
+            }
         }
+        val oid = match.groupValues[2] + match.groupValues[3]
+        for (pack in available) {
+            val bytes = pack.loose(oid) ?: continue
+            total += bytes.size
+            require(total <= 16_777_216) { "[limit] Git input exceeds 16 MiB." }
+            return Base64.encodeToString(bytes, Base64.NO_WRAP)
+        }
+        return ""
+    }
+
+    private fun snapshot(key: String, name: String) = inputs.getOrPut(key) {
+        val file = files.resolve(name)
+        val bytes = read(file)
+        content.verify(file, bytes)
+        total += bytes?.size ?: 0
+        require(total <= 16_777_216) { "[limit] Git input exceeds 16 MiB." }
+        Input(file, bytes)
+    }
+
+    fun request(op: String, key: String, name: String): Any {
+        if (op == "gitPacked") return packed(key, name)
+        if (op == "gitHash") {
+            val file = files.resolve(name)
+            require(workspacePath(file.path).none { it.equals(".git", true) })
+            return content.hash(file)
+        }
+        val input = snapshot(key, name)
         if (op == "gitRead") return Base64.encodeToString(checkNotNull(input.before), Base64.NO_WRAP)
         if (op == "gitAmend") {
             val root = checkNotNull(meta)

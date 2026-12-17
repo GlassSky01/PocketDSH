@@ -31,6 +31,7 @@ kotlin {
 }
 
 dependencies {
+    testImplementation 'junit:junit:4.13.2'
     implementation 'org.yaml:snakeyaml:2.4'
     implementation 'androidx.webkit:webkit:1.12.1'
 }
@@ -59,7 +60,10 @@ android.sourceSets.main.assets.srcDir layout.buildDirectory.dir('generated/asset
 def buildShellWorker = tasks.register('buildShellWorker', Exec) {
     workingDir new File(webRoot, 'android/shell-runtime')
     commandLine 'node', 'build.mjs'
-    inputs.files(['build.mjs', 'worker.mjs', 'workspace.mjs', 'git.mjs', 'git-commit.mjs', 'git-diff.mjs', 'buffer.mjs', 'package.json', 'package-lock.json'].collect { new File(webRoot, 'android/shell-runtime/' + it) }).withPropertyName("shellSources")
+    inputs.files(fileTree(new File(webRoot, 'android/shell-runtime')) {
+        include '*.mjs', 'package.json', 'package-lock.json'
+        exclude '*.test.mjs'
+    }).withPropertyName("shellSources")
     outputs.dir layout.buildDirectory.dir('generated/shellRuntime')
 }
 android.sourceSets.main.assets.srcDir layout.buildDirectory.dir('generated/shellRuntime')
