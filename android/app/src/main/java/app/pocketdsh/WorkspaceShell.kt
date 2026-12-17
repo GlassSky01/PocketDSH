@@ -52,7 +52,7 @@ internal class WorkspaceShell(
         }
     }
 
-    fun execute(writable: Boolean, active: () -> Unit, filter: (List<String>, String) -> FilterResult,
+    fun execute(writable: Boolean, recovery: java.io.File, active: () -> Unit, filter: (List<String>, String) -> FilterResult,
                 record: ChangeRecorder): WorkspaceMcp.Result {
         check(!writes || writable) { "$denied Read-only scope." }
         val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(60)
@@ -60,7 +60,9 @@ internal class WorkspaceShell(
             active()
             if (System.nanoTime() >= deadline) throw ToolTimeoutError(60000)
         }
-        val files = ShellFiles(workspace, home, state, writable, ::checkActive, observe, record)
+        checkActive()
+        if (writes) WorkspaceTransaction.recover(recovery, workspace, home, writable)
+        val files = ShellFiles(workspace, home, state, writable, ::checkActive, observe, record, recovery)
         val out = StringBuilder()
         var code = 0
         for (line in lines) {

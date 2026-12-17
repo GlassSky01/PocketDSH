@@ -6,6 +6,8 @@ import java.io.InputStream
 import java.io.OutputStream
 import java.nio.ByteBuffer
 
+internal val Context.fileTransactions get() = java.io.File(noBackupFilesDir, "file-transactions")
+
 internal interface WorkspaceStorage {
     fun byteSize(path: String): Long? = null
     fun modifiedAt(path: String): Long? = null
@@ -62,23 +64,11 @@ internal object WorkspaceFiles {
         }
     }
 
-    @Synchronized
-    fun writeText(storage: WorkspaceStorage, path: String, text: String, maxBytes: Int = MAX_TEXT_BYTES,
-                  checkPrevious: ((String?) -> Unit)? = null, onPrevious: ((WorkspaceChanges.Version) -> Unit)? = null): String {
-        val bytes = text.toByteArray(Charsets.UTF_8)
+    fun textBytes(text: String, maxBytes: Int = MAX_TEXT_BYTES): ByteArray {
+        require('\u0000' !in text) { "Expected plain text." }
+        val bytes = text.toByteArray()
         require(bytes.size <= maxBytes) { "Text output exceeds the size limit." }
-        val previous = if (storage.exists(path)) storage.open(path).use { readText(it, maxBytes) } else null
-        checkPrevious?.invoke(previous)
-        try {
-            storage.write(path) { it.write(bytes) }
-        } catch (error: Exception) {
-            if (previous != null) {
-                runCatching { storage.write(path) { it.write(previous.toByteArray(Charsets.UTF_8)) } }
-            }
-            throw error
-        }
-        onPrevious?.invoke(previous?.let { WorkspaceChanges.Version.Text(it) } ?: WorkspaceChanges.Version.Missing)
-        return "Saved $path (${bytes.size} bytes)."
+        return bytes
     }
 
     @Synchronized

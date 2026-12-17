@@ -103,11 +103,15 @@ internal class GlobalHome(private val context: Context) {
     fun instructions(args: JSONObject? = null): JSONObject = synchronized(WorkspaceFiles) {
         val root = storage()
         val id = root.instructionIdentity()
+        if (args != null) WorkspaceTransaction.recover(context.fileTransactions, null, root, true)
         val previous = if (root.exists("AGENTS.md")) WorkspaceFiles.readText(root, "AGENTS.md") else null
         if (args != null) {
             check(args.getString("identity") == id && args.optBoolean("exists") == (previous != null) &&
                 args.getString("text") == previous.orEmpty()) { "Global instructions changed. Reopen the editor." }
-            WorkspaceFiles.writeText(root, "AGENTS.md", args.getString("updated"))
+            val journal = WorkspaceTransaction(context.fileTransactions) {}
+            journal.put(ShellPath(root, "AGENTS.md", "~/.dsh/AGENTS.md"),
+                previous?.toByteArray(), WorkspaceFiles.textBytes(args.getString("updated")))
+            journal.commit()
         }
         JSONObject().put("identity", id).put("exists", previous != null).put("text", previous.orEmpty())
     }

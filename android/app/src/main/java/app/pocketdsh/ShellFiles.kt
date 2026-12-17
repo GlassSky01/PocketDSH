@@ -8,7 +8,8 @@ internal typealias ChangeRecorder = (String, WorkspaceChanges.Version, Workspace
 internal class ShellFiles(
     private val workspace: WorkspaceStorage?, private val home: WorkspaceStorage?,
     private val state: ShellState, private val writable: Boolean, private val active: () -> Unit,
-    private val observe: (String, String?) -> Unit, private val record: ChangeRecorder
+    private val observe: (String, String?) -> Unit, private val record: ChangeRecorder,
+    private val recovery: java.io.File? = null
 ) {
     private val views = mutableMapOf<WorkspaceStorage, WorkspaceStorage>()
 
@@ -134,26 +135,28 @@ internal class ShellFiles(
         require(++writes <= 32) { "Shell mutation limit exceeded." }
     }
 
-    fun save(file: ShellPath, before: String?, text: String) {
-        mutation(file)
-        require('\u0000' !in text)
-        WorkspaceFiles.writeText(file.root, file.path, text, FILTER_LIMIT, {
-            check(it == before) { "File changed during sandbox command." }
-            active()
-        }) {
-            observe(file.label, text)
-            record(file.label, it, WorkspaceChanges.Version.Text(text))
+    private fun transaction() = WorkspaceTransaction(checkNotNull(recovery) { "No undo directory for this command." }, active)
+
+    private data class Edit(val file: ShellPath, val before: String?, val after: String?)
+
+    // The destination and the source of mv belong to one command. Publish
+    // observations and diff events only when both operations have succeeded.
+    private fun commit(vararg edits: Edit) = synchronized(WorkspaceFiles) {
+        val batch = transaction()
+        for ((file, before, after) in edits) {
+            mutation(file)
+            val bytes = after?.let { WorkspaceFiles.textBytes(it, FILTER_LIMIT) }
+            batch.put(file, before?.toByteArray(), bytes)
+        }
+        batch.commit()
+        for ((file, before, after) in edits) {
+            observe(file.label, after)
+            record(file.label, before?.let { WorkspaceChanges.Version.Text(it) } ?: WorkspaceChanges.Version.Missing,
+                after?.let { WorkspaceChanges.Version.Text(it) } ?: WorkspaceChanges.Version.Missing)
         }
     }
 
-    fun remove(file: ShellPath, expected: String) = synchronized(WorkspaceFiles) {
-        mutation(file)
-        check(read(file, false) == expected) { "File changed before deletion." }
-        active()
-        file.root.deleteFile(file.path)
-        observe(file.label, null)
-        record(file.label, WorkspaceChanges.Version.Text(expected), WorkspaceChanges.Version.Missing)
-    }
+    fun save(file: ShellPath, before: String?, text: String) = commit(Edit(file, before, text))
 
     fun modify(op: String, args: List<String>) {
         val parents = op == "mkdir" && args.firstOrNull() == "-p"
@@ -163,31 +166,37 @@ internal class ShellFiles(
         val file = resolve(operands.first())
         require(file.path != ".") { "$denied Cannot modify a root." }
         when (op) {
-            "mkdir" -> {
+            "mkdir" -> synchronized(WorkspaceFiles) {
                 mutation(file)
-                if (!parents) file.root.createFolder(file.path) else {
-                    var current = ""
+                val batch = transaction()
+                if (!parents) batch.put(file, null, ByteArray(0), folder = true)
+                else {
                     val parts = workspacePath(file.path)
                     require(parts.size <= 24) { "[limit] Depth limit exceeded." }
+                    var current = ""
                     for (part in parts) {
                         active()
                         current = if (current.isEmpty()) part else "$current/$part"
                         if (file.root.exists(current)) file.root.listFolder(current)
-                        else file.root.createFolder(current)
+                        else {
+                            val label = if (file.root === home) "~/.dsh/$current" else current
+                            batch.put(ShellPath(file.root, current, label), null, ByteArray(0), folder = true)
+                        }
                     }
                 }
+                batch.commit()
             }
             "touch" -> {
                 if (!file.root.exists(file.path)) save(file, null, "")
                 else error("Updating timestamps is unavailable for this storage provider.")
             }
-            "rm" -> remove(file, read(file, false))
+            "rm" -> commit(Edit(file, read(file, false), null))
             "cp", "mv" -> synchronized(WorkspaceFiles) {
                 val target = resolve(operands.last())
                 require(file.root === target.root && file.path != target.path && target.path != ".") { "$denied Use distinct files within one root." }
                 val content = read(file)
-                save(target, prior(target), content)
-                if (op == "mv") remove(file, content)
+                val copy = Edit(target, prior(target), content)
+                if (op == "mv") commit(copy, Edit(file, content, null)) else commit(copy)
             }
         }
     }

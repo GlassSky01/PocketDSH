@@ -17,7 +17,7 @@ internal class ScriptSnapshot(
     fun execute(active: () -> Unit, approve: (JSONObject) -> Boolean, record: ChangeRecorder): WorkspaceMcp.Result {
         val command = args.get("command") as String
         require(command.isNotBlank() && command.length <= 16384 && '\u0000' !in command)
-        val recovery = java.io.File(context.noBackupFilesDir, "file-transactions")
+        val recovery = context.fileTransactions
         WorkspaceTransaction.recover(recovery, workspace, home, policy != "read-only")
         val files = ShellFiles(workspace, home, ShellState(), policy != "read-only", active, observe, record)
         val targets = mutableMapOf<String, Entry>()

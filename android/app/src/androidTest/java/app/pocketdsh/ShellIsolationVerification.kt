@@ -139,7 +139,7 @@ private fun verifyBroker(context: Context) {
             try {
                 release.await(3, TimeUnit.SECONDS)
                 WorkspaceShell("echo forbidden > cancelled", LocalHomeStorage(dir), null)
-                    .execute(true, active, { _, _ -> error("No filter") }) { _, _, _ -> }
+                    .execute(true, context.fileTransactions, active, { _, _ -> error("No filter") }) { _, _, _ -> }
             } finally { stopped.countDown() }
         }.substringAfterLast(" ")
         ShellJobs.call(session, "job_kill", org.json.JSONObject().put("job_id", pending)) {}

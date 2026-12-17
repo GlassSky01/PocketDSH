@@ -97,7 +97,7 @@ internal class AndroidShell(
                     approve(request)
                 }, save)
             }
-            return plan.execute(writable, running, { argv, text ->
+            return plan.execute(writable, app.fileTransactions, running, { argv, text ->
                 filterWorkers.run(running, 20_000) { isolatedFilter(app, argv, text) }
             }, save)
         }

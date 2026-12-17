@@ -51,7 +51,7 @@ internal object StreamRequests {
                 AndroidShell.acquire(session, cwd, appContext)
             } else null
             val assets = appContext.assets
-            WorkspaceRun(storage, sharedStorage, File(logs, "$id.jsonl"), it, home, shell, File(context.noBackupFilesDir, "file-transactions")) {
+            WorkspaceRun(storage, sharedStorage, File(logs, "$id.jsonl"), it, home, shell, context.fileTransactions) {
                 assets.open("skills/pocketdsh-doc/README.md").bufferedReader().use { reader -> reader.readText() }
             }
         }

@@ -399,7 +399,7 @@ class WorkspaceLockVerification : Instrumentation() {
             check(shell("cat $publicPath/nested/source.txt") == "updated fixture")
             if (justBash) JustBashVerification(this).use { it.verifyStorage(storage, "nested/source.txt") }
             check(shell("cat $publicPath/nested/result.txt") == "new fixture")
-            fun sandbox(cmd: String) = WorkspaceShell(cmd, storage, null).execute(true, {},
+            fun sandbox(cmd: String) = WorkspaceShell(cmd, storage, null).execute(true, targetContext.fileTransactions, {},
                 { argv, input -> isolatedFilter(targetContext, argv, input) }) { _, _, _ -> }
             check(sandbox("cat nested/source.txt | grep updated").content.contains("updated fixture"))
             check(!sandbox("echo temporary > nested/sandbox.txt").isError)
