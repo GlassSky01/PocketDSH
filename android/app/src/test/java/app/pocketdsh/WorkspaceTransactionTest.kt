@@ -47,7 +47,16 @@ class WorkspaceTransactionTest {
                     } else root.write(path, writer)
                 }
             }
-            assertThrows(IllegalStateException::class.java) { batch(storage).commit() }
+            val tx = batch(storage)
+            assertThrows(IllegalStateException::class.java) { tx.commit() }
+            assertTrue(tx.incomplete)
+            assertEquals("l", data("last"))
+            assertEquals("first", data("old"))
+            assertEquals("restore me", data("removed"))
+            assertTrue(!root.exists("nested"))
+            assertThrows(IllegalStateException::class.java) { WorkspaceTransaction.recover(cache, root, null, true) }
+            root.deleteFile("last")
+            WorkspaceTransaction.recover(cache, root, null, true)
             unchanged()
         }
     }
@@ -108,19 +117,49 @@ class WorkspaceTransactionTest {
         assertEquals("repl", data("old"))
     }
 
-    @Test fun truncatedOverwriteRestoresTheOriginalFile() {
-        var fail = true
+    @Test fun ambiguousShortWritesNeverOverwriteExternalEdits() {
+        for (external in listOf("", "rep")) for (fail in listOf(false, true)) {
+            val storage = object : WorkspaceStorage by root {
+                override fun write(path: String, writer: (OutputStream) -> Unit) {
+                    root.write(path, writer)
+                    if (path != "old") return
+                    this@WorkspaceTransactionTest.write(path, external)
+                    if (fail) error("provider failed after another writer saved")
+                }
+            }
+            val tx = batch(storage)
+            assertThrows(IllegalStateException::class.java) { tx.commit() }
+            assertTrue(tx.incomplete)
+            assertEquals(external, data("old"))
+            assertThrows(IllegalStateException::class.java) { WorkspaceTransaction.recover(cache, root, null, true) }
+            WorkspaceTransaction.recover(cache, root, null, true) {
+                assertEquals(WorkspaceTransaction.RecoveryReview("old", 5, false), it)
+                true
+            }
+            assertEquals(external, data("old"))
+            assertTrue(cache.listFiles()!!.isEmpty())
+        }
+    }
+
+    @Test fun concurrentChangeOfEarlierEntryDuringLastWriteDoesNotCommitTheRest() {
         val storage = object : WorkspaceStorage by root {
             override fun write(path: String, writer: (OutputStream) -> Unit) {
-                if (!fail) return root.write(path, writer)
-                fail = false
-                val output = java.io.ByteArrayOutputStream().also(writer)
-                root.write(path) { it.write(output.toByteArray(), 0, 3) }
-                error("provider failed during write")
+                root.write(path, writer)
+                if (path == "last") this@WorkspaceTransactionTest.write("old", "external")
             }
         }
         val tx = batch(storage)
         assertThrows(IllegalStateException::class.java) { tx.commit() }
+        assertTrue(tx.incomplete)
+        assertEquals("external", data("old"))
+        assertEquals("restore me", data("removed"))
+        assertTrue(!root.exists("last") && !root.exists("nested"))
+    }
+
+    @Test fun cancellationDuringLastProviderCallRollsBack() {
+        assertThrows(IllegalStateException::class.java) {
+            batch(root) { if (root.exists("last")) error("cancel") }.commit()
+        }
         unchanged()
     }
 

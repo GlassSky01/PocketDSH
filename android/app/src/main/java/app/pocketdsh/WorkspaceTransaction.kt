@@ -40,7 +40,8 @@ internal class WorkspaceTransaction(private val directory: File, private val act
 
     fun put(file: ShellPath, before: ByteArray?, after: ByteArray?, folder: Boolean = false) {
         workspacePath(file.path)
-        require(steps.size < 512 && (before != null || after != null))
+        require(steps.size < 512 && (before != null || after != null)) { "[limit] A transaction may change at most 512 paths." }
+        require((before?.size ?: 0) <= MAX_FILE && (after?.size ?: 0) <= MAX_FILE) { "[limit] File exceeds 16 MiB." }
         val root = roots.getOrPut(file.root) { identity(file.root) }
         check(names.add(root to file.path.lowercase())) { "Duplicate write: " + file.label }
         saved += before?.size ?: 0
@@ -101,7 +102,6 @@ internal class WorkspaceTransaction(private val directory: File, private val act
         }
 
         var attempted = 0
-        var partial: ByteArray? = null
         try {
             RandomAccessFile(pending, "rw").use { marker ->
                 for ((i, step) in steps.withIndex()) {
@@ -131,26 +131,29 @@ internal class WorkspaceTransaction(private val directory: File, private val act
                             throw failure
                         }
                     } else if (after == null) root.deleteFile(file.path)
-                    else root.write(file.path) {
-                        // Only the stream we actually opened can leave a partial
-                        // write. Direct storage replaces the file atomically.
-                        if (root !is LocalHomeStorage) partial = after
-                        it.write(after)
-                    }
+                    else root.write(file.path) { it.write(after) }
                     check(matches(root, file.path, folder, after?.let(::digest))) {
                         "Provider did not save the requested content: " + file.label
                     }
-                    partial = null
                 }
             }
+            // A later write (or cancellation during the last provider call)
+            // can invalidate an earlier path. Keep the journal until the entire
+            // batch has been checked against the live grant.
+            for ((file, _, after, folder) in steps) {
+                active()
+                check(matches(file.root, file.path, folder, after?.let(::digest))) {
+                    "Destination changed during write: " + file.label
+                }
+            }
+            active()
             check(pending.delete()) { "Could not finish workspace transaction." }
         } catch (error: Exception) {
             val blocked = mutableListOf<String>()
             for (i in attempted - 1 downTo 0) {
                 val (file, before, after, folder) = steps[i]
                 runCatching {
-                    restore(file.root, file.path, folder, before, after?.let(::digest),
-                        if (i == attempted - 1) partial else null)
+                    restore(file.root, file.path, folder, before, after?.let(::digest))
                 }.onFailure {
                     blocked.add(file.label)
                     error.addSuppressed(it)
@@ -166,12 +169,12 @@ internal class WorkspaceTransaction(private val directory: File, private val act
     }
 
     companion object {
+        private const val MAX_FILE = 16_777_216
         private const val MAGIC = 0x50445431
         private fun digest(bytes: ByteArray) = MessageDigest.getInstance("SHA-256").digest(bytes)
         private fun identity(root: WorkspaceStorage) = digest(root.instructionIdentity().toByteArray()).gitHex()
 
-        private fun matches(root: WorkspaceStorage, path: String, folder: Boolean, expected: ByteArray?,
-                            partial: ByteArray? = null): Boolean {
+        private fun matches(root: WorkspaceStorage, path: String, folder: Boolean, expected: ByteArray?): Boolean {
             if (expected == null) return !root.exists(path)
             if (folder) {
                 if (root is DocumentWorkspaceStorage) return root.isFolder(path)
@@ -195,25 +198,21 @@ internal class WorkspaceTransaction(private val directory: File, private val act
                     val count = input.read(buffer)
                     if (count < 0) break
                     total += count
-                    if (total > 16_777_216) return false
+                    if (total > MAX_FILE) return false
                     hash.update(buffer, 0, count)
                 }
             }
-            val actual = hash.digest()
-            if (actual.contentEquals(expected)) return true
-            // A provider can truncate a write or fail part-way through. A
-            // different file must survive, even when the provider threw.
-            if (partial == null || total >= partial.size) return false
-            hash.update(partial, 0, total)
-            return hash.digest().contentEquals(actual)
+            // A short or empty file might have been saved by another program.
+            // A common prefix never proves that we own the current bytes.
+            return hash.digest().contentEquals(expected)
         }
 
         private fun restore(root: WorkspaceStorage, path: String, folder: Boolean, before: ByteArray?,
-                            expected: ByteArray?, partial: ByteArray? = null) {
+                            expected: ByteArray?) {
             if (!folder && (root is DocumentWorkspaceStorage && root.isFolder(path) ||
                 root is LocalHomeStorage && root.isFolder(path))) throw Changed(path)
             if (matches(root, path, folder, before?.let(::digest))) return
-            if (!matches(root, path, folder, expected, partial)) throw Changed(path)
+            if (!matches(root, path, folder, expected)) throw Changed(path)
             if (folder) {
                 if (before == null) {
                     if (root.listFolder(path).isNotEmpty()) throw Changed(path)
@@ -267,7 +266,7 @@ internal class WorkspaceTransaction(private val directory: File, private val act
                         workspacePath(path)
                         val folder = input.readBoolean()
                         val size = input.readInt()
-                        require(size in -1..16_777_216)
+                        require(size in -1..MAX_FILE)
                         total += maxOf(0, size)
                         require(total <= 33_554_432)
                         val before = if (size < 0) null else ByteArray(size).also { input.readFully(it) }

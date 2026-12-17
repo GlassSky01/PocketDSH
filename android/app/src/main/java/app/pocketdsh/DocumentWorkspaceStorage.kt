@@ -392,15 +392,12 @@ internal class DocumentWorkspaceStorage(
                 ?: "application/octet-stream"
             DocumentsContract.createDocument(resolver, uri(parent.id), mime, name) ?: error("Could not create the document.")
         }
-        try {
-            if (previous == null) {
-                check(entries(target).singleOrNull()?.name == name) { "The storage provider changed the file name." }
-            }
-            val output = resolver.openOutputStream(target, "wt") ?: error("Could not open the destination.")
-            output.use(writer)
-        } catch (error: Exception) {
-            if (previous == null) runCatching { DocumentsContract.deleteDocument(resolver, target) }
-            throw error
+        if (previous == null) {
+            check(entries(target).singleOrNull()?.name == name) { "The storage provider changed the file name." }
         }
+        // The transaction owns cleanup. A failed open, write or close gives us
+        // no guarantee that a new document still contains only our own data.
+        val output = resolver.openOutputStream(target, "wt") ?: error("Could not open the destination.")
+        output.use(writer)
     }
 }

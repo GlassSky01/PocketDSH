@@ -74,20 +74,17 @@ internal class JustBashVerification(private val test: Instrumentation) : AutoClo
                 execute(broken, path, "echo early > note.md; echo later > late.txt", "workspace-write")
             }.exceptionOrNull()
             check(failed && WorkspaceFiles.readText(storage, path) == original)
-            if (different) {
-                check(partial?.message?.contains("rollback incomplete") == true) { "Expected conflict: $partial" }
-                check(WorkspaceFiles.readText(storage, late) == "x")
-                var kept = false
-                WorkspaceTransaction.recover(context.fileTransactions, storage, null, true) {
-                    check(it.path == late && !kept && it.previousBytes == null)
-                    kept = true
-                    true
-                }
-                check(kept && WorkspaceFiles.readText(storage, late) == "x")
-                storage.deleteFile(late)
-            } else {
-                check(partial?.message == "Simulated partial provider write") { "Expected short write: $partial" }
+            val saved = if (different) "x" else "l"
+            check(partial?.message?.contains("rollback incomplete") == true) { "Expected conflict: $partial" }
+            check(WorkspaceFiles.readText(storage, late) == saved)
+            var kept = false
+            WorkspaceTransaction.recover(context.fileTransactions, storage, null, true) {
+                check(it.path == late && !kept && it.previousBytes == null)
+                kept = true
+                true
             }
+            check(kept && WorkspaceFiles.readText(storage, late) == saved)
+            storage.deleteFile(late)
             check(!storage.exists(late))
         }
         measure(storage, "repository operations") { verifyGit(storage, path, parent) }
