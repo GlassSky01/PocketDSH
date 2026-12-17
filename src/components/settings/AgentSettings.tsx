@@ -64,7 +64,7 @@ export const AgentSettings = () => {
                 <div className={styles.rowHead}>
                   <div className={styles.rowIdentity}>
                     <strong>{server.name}</strong>
-                    <small>{status[server.id]?.state === 'connected'
+                    <small>{server.transport === 'stdio' ? 'stdio' : 'HTTPS'} · {status[server.id]?.state === 'connected'
                       ? t('mcpConnected') + ' · ' + status[server.id].count
                       : t(!status[server.id] ? 'mcpIdle' : status[server.id].state === 'offline' ? 'mcpOffline'
                         : status[server.id].state === 'connecting' ? 'mcpConnecting' : 'mcpRetrying')}</small>
@@ -210,8 +210,13 @@ const McpEditor = ({ server, onClose }: { server?: McpServer; onClose: () => voi
   const t = useTranslate()
   const workspaces = useWorkspaceSettings((state) => state.custom)
   const [name, setName] = useState(server?.name ?? '')
-  const [url, setUrl] = useState(server?.url ?? '')
-  const [token, setToken] = useState(server ? getMcpToken(server.id) : '')
+  const [transport, setTransport] = useState(server?.transport ?? 'http')
+  const [url, setUrl] = useState(server?.transport === 'stdio' ? '' : server?.url ?? '')
+  const [token, setToken] = useState(server && server.transport !== 'stdio' ? getMcpToken(server.id) : '')
+  const [command, setCommand] = useState(server?.transport === 'stdio' ? server.command : '')
+  const [args, setArgs] = useState<string[]>(server?.transport === 'stdio' ? server.args : [])
+  const [trusted, setTrusted] = useState(server?.transport === 'stdio' && server.trusted)
+  const updateArgs = (value: string[]) => {setArgs(value); setTrusted(false)}
   const [scope, setScope] = useState(server?.workspace ?? '')
   const [saving, setSaving] = useState(false)
   const [invalid, setInvalid] = useState(false)
@@ -224,7 +229,10 @@ const McpEditor = ({ server, onClose }: { server?: McpServer; onClose: () => voi
       setSaving(true)
       setInvalid(false)
       try {
-        if (await saveMcpServer({ name, url, workspace: scope || undefined }, token.trim(), server?.id)) {
+        const identity = { name, workspace: scope || undefined }
+        const config = transport === 'stdio' ? { ...identity, transport, command, args, trusted }
+          : { ...identity, transport, url }
+        if (await saveMcpServer(config, token.trim(), server?.id)) {
           onClose()
         } else {
           setInvalid(true)
@@ -240,36 +248,79 @@ const McpEditor = ({ server, onClose }: { server?: McpServer; onClose: () => voi
         <input value={name} onChange={(event) => setName(event.target.value)} required maxLength={20} />
       </label>
       <label className={styles.field}>
-        <span>{t('agentMcpUrl')}</span>
-        <input type="url" value={url} onChange={(event) => {
-          const value = event.target.value
-          setUrl(value)
-          if (server && token === getMcpToken(server.id)) {
-            try {
-              if (new URL(value).origin !== new URL(server.url).origin) {
-                setToken('')
+        <span>{t('agentMcpTransport')}</span>
+        <select value={transport} onChange={(event) => {
+          setTransport(event.target.value === 'stdio' ? 'stdio' : 'http')
+          setToken('')
+          setTrusted(false)
+          setInvalid(false)
+        }}>
+          <option value="http">Streamable HTTP (HTTPS)</option>
+          <option value="stdio">{t('agentMcpLocal')}</option>
+        </select>
+      </label>
+      {transport === 'stdio' ? <>
+        <label className={styles.field}>
+          <span>{t('agentMcpProgram')}</span>
+          <input value={command} maxLength={4096} required autoComplete="off" spellCheck={false}
+            placeholder="/system/bin/…" onChange={(event) => {
+              setCommand(event.target.value)
+              setTrusted(false)
+            }} />
+        </label>
+        {args.map((arg, index) => (
+          <div key={index} className={styles.rowHead}>
+            <label className={styles.field}>
+              <span>{t('agentMcpArg')} {index + 1}</span>
+              <input value={arg} maxLength={16384} autoComplete="off" spellCheck={false} onChange={(event) =>
+                updateArgs(args.map((v, i) => i === index ? event.target.value : v))} />
+            </label>
+            <button type="button" className={styles.dangerButton}
+              onClick={() => updateArgs(args.filter((_, i) => i !== index))}>{t('delete')}</button>
+          </div>
+        ))}
+        <button type="button" className={styles.secondaryButton} onClick={() => updateArgs([...args, ''])}
+          disabled={args.length >= 64}>{t('agentMcpAddArg')}</button>
+        <label className={styles.presetChoice}>
+          <input type="checkbox" required checked={trusted} onChange={(event) => setTrusted(event.target.checked)} />
+          {t('agentMcpTrust')}
+        </label>
+      </> : <>
+        <label className={styles.field}>
+          <span>{t('agentMcpUrl')}</span>
+          <input type="url" value={url} onChange={(event) => {
+            const value = event.target.value
+            setUrl(value)
+            if (server && server.transport !== 'stdio' && token === getMcpToken(server.id)) {
+              try {
+                if (new URL(value).origin !== new URL(server.url).origin) {
+                  setToken('')
+                }
+              } catch {
+                // A partially entered URL is not saved.
               }
-            } catch {
-              // A partially entered URL is not saved.
             }
-          }
-        }} required maxLength={2048} />
-      </label>
-      <label className={styles.field}>
-        <span>{t('agentMcpToken')}</span>
-        <input type="password" autoComplete="off" value={token} maxLength={4096}
-          onChange={(event) => setToken(event.target.value)} />
-      </label>
+          }} required maxLength={2048} />
+        </label>
+        <label className={styles.field}>
+          <span>{t('agentMcpToken')}</span>
+          <input type="password" autoComplete="off" value={token} maxLength={4096}
+            onChange={(event) => setToken(event.target.value)} />
+        </label>
+      </>}
       <label className={styles.field}>
         <span>{t('agentMcpScope')}</span>
-        <select value={scope} onChange={(event) => setScope(event.target.value)}>
+        <select value={scope} onChange={(event) => {
+          setScope(event.target.value)
+          setTrusted(false)
+        }}>
           <option value="">{t('agentAllWorkspaces')}</option>
           {workspaces.map(({ id, name }) => <option key={id} value={id}>{name || id}</option>)}
           {scope && !workspaces.some(({ id }) => id === scope)
             ? <option value={scope}>{t('agentMissingWorkspace')}</option> : null}
         </select>
       </label>
-      {invalid ? <span role="alert">{t('agentInvalidMcp')}</span> : null}
+      {invalid ? <span role="alert">{t(transport === 'stdio' ? 'agentInvalidStdio' : 'agentInvalidMcp')}</span> : null}
       <div className={styles.rowActions}>
         <button type="submit" className={styles.primaryButton} disabled={saving}>{t('presetSave')}</button>
         <button type="button" className={styles.secondaryButton} onClick={onClose} disabled={saving}>{t('cancel')}</button>

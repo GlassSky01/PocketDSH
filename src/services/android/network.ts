@@ -41,7 +41,7 @@ export type AndroidFileTools = {
   skillUserText?: string
   searchTimeoutMs?: number
   sampleOverCapGlobResults?: boolean
-  mcpServers?: { id: string; name: string; url: string; token?: string }[]
+  mcpServers?: import('../agentSettings.js').McpRequestServer[]
   clock?: RequestClock
   runtimeContext?: { text: string; sections: unknown; retained: boolean }
 }

@@ -8,7 +8,7 @@ import java.util.concurrent.TimeUnit
 /** A lease belongs to one model loop. Idle leases retain no request or Activity callback. */
 internal object McpConnections {
     class Slot(val id: String, val scope: String, val config: String) {
-        var client: WorkspaceMcp? = null
+        @Volatile var client: WorkspaceMcp? = null
         var tools = emptyList<WorkspaceMcp.Tool>()
         var attempts = 0
         var retryAt = 0L
@@ -60,7 +60,7 @@ internal object McpConnections {
     fun reset(id: String? = null, scope: String? = null): JSONObject {
         for (slot in pool.filter { (id == null || it.id == id) && (scope == null || it.scope == scope) }) {
             slot.invalid = true
-            if (!slot.leased) retire(slot)
+            if (!slot.leased) retire(slot) else slot.client?.let { cleanup.execute { runCatching { it.close() } } }
         }
         return JSONObject()
     }
@@ -68,12 +68,15 @@ internal object McpConnections {
     @Synchronized
     fun status() = JSONObject().apply {
         for (slot in pool.filterNot { it.invalid }.sortedBy { it.leased }) {
-            put(slot.id, JSONObject().put("state", slot.state).put("count", slot.count))
+            val lost = slot.client?.disconnected == true
+            put(slot.id, JSONObject().put("state", if (lost) "retrying" else slot.state).put("count", if (lost) 0 else slot.count))
         }
     }
 }
 
-internal class WorkspaceMcpTools(private val scope: String = "") : AutoCloseable {
+internal class WorkspaceMcpTools(
+    private val scope: String = "", private val directory: java.io.File? = null
+) : AutoCloseable {
     private val clients = linkedMapOf<String, WorkspaceMcp>()
     private val tools = linkedMapOf<String, Pair<WorkspaceMcp, WorkspaceMcp.Tool>>()
     private val slots = linkedMapOf<String, McpConnections.Slot>()
@@ -91,9 +94,11 @@ internal class WorkspaceMcpTools(private val scope: String = "") : AutoCloseable
 
     private fun connect(slot: McpConnections.Slot) {
         slot.state = if (slot.attempts > 0) "reconnecting" else "connecting"
-        val client = WorkspaceMcp(JSONObject(slot.config), active)
+        val client = WorkspaceMcp(JSONObject(slot.config), active, directory)
         slot.client = client
+        check(!slot.invalid)
         slot.tools = client.initialize()
+        check(!slot.invalid)
     }
 
     fun refresh(force: Boolean = false) {

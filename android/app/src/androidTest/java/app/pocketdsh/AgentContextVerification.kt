@@ -150,6 +150,7 @@ internal fun verifyAgentContext(cache: File) {
                     check(url.host == "fixture.pocketdsh.test")
                     check(getRequestProperty("Authorization") == "Bearer fixture-mcp-token")
                     if (requestMethod == "DELETE") return 204
+                    if (requestMethod == "GET") return 405
                     val rpc = JSONObject(sent.toString(Charsets.UTF_8.name()))
                     val method = rpc.getString("method")
                     if (method != "initialize") {

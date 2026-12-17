@@ -42,6 +42,7 @@ class WorkspaceLockVerification : Instrumentation() {
     private var justBash = false
     private var gitScale = false
     private var gitReplay = false
+    private var mcp = false
     private var guests = false
     private var recoveryTest: String? = null
 
@@ -53,6 +54,7 @@ class WorkspaceLockVerification : Instrumentation() {
         shellIsolation = arguments?.getString("shellIsolation") == "true"
         gitScale = arguments?.getString("gitScale") == "true"
         recoveryTest = arguments?.getString("recovery")
+        mcp = arguments?.getString("mcp") == "true"
         guests = arguments?.getString("guests") == "true"
         gitReplay = arguments?.getString("gitReplay") == "true"
         justBash = arguments?.getString("justBash") == "true"
@@ -65,6 +67,8 @@ class WorkspaceLockVerification : Instrumentation() {
             val mode = sharedStorageMode
             if (recoveryTest != null) {
                 report.putString("stream", RecoveryVerification(this).run(checkNotNull(recoveryTest)))
+            } else if (mcp) {
+                report.putString("stream", verifyMcp(targetContext.cacheDir))
             } else if (guests) {
                 report.putString("stream", JustBashVerification(this).use { it.verifyGuests() })
             } else if (gitReplay) {

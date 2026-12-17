@@ -38,7 +38,8 @@ internal class WorkspaceAgent(
     private data class ToolCall(val id: String, val name: String, val args: JSONObject?)
 
     fun run(input: String, emit: (String) -> Unit): AgentResponse? =
-        WorkspaceMcpTools(options.optJSONObject("fileObservation")?.optString("session").orEmpty()).use {
+        WorkspaceMcpTools(options.optJSONObject("fileObservation")?.optString("session").orEmpty(),
+            File(journal.parentFile, "mcp-servers")).use {
             it.connect(options.optJSONArray("mcpServers"), ensureActive)
             run(input, emit, it)
         }

@@ -2,24 +2,25 @@ package app.pocketdsh
 
 import org.json.JSONArray
 import org.json.JSONObject
-import java.net.HttpURLConnection
-import java.net.URI
+import java.io.File
 
-/** A session-scoped Streamable HTTP MCP client. All network targets come from user settings. */
-internal class WorkspaceMcp(config: JSONObject, var ensureActive: () -> Unit) : AutoCloseable {
+/** Server endpoints and local argv come only from user settings. */
+internal class WorkspaceMcp(config: JSONObject, @Volatile var ensureActive: () -> Unit, private val directory: File? = null) : AutoCloseable {
     val name = config.getString("name").also { require(it.matches(Regex("[a-zA-Z0-9_-]{1,20}"))) }
-    private val endpoint = URI(config.getString("url")).also {
-        require(it.scheme == "https" && it.host != null && it.userInfo == null && it.fragment == null &&
-            it.host != "appassets.androidplatform.net")
-    }.toURL()
-    private val token = config.optString("token")
-    private var session: String? = null
+    private val local = when (config.optString("transport", "http")) {
+        "stdio" -> true
+        "http" -> false
+        else -> error("Unsupported MCP transport.")
+    }
+    private val http = if (local) null else McpHttp(config, ::receive) { disconnected = true }
+    private val command = if (local) JSONObject(config.toString()) else null
+    @Volatile private var stdio: McpStdio? = null
     private var protocol: String? = null
     private var requestId = 0
     private var hasTools = false
-    var dirty = false
+    @Volatile var dirty = false
         private set
-    var disconnected = false
+    @Volatile var disconnected = false
         private set
 
     var instructions = ""
@@ -31,18 +32,25 @@ internal class WorkspaceMcp(config: JSONObject, var ensureActive: () -> Unit) : 
     data class Result(val content: String, val isError: Boolean = false)
 
     fun initialize(): List<Tool> {
+        command?.let {
+            val cwd = File(checkNotNull(directory) { "Missing MCP working directory." }, name)
+            stdio = McpStdio(it, cwd, ::receive) { disconnected = true }
+        }
         val result = rpc("initialize", JSONObject().put("protocolVersion", "2025-11-25")
             .put("capabilities", JSONObject())
             .put("clientInfo", JSONObject().put("name", "PocketDSH").put("version", "0.1.4")))
         protocol = result.getString("protocolVersion").also {
             require(it in setOf("2025-11-25", "2025-06-18", "2025-03-26")) { "Unsupported MCP protocol version." }
         }
+        http?.protocol = protocol
         send(JSONObject().put("jsonrpc", "2.0").put("method", "notifications/initialized"), null)
         val capabilities = result.getJSONObject("capabilities")
         resources = capabilities.has("resources")
         instructions = utf8Prefix(result.optString("instructions").trim(), 32_768)
         hasTools = capabilities.has("tools")
-        return listTools()
+        val tools = listTools()
+        http?.listen()
+        return tools
     }
 
     fun listTools(): List<Tool> {
@@ -111,79 +119,41 @@ internal class WorkspaceMcp(config: JSONObject, var ensureActive: () -> Unit) : 
             disconnected = true
             throw error
         }
+        check(response.optString("jsonrpc") == "2.0") { "Invalid MCP response." }
         val error = response.optJSONObject("error")
         check(error == null) { utf8Prefix(error?.optString("message").orEmpty(), 2048) }
         return response.getJSONObject("result")
     }
 
-    private fun connect(method: String): HttpURLConnection = (endpoint.openConnection() as HttpURLConnection).apply {
-        requestMethod = method
-        instanceFollowRedirects = false
-        connectTimeout = 8_000
-        readTimeout = 15_000
-        setRequestProperty("Accept", "application/json, text/event-stream")
-        if (token.isNotBlank()) setRequestProperty("Authorization", "Bearer $token")
-        protocol?.let { setRequestProperty("MCP-Protocol-Version", it) }
-        session?.let { setRequestProperty("Mcp-Session-Id", it) }
+    private fun receive(event: JSONObject): JSONObject? {
+        val method = event.optString("method")
+        if (method == "notifications/tools/list_changed" || method == "notifications/resources/list_changed") dirty = true
+        if (!event.has("id")) return null
+        val answer = JSONObject().put("jsonrpc", "2.0").put("id", event.get("id"))
+        return if (method == "ping") answer.put("result", JSONObject()) else
+            answer.put("error", JSONObject().put("code", -32601).put("message", "Method not found"))
     }
 
     private fun send(payload: JSONObject, id: Int?): JSONObject? {
-        ensureActive()
-        val connection = connect("POST")
-        try {
-            connection.setRequestProperty("Content-Type", "application/json")
-            val bytes = payload.toString().toByteArray(Charsets.UTF_8)
-            connection.doOutput = true
-            connection.setFixedLengthStreamingMode(bytes.size)
-            connection.outputStream.use { it.write(bytes) }
-            val status = connection.responseCode
-            if (status == 404 && session != null) {
-                session = null
-                error("MCP session expired. No result received. Verify the operation before retrying.")
-            }
-            check(status in 200..299) { "MCP server $name returned HTTP $status." }
-            connection.getHeaderField("Mcp-Session-Id")?.let {
-                require(it.length <= 256 && it.all { char -> char.code in 33..126 })
-                session = it
-            }
-            if (id == null) return null
-            val isSse = connection.contentType.orEmpty().startsWith("text/event-stream", ignoreCase = true)
-            return connection.inputStream.bufferedReader(Charsets.UTF_8).use { reader ->
-                val body = StringBuilder()
-                val line = StringBuilder()
-                var count = 0
-                while (true) {
-                    ensureActive()
-                    val char = reader.read()
-                    if (char == -1) break
-                    check(++count <= 1_048_576) { "MCP response exceeds 1 Mi characters." }
-                    if (!isSse) body.append(char.toChar())
-                    else if (char == '\n'.code) {
-                        val field = line.toString().trimEnd('\r')
-                        line.clear()
-                        if (field.startsWith("data:")) body.append(field.removePrefix("data:").removePrefix(" ")).append('\n')
-                        if (field.isEmpty() && body.isNotEmpty()) {
-                            val event = JSONObject(body.toString())
-                            if (event.optString("method") == "notifications/tools/list_changed") dirty = true
-                            if (!event.has("method") && event.has("id") && event.optInt("id") == id) return@use event
-                            body.clear()
-                        }
-                    } else line.append(char.toChar())
-                }
-                JSONObject(body.toString()).also { check(it.has("id") && it.optInt("id") == id) { "MCP response ID mismatch." } }
-            }
-        } finally {
-            connection.disconnect()
+        check(!disconnected) { "MCP server is disconnected." }
+        return rpcWorkers.run(ensureActive, 30_000, {
+            disconnected = true
+            stdio?.close()
+            http?.cancel()
+        }) { active ->
+            val process = stdio
+            if (process != null) process.send(payload, id, active)
+            else checkNotNull(http).send(payload, id, active)
         }
     }
 
     override fun close() {
-        if (session == null) return
-        val connection = connect("DELETE").apply { connectTimeout = 2_000; readTimeout = 2_000 }
-        try {
-            connection.responseCode
-        } finally {
-            connection.disconnect()
-        }
+        disconnected = true
+        stdio?.close()
+        http?.close()
+    }
+
+    companion object {
+        private val rpcWorkers = ToolDeadline("mcp", "Too many MCP requests are still running.")
     }
 }

@@ -4,7 +4,12 @@ import { createId } from '../utils/id.js'
 import { callAndroid } from './android/bridge.js'
 import { defaultTimeContext, readTimeContextOptions, type TimeContextOptions } from './chat/timeContext.js'
 
-export type McpServer = { id: string; name: string; url: string; workspace?: string }
+type McpConfig = { name: string; workspace?: string } & (
+  | { transport?: 'http'; url: string }
+  | { transport: 'stdio'; command: string; args: string[]; trusted: boolean }
+)
+export type McpServer = McpConfig & { id: string }
+export type McpRequestServer = ReturnType<typeof getMcpServers>[number]
 export type FilePolicy = 'workspace-write' | 'ask' | 'read-only' | 'danger-full-access'
 type AgentSettings = {
   jobWake: boolean
@@ -25,12 +30,23 @@ const validInstructionDirectory = (path: string) => path === '.' || (path.length
   path.split('/').length <= 12 && path.split('/').every((part) =>
     part.trim() && part !== '.' && part !== '..' && !part.startsWith('.incoming-') && !/[\\\p{Cc}]/u.test(part)))
 
-const validServer = ({ name, url }: Pick<McpServer, 'name' | 'url'>) => {
+const validServer = (server: McpConfig) => {
+  if (typeof server.name !== 'string' || !/^[a-zA-Z0-9_-]{1,20}$/.test(server.name) ||
+    (server.workspace !== undefined && (typeof server.workspace !== 'string' || !server.workspace.trim()))) {
+    return false
+  }
+  if (server.transport === 'stdio') {
+    const { command, args, trusted } = server
+    return trusted === true && typeof command === 'string' && command.startsWith('/') &&
+      command.length <= 4096 && !/\p{Cc}/u.test(command) && Array.isArray(args) && args.length <= 64 &&
+      args.every((arg) => typeof arg === 'string' && !arg.includes('\0')) && JSON.stringify(args).length <= 16384
+  }
+  if (server.transport !== undefined && server.transport !== 'http') {return false}
   try {
-    const endpoint = new URL(url)
-    return /^[a-zA-Z0-9_-]{1,20}$/.test(name) && endpoint.protocol === 'https:' &&
-      !endpoint.username && !endpoint.password && !endpoint.hash &&
-      endpoint.hostname !== 'appassets.androidplatform.net'
+    if (typeof server.url !== 'string' || server.url.length > 2048) {return false}
+    const endpoint = new URL(server.url)
+    return endpoint.protocol === 'https:' && !endpoint.username && !endpoint.password && !endpoint.hash &&
+      endpoint.hostname.replace(/\.+$/, '') !== 'appassets.androidplatform.net'
   } catch {
     return false
   }
@@ -103,9 +119,14 @@ export const saveInstructionDirectory = async (workspace: string, path: string) 
 
 export const getMcpToken = (id: string) => readAndroidKey(`mcp:${id}`) ?? ''
 
-export const saveMcpServer = async (server: Omit<McpServer, 'id'>, token: string, id = createId()) => {
+export const saveMcpServer = async (server: McpConfig, token: string, id = createId()) => {
   const { servers } = useAgentSettings.getState()
-  const next = { ...server, name: server.name.trim(), url: server.url.trim(), id }
+  const base = { id, name: server.name.trim(), workspace: server.workspace }
+  const next: McpServer = server.transport === 'stdio'
+    ? { ...base, transport: 'stdio', command: server.command.trim(), args: [...server.args], trusted: server.trusted }
+    : { ...base, transport: 'http', url: server.url.trim() }
+  if (next.transport === 'stdio') {token = ''}
+  if (token.length > 4096 || /\p{Cc}/u.test(token)) {return false}
   if (!validServer(next) || servers.some((item) => item.id !== id && item.name === next.name)) {
     return false
   }
@@ -114,7 +135,8 @@ export const saveMcpServer = async (server: Omit<McpServer, 'id'>, token: string
     return false
   }
   const previous = getMcpToken(id)
-  if (existing && new URL(existing.url).origin !== new URL(next.url).origin && previous && token === previous) {
+  if (existing && next.transport !== 'stdio' && previous && token === previous &&
+    (existing.transport === 'stdio' || new URL(existing.url).origin !== new URL(next.url).origin)) {
     return false
   }
   if (token !== previous) {
@@ -153,4 +175,9 @@ export const removeMcpServer = async (id: string) => {
 
 export const getMcpServers = (workspace?: string) => useAgentSettings.getState().servers
   .filter((server) => !server.workspace || server.workspace === workspace)
-  .map(({ id, name, url }) => ({ id, name, url, token: getMcpToken(id) || undefined }))
+  .map((server) => {
+    const { id, name } = server
+    return server.transport === 'stdio'
+      ? { id, name, transport: 'stdio' as const, command: server.command, args: [...server.args], trusted: server.trusted }
+      : { id, name, transport: 'http' as const, url: server.url, token: getMcpToken(id) || undefined }
+  })
