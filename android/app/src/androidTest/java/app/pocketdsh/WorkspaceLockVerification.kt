@@ -134,22 +134,25 @@ class WorkspaceLockVerification : Instrumentation() {
     private fun verifySharedStorage(granted: Boolean) {
         val id = UUID.randomUUID().toString()
         val name = "PocketDSH-$id.log"
-        val relative = "Download/$name"
+        val folder = "Download/PocketDSH-$id"
+        val relative = "$folder/$name"
         val fixture = "sample failure $id"
         val storage = SharedStorageFiles {}
         check(SharedStorageFiles.isGranted() == granted) { "Configure MANAGE_EXTERNAL_STORAGE before running this test." }
         if (!granted) {
-            check(runCatching { storage.search(name, "Download", "name") }.isFailure)
+            check(runCatching { storage.search(name, folder, "name") }.isFailure)
             check(runCatching { storage.readText(relative) }.isFailure)
             return
         }
         @Suppress("DEPRECATION")
-        val file = File(Environment.getExternalStorageDirectory(), relative)
+        val root = File(Environment.getExternalStorageDirectory(), folder)
+        check(root.mkdir())
+        val file = File(root, name)
         try {
             file.writeText(fixture)
-            val names = storage.search(name, "Download", "name")
+            val names = storage.search(name, folder, "name")
             check(names.contains(relative)) { "Search result: $names" }
-            check(storage.search(fixture, "Download", "text").contains(relative))
+            check(storage.search(fixture, folder, "text").contains(relative))
             check(storage.readText(relative) == fixture)
             check(runCatching { storage.readText("/sdcard/$relative") }.isFailure)
             check(runCatching { storage.readText("Download/../$relative") }.isFailure)
@@ -162,7 +165,7 @@ class WorkspaceLockVerification : Instrumentation() {
             }
             val request = JSONObject().put("id", id).put("url", "https://fixture.pocketdsh.test/messages")
                 .put("method", "POST").put("headers", JSONObject())
-                .put("workspace", JSONObject().put("openAI", false).put("sharedStorage", true))
+                .put("workspace", JSONObject().put("openAI", false).put("sharedStorage", true).put("filePolicy", "read-only"))
                 .put("body", """{"messages":[{"role":"user","content":"Find the test log in Download."}]}""")
             StreamRequests.start(targetContext, request)
             var offset = 0L
@@ -180,6 +183,7 @@ class WorkspaceLockVerification : Instrumentation() {
         } finally {
             StreamRequests.release(id)
             file.delete()
+            root.delete()
             File(targetContext.filesDir, "workspace-runs/$id.jsonl").delete()
         }
     }
@@ -197,26 +201,33 @@ class WorkspaceLockVerification : Instrumentation() {
                 val input = JSONObject(body.toString(Charsets.UTF_8.name()))
                 val definitions = input.getJSONArray("tools")
                 check(input.getBoolean("stream"))
-                check((0 until definitions.length()).map { definitions.getJSONObject(it).getString("name") } ==
-                    listOf("search_shared_files", "read_shared_file"))
-                val messages = input.getJSONArray("messages")
-                fun result() = messages.getJSONObject(messages.length() - 1)
-                    .getJSONArray("content").getJSONObject(0).getString("content")
+                // An authorized global directory, goals and skills are independent
+                // of shared storage. Assert the exact shared surface and read policy.
+                val names = definitions.objects().map { it.getString("name") }
+                check(names.filter { "shared" in it }.sorted() == listOf("read_shared_file", "search_shared_files"))
+                check(names.none { it in setOf("write", "edit", "apply_patch", "delete_workspace_file",
+                    "delete_workspace_folder", "move_workspace_folder", "create_workspace_folder",
+                    "rename_workspace_folder", "android_shell", "get_workspace_location") })
+                val results = input.getJSONArray("messages").objects().flatMap {
+                    it.optJSONArray("content")?.objects().orEmpty()
+                }.filter { it.optString("type") == "tool_result" }
+                fun result(id: String) = results.single { it.getString("tool_use_id") == id }
+                    .also { check(!it.optBoolean("is_error")) }.getString("content")
                 fun tool(tool: String, args: JSONObject) =
                     JSONObject().put("type", "tool_use").put("id", tool).put("name", tool).put("input", args)
-                val block = when (messages.length()) {
-                    1 -> tool("search_shared_files", JSONObject().put("query", name).put("directory", "Download").put("mode", "name"))
-                    3 -> {
-                        check(result().contains(path))
+                val block = when (results.size) {
+                    0 -> tool("search_shared_files", JSONObject().put("query", name).put("directory", path.substringBeforeLast('/')).put("mode", "name"))
+                    1 -> {
+                        check(result("search_shared_files").contains(path))
                         tool("read_shared_file", JSONObject().put("path", path))
                     }
-                    5 -> {
-                        check(result() == fixture)
+                    2 -> {
+                        check(result("read_shared_file") == fixture)
                         JSONObject().put("type", "text").put("text", "Found and read the log")
                     }
                     else -> error("Unexpected shared storage tool loop")
                 }
-                val reason = if (messages.length() == 5) "end_turn" else "tool_use"
+                val reason = if (results.size == 2) "end_turn" else "tool_use"
                 val frames = listOf(
                     JSONObject().put("type", "content_block_start").put("index", 0).put("content_block", block),
                     JSONObject().put("type", "content_block_stop").put("index", 0),

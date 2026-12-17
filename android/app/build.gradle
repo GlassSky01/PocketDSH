@@ -20,6 +20,23 @@ android {
         testInstrumentationRunner 'app.pocketdsh.WorkspaceLockVerification'
     }
 
+    // Opt in from verify.ps1 so device tests never replace a normal install,
+    // borrow its credentials, or force-stop a user's active conversation.
+    if (project.hasProperty('verificationBuild')) {
+        buildTypes {
+            verification {
+                initWith debug
+                applicationIdSuffix '.verification'
+                matchingFallbacks = ['debug']
+            }
+        }
+        sourceSets.verification {
+            manifest.srcFile 'src/debug/AndroidManifest.xml'
+            java.srcDir 'src/debug/java'
+        }
+        testBuildType 'verification'
+    }
+
     compileOptions {
         sourceCompatibility JavaVersion.VERSION_17
         targetCompatibility JavaVersion.VERSION_17

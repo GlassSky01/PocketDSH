@@ -318,12 +318,26 @@ Android 11 及以上可在「设置 → 通用 → 共享存储」打开系统�
 
 普通回复和文件工具任务由前台服务接收或执行，锁屏期间服务与 WebView 独立运行。文件工具步骤记录在应用私有存储。Android 强制停止应用会结束正在运行的任务。
 
-连接测试设备后，可以验证 App 启动、数据保存和熄屏期间的文件工具任务。
+### 设备回归测试
+
+先按 Android 构建说明安装依赖，在项目根目录执行以下命令。将 `emulator-5582` 替换为 `adb devices` 里选定的测试设备序列号。设备需要已启动、解锁，测试文件选择器支持简体中文和英文。
 
 ```powershell
-.\gradlew.bat installDebug installDebugAndroidTest
-& "$env:ANDROID_HOME/platform-tools/adb.exe" shell am instrument -w app.pocketdsh.test/app.pocketdsh.WorkspaceLockVerification
+.\android\verify.ps1 -Serial emulator-5582
 ```
+
+[验证脚本](android/verify.ps1)只在指定设备上安装独立的 `PocketDSH Verify` 和配套测试包，应用 ID 为 `app.pocketdsh.verification`。测试不需要真实模型密钥。不要在验证版中放入个人会话或配置真实供应商。运行时会操作系统选目录界面、切换屏幕状态，向验证版授予通知权限，并强制停止验证版来测试恢复。全量检查可能耗时十几分钟。
+
+可按需加 `-Group` 只执行其中一组，也可用 `-Offline` 禁止 Gradle 联网，或在本次源码已经构建好验证包时用 `-SkipBuild` 复用它。
+
+| 分组 | 检查内容 |
+| --- | --- |
+| `Core` | 文件和网络超时、上下文、MCP、插件、会话通信、团队、工作流、定时规则、界面、隔离命令、离线解释器和本地 Git |
+| `Storage` | 使用 Documents 下的随机测试目录，验证系统文件提供方、锁屏执行、脚本和 Git 读写 |
+| `Recovery` | 锁屏通知、后台结果、等待审批和回答的并行请求、写入中断及进程重启后的恢复 |
+| `Shared` | 按验证版现有授权检查共享存储，不自动授予「管理所有文件」权限 |
+
+测试使用模拟服务和本地文件，定时任务使用模拟时钟且不创建实际闹钟。不同厂商的电量管理、云盘提供方和系统文件选择器仍需在目标设备上核对。
 
 ## 开发协作
 
