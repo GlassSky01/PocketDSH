@@ -16,6 +16,7 @@ export function workspace(request) {
   const loaded = new Map()
   const originals = new Map()
   const changed = new Set()
+  const directoryChanges = new Map()
   let failure
 
   async function list(dir) {
@@ -45,6 +46,38 @@ export function workspace(request) {
     await originals.get(path)
   }
 
+  function limit() {
+    if (changed.size + directoryChanges.size > 32) throw Error('Too many changes')
+  }
+
+  async function directory(path) {
+    if (!mapped(path) || roots.includes(path) || changed.has(path)) throw Error('Invalid directory change')
+    if (!directoryChanges.has(path)) {
+      directoryChanges.set(path, dirs.has(path))
+      limit()
+      await request('directory', path)
+    }
+  }
+
+  // Snapshot every affected entry before a tree mutation. Never delete an unseen child.
+  async function tree(path, dest) {
+    await directory(path)
+    await list(path)
+    if (dest) await directory(dest)
+    for (const leaf of await memory.readdir(path)) {
+      const src = path + '/' + leaf
+      const next = dest && dest + '/' + leaf
+      if (dirs.has(src)) await tree(src, next)
+      else {
+        for (const file of next ? [src, next] : [src]) {
+          changed.add(file)
+          limit()
+          await hydrate(file)
+        }
+      }
+    }
+  }
+
   async function prepare(method, args) {
     const paths = (method === 'cp' || method === 'mv' ? args.slice(0, 2) : args.slice(0, 1))
       .map(path => memory.resolvePath('/', path))
@@ -52,8 +85,20 @@ export function workspace(request) {
       if (mapped(path)) await list(listing.has(method) ? path : parent(path))
     }
     if (reading.has(method) && (method.startsWith('readFile') || await memory.exists(paths[0]))) await hydrate(paths[0])
-    if (blocked.has(method) || (method === 'mkdir' && mapped(paths[0]) && !dirs.has(paths[0]))) {
-      throw Error('Use file tools for directory or metadata changes')
+    const [src, dest] = paths
+    if (blocked.has(method)) throw Error('Metadata changes unavailable')
+    if (method === 'mkdir') {
+      if (!mapped(src)) throw Error('Outside granted folders')
+      for (let path = src; !dirs.has(path); path = parent(path)) await directory(path)
+      return
+    }
+    if ((method === 'rm' || method === 'mv') && dirs.has(src)) {
+      if (dest && (!dirs.has(parent(dest)) || await memory.exists(dest) ||
+          dest.startsWith(src + '/') || !roots.some(root => src.startsWith(root + '/') && dest.startsWith(root + '/')))) {
+        throw Error('Move to a new directory within one grant')
+      }
+      await tree(src, dest)
+      return
     }
     if (writing.has(method) || paths.length === 2) {
       for (const path of paths) {
@@ -62,7 +107,7 @@ export function workspace(request) {
       }
       if (method !== 'cp') changed.add(paths[0])
       if (paths.length === 2) changed.add(paths[1])
-      if (changed.size > 32) throw Error('Too many changes')
+      limit()
     }
   }
 
@@ -74,7 +119,16 @@ export function workspace(request) {
       return async (...args) => {
         try { await prepare(key, args) }
         catch (e) { failure = e; throw e }
-        return fn.apply(target, args)
+        const result = await fn.apply(target, args)
+        if (['mkdir', 'rm', 'mv'].includes(key)) {
+          for (const path of directoryChanges.keys()) {
+            if (await memory.exists(path)) {
+              dirs.add(path)
+              loaded.set(path, Promise.resolve())
+            } else dirs.delete(path)
+          }
+        }
+        return result
       }
     },
   })
@@ -83,6 +137,10 @@ export function workspace(request) {
     async changes() {
       if (failure) throw failure
       const edits = []
+      for (const [path, before] of directoryChanges) {
+        const directory = dirs.has(path)
+        if (before !== directory) edits.push({ path, directory })
+      }
       for (const path of changed) {
         const text = await memory.exists(path) ? await memory.readFile(path, 'utf8') : null
         if (text !== await originals.get(path)) edits.push({ path, text })

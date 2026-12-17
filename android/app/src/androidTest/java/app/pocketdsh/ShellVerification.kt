@@ -100,6 +100,11 @@ internal fun verifyShell(cache: File) {
                 JSONObject().put("job_id", id).put("wait", true).put("timeout_ms", timeout)) {}
             check(runCatching { shell.run("echo blocked", {}, background = true) { false } }.isFailure)
             check(ShellJobs.call("jobs", "job_list", JSONObject()) {} == "(no background jobs)")
+            val spilled = launch("i=0; while [ \$i -lt 3000 ]; do echo 12345678901234567890123456789012345678901234567890; i=\$((i+1)); done")
+            val full = read(spilled, 15000)
+            check(full == "12345678901234567890123456789012345678901234567890\n".repeat(3000).trimEnd() + suffix) { full.takeLast(150) }
+            check(ShellJobs.inspect("jobs", spilled).getBoolean("gap"))
+            check(read(spilled).startsWith("(no new output)"))
             val first = launch("printf out; printf err >&2; exit 3")
             check(first in ShellJobs.call("jobs", "job_list", JSONObject()) {})
             check(runCatching { ShellJobs.call("other", "job_kill", JSONObject().put("job_id", first)) {} }.isFailure)

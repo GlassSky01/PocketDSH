@@ -4,7 +4,7 @@ import { workspace } from './workspace.mjs'
 
 const create = options => new Bash({
   ...options,
-  commands: ['echo', 'printf', 'cat', 'cp', 'mv', 'grep', 'sed', 'sort', 'wc', 'head', 'tail', 'ls', 'rm', 'awk', 'tr', 'cut', 'uniq', 'find', 'diff'],
+  commands: ['mkdir', 'rmdir', 'echo', 'printf', 'cat', 'cp', 'mv', 'grep', 'sed', 'sort', 'wc', 'head', 'tail', 'ls', 'rm', 'awk', 'tr', 'cut', 'uniq', 'find', 'diff'],
   executionLimits: { maxFileSystemBytes: 2097152, maxLoopIterations: 500, maxCommandCount: 3000,
     maxCallDepth: 20, maxOutputSize: 65536, maxStringLength: 262144, maxArrayElements: 4096,
     maxBraceExpansionResults: 512, maxFileDescriptors: 64, maxHeredocSize: 65536,
@@ -23,10 +23,21 @@ function request(op, path) {
 
 async function run({ command, files, cwd = '/work', env = {} }) {
   const drive = files ? null : workspace(request)
-  const sh = create({ cwd, env: { ...env, HOME: '/home/user' }, ...(drive ? { fs: drive.fs } : { files }) })
-  const { exitCode, stdout, stderr } = await sh.exec(command)
+  let state
+  const name = 'pdsh_state_' + crypto.randomUUID().replaceAll('-', '')
+  const capture = { name, execute: async (_, ctx) => {
+    const exported = Object.entries(ctx.exportedEnv ?? {}).filter(([key, value]) =>
+      !['PWD', 'OLDPWD', 'HOME'].includes(key) &&
+      (key !== 'PATH' || key in env || value !== '/usr/bin:/bin'))
+    state = { cwd: ctx.cwd, env: Object.fromEntries(exported) }
+    return { stdout: '', stderr: '', exitCode: 0 }
+  } }
+  const sh = create({ cwd, env: { ...env, HOME: '/home/user' }, customCommands: [capture],
+    ...(drive ? { fs: drive.fs } : { files }) })
+  const { exitCode, stdout, stderr } = await sh.exec(drive
+    ? command + '\ncase $? in 0) ' + name + ';; *) exit "$?";; esac' : command)
   const changes = drive && exitCode === 0 ? await drive.changes() : []
-  return { exitCode, stdout, stderr, changes }
+  return { exitCode, stdout, stderr, changes, state }
 }
 
 self.onmessage = async ({ data }) => {

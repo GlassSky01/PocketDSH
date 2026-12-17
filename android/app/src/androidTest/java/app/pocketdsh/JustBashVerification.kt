@@ -34,6 +34,14 @@ internal class JustBashVerification(private val test: Instrumentation) : AutoClo
         execute(storage, path, cmd, "ask") { true }
         check(WorkspaceFiles.readText(storage, path) == original + "verified\n")
         WorkspaceFiles.writeText(storage, path, original)
+        execute(storage, path, "mkdir -p example/inner; echo content > example/inner/a.txt", "workspace-write")
+        execute(storage, path, "mv example renamed", "workspace-write")
+        val parent = path.substringBeforeLast('/', "").let { if (it.isEmpty()) "" else "$it/" }
+        check(WorkspaceFiles.readText(storage, parent + "renamed/inner/a.txt") == "content\n")
+        check(runCatching { execute(storage, path, "rm -r renamed", "ask") { false } }.isFailure)
+        check(storage.exists(parent + "renamed/inner/a.txt"))
+        execute(storage, path, "rm -r renamed", "workspace-write")
+        check(!storage.exists(parent + "renamed"))
     }
 
     private fun verifyDispatch(dir: File, storage: WorkspaceStorage) {
@@ -69,6 +77,28 @@ internal class JustBashVerification(private val test: Instrumentation) : AutoClo
             val output = ShellJobs.call(session, "job_output", JSONObject().put("job_id", job).put("wait", true)) {}
             check(report.readText() == "updated\n" && "completed" in output) { output }
             check(reviews == 1)
+            args.remove("run_in_background")
+            args.put("command", "if true; then cd nested; export PERSIST=kept; LOCAL=private; fi")
+            check(!dispatch("read-only").isError)
+            args.put("command", "pwd; echo \$PERSIST")
+            check(dispatch("read-only").content.trim() == "nested\nkept")
+            args.put("command", "if true; then cd ..; unset PERSIST; fi")
+            check(!dispatch("read-only").isError)
+            args.put("command", "pwd")
+            check(dispatch("read-only").content.trim() == ".")
+            for (name in listOf("LOCAL", "PERSIST")) {
+                args.put("command", "echo \$$name")
+                check(runCatching { dispatch("read-only") }.exceptionOrNull()?.message?.contains("Undefined variable") == true)
+            }
+            args.put("timeoutMs", 1).put("command", "if true; then echo once >> report.txt; cd nested; fi")
+            val promoted = dispatch("workspace-write").content
+            check("moved to background job" in promoted) { promoted }
+            val id = promoted.substringAfter("background job ").removeSuffix("]")
+            val finished = ShellJobs.call(session, "job_output", JSONObject().put("job_id", id).put("wait", true)) {}
+            check("completed" in finished && report.readText() == "updated\nonce\n") { finished }
+            args.remove("timeoutMs")
+            args.put("command", "pwd")
+            check(dispatch("read-only").content.trim() == ".")
         } finally {
             source.delete()
             renamed.delete()

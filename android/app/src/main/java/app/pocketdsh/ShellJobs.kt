@@ -13,6 +13,7 @@ private typealias PromotedCommand = (() -> Unit, (String) -> Unit) -> Int
 
 /** Only processes launched here can be controlled. Session IDs never come from tool arguments. */
 internal object ShellJobs {
+    init { ShellOutput.expire() }
     private val jobs = linkedMapOf<String, Job>()
     val controls = setOf("job_list", "job_output", "job_kill")
     @Volatile var onFinished: (() -> Unit)? = null
@@ -37,7 +38,7 @@ internal object ShellJobs {
             (if (policy == FULL_ACCESS) "Full app access. Native Android sh, no approval. Foreground retains cd and exports until moved to background. On timeout the same process becomes a job and the next command starts a fresh terminal. Current directory: " +
                 JSONObject.quote(cwd) + ". Use file tools for SAF. "
             else "Isolated text commands, no network. Use relative workspace paths or ~/.dsh/. 128 KiB per stage, 60s per call. cd and export persist per session. Background gets a snapshot. " +
-                "Bash loops, functions, heredocs, substitutions and conditions automatically use a disposable script workspace. Use /work for the workspace and ~/.dsh for global files. Script changes to cd and exports do not persist. Text changes are saved only on success, up to 32 files in existing directories. Run scripts requiring approval in foreground. Simple commands support pwd, cd, export, unset, ls -la, find -name/-type, tree, echo, cat, grep (-r uses workspace search), wc, sort, uniq, cut, tr, awk print fields, diff, head/tail -n, simple sed s/old/new/g, pipes, &&, ||, ; and last-component * or ? inputs. " +
+                "Bash loops, functions, heredocs, substitutions and conditions automatically use a disposable script workspace. Use /work for the workspace and ~/.dsh for global files. Successful foreground scripts retain cd and exports. Up to 32 text file and directory changes including mkdir, mv, rmdir and rm -r are saved on success. Run scripts requiring approval in foreground. Simple commands support pwd, cd, export, unset, ls -la, find -name/-type, tree, echo, cat, grep (-r uses workspace search), wc, sort, uniq, cut, tr, awk print fields, diff, head/tail -n, simple sed s/old/new/g, pipes, &&, ||, ; and last-component * or ? inputs. " +
                 when (policy) {
                     "read-only" -> "Strict read-only. No writes or escalation."
                     "workspace-write" -> "Use mkdir, touch (create), cp, mv, rm (one text file), >, >> or sed -i within granted folders without approval."
@@ -50,8 +51,8 @@ internal object ShellJobs {
                 "sandbox_permissions":{"type":"string","enum":["workspace-write","danger-full-access"],"description":"Pair with justification."},
                 "justification":{"type":"string","minLength":1,"description":"Explain why this command requires the requested permissions."},
                 "command":{"type":"string"},"run_in_background":{"type":"boolean","description":"Return a job id immediately. Maximum runtime 30 minutes."}}}""").apply {
-                if (policy == FULL_ACCESS) getJSONObject("properties").put("timeoutMs", JSONObject()
-                    .put("type", "number").put("description", "Foreground wait before automatic background promotion, default 120000 ms, capped at 600000 ms."))
+                if (policy in setOf(FULL_ACCESS, "read-only", "workspace-write")) getJSONObject("properties").put("timeoutMs", JSONObject()
+                    .put("type", "number").put("description", "Foreground wait before automatic background promotion, default 120000 ms native or 15000 ms restricted, capped at 600000 ms. Execution limits still apply."))
                 if (policy == "read-only" || policy == FULL_ACCESS) {
                     getJSONObject("properties").remove("sandbox_permissions")
                     getJSONObject("properties").remove("justification")
@@ -74,6 +75,7 @@ internal object ShellJobs {
         jobs.entries.removeAll { (_, job) ->
             if (session != null && job.owner != session) false else {
                 job.stop(null)
+                job.discard()
                 true
             }
         }
@@ -102,7 +104,7 @@ internal object ShellJobs {
                          work: ((() -> Unit) -> WorkspaceMcp.Result)?, child: Process?, changes: JSONArray = JSONArray(),
                          early: String = "", promoted: PromotedCommand? = null): String {
         check(jobs.values.count { it.live } < 4) { "Four jobs already running. Collect or stop one first." }
-        if (jobs.size >= 32) jobs.remove(jobs.values.first { !it.live }.id)
+        if (jobs.size >= 32) jobs.remove(jobs.values.first { !it.live }.id)?.discard()
         val job = Job(owner, command, child, reply, work, changes)
         jobs[job.id] = job
         try {
@@ -191,11 +193,11 @@ internal object ShellJobs {
         @Volatile private var status = "running"
         private var detail = ""
         private var pending = false
-        private val stdout = StringBuilder()
-        private val stderr = StringBuilder()
+        private val stdout = ShellOutput()
+        private val stderr = ShellOutput()
         private var dropped = false
 
-        private fun pump(input: InputStream, target: StringBuilder) = thread(isDaemon = true, name = "job-stream") {
+        private fun pump(input: InputStream, target: ShellOutput) = thread(isDaemon = true, name = "job-stream") {
             try {
                 input.bufferedReader().use { reader ->
                     val buffer = CharArray(4096)
@@ -210,7 +212,7 @@ internal object ShellJobs {
             }
         }
 
-        @Synchronized private fun append(text: String, target: StringBuilder?): Boolean {
+        @Synchronized private fun append(text: String, target: ShellOutput?): Boolean {
             if (status != "running") return false
             if (text.isEmpty()) return true
             // Panel history is independent of the model's consuming cursor.
@@ -222,11 +224,6 @@ internal object ShellJobs {
                 gap = true
             }
             target?.append(text)
-            if (target != null && target.length > 131072) {
-                target.delete(0, target.length - 114688)
-                if (target.first().isLowSurrogate()) target.deleteCharAt(0)
-                dropped = true
-            }
             return true
         }
 
@@ -298,20 +295,22 @@ internal object ShellJobs {
         }
 
         private fun body() = buildString {
-            append(stdout)
-            if (stderr.isNotEmpty()) {
+            append(stdout.text())
+            if (!stderr.empty) {
                 if (isNotEmpty() && last() != '\n') append('\n')
-                append("[stderr]\n").append(stderr)
+                append("[stderr]\n").append(stderr.text())
             }
-            if (dropped) append("\n[some output was dropped from memory; full output: (unavailable)]")
+            if (dropped || stdout.dropped || stderr.dropped) append("\n[some output was dropped from memory; full output: (unavailable)]")
         }.removeSuffix("\n")
 
         private fun consume() {
             pending = false
-            stdout.clear()
-            stderr.clear()
+            stdout.close()
+            stderr.close()
             dropped = false
         }
+
+        @Synchronized fun discard() = consume()
 
         @Synchronized fun read(): String {
             val text = body().ifEmpty { "(no new output)" }
@@ -329,7 +328,7 @@ internal object ShellJobs {
             takeChanges()?.let(onChanges)
             pending = false
             val head = "background job $id (android_shell: $label) finished " + line()
-            if (!dropped && stdout.length + stderr.length <= 2048) {
+            if (!dropped && !stdout.dropped && !stderr.dropped && stdout.length + stderr.length <= 2048) {
                 val output = body()
                 val notice = head + if (output.isEmpty()) ". No new output." else ". Output:\n$output"
                 if (notice.toByteArray().size <= 2048) {
