@@ -25,6 +25,7 @@ internal class ScriptSnapshot(
         val input = JSONObject().put("command", command).put("cwd", cwd).put("env", JSONObject(state.env))
         var total = 0
         var traffic = 0L
+        var gitBytes = 0
         val result = ScriptWorker(context, active).execute(input) { op, key ->
             active()
             val root = when {
@@ -46,6 +47,25 @@ internal class ScriptSnapshot(
                     require(entries.sumOf { it.length } <= 131072) { "[limit] Directory listing too large." }
                     JSONArray(entries)
                 }
+                "gitRead" -> {
+                    require(relative.isNotEmpty())
+                    val file = files.resolve(name)
+                    val data = java.io.ByteArrayOutputStream()
+                    file.root.open(file.path).use { stream ->
+                        val buffer = ByteArray(8192)
+                        while (true) {
+                            active()
+                            val count = stream.read(buffer)
+                            if (count < 0) break
+                            gitBytes += count
+                            require(data.size() + count <= 1048576 && gitBytes <= 4194304) {
+                                "[limit] Git input exceeds 1 MiB per file or 4 MiB total."
+                            }
+                            data.write(buffer, 0, count)
+                        }
+                    }
+                    android.util.Base64.encodeToString(data.toByteArray(), android.util.Base64.NO_WRAP)
+                }
                 "read", "directory" -> {
                     require(relative.isNotEmpty() && targets.size < 256)
                     require(targets.keys.none { it != key && it.equals(key, true) }) { "Ambiguous paths." }
@@ -65,7 +85,7 @@ internal class ScriptSnapshot(
                 }
                 else -> error("$denied Unknown file request.")
             }
-            traffic += response.toString().toByteArray().size
+            if (op != "gitRead") traffic += response.toString().toByteArray().size
             require(traffic <= 1048576) { "[limit] Script file messages exceed 1 MiB." }
             response
         }

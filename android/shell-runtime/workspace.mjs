@@ -134,6 +134,7 @@ export function workspace(request) {
   })
   return {
     fs,
+    dirty: () => changed.size > 0 || directoryChanges.size > 0,
     async changes() {
       if (failure) throw failure
       const edits = []

@@ -346,7 +346,7 @@ internal class AndroidShell(
 
     companion object {
         private val directorySyntax = Regex("""(?:^|[;|&]\s*)\s*(?:rmdir\b|rm\s+-[a-zA-Z]*[rR])|^\s*mv\s""")
-        private val scriptSyntax = Regex("""(?m)(?:^|[;|&])\s*(?:(?:for|while|until|if|case|function|printf|read|test|true|false|exit|break|continue)\b|[a-zA-Z_]\w*(?:=|\s*\(\))|\[)|[\n`<]|\$\(|\$\{[^}]*[:#%/^]|\(\(""")
+        private val scriptSyntax = Regex("""(?m)(?:^|[;|&])\s*(?:(?:git|for|while|until|if|case|function|printf|read|test|true|false|exit|break|continue)\b|[a-zA-Z_]\w*(?:=|\s*\(\))|\[)|[\n`<]|\$\(|\$\{[^}]*[:#%/^]|\(\(""")
         private val filterWorkers = ToolDeadline("filter", "All isolated filter workers are busy.")
         private val restrictedWorkers = Executors.newFixedThreadPool(8) { task ->
             Thread(task, "PocketDSH-restricted").apply { isDaemon = true }

@@ -42,6 +42,44 @@ internal class JustBashVerification(private val test: Instrumentation) : AutoClo
         check(storage.exists(parent + "renamed/inner/a.txt"))
         execute(storage, path, "rm -r renamed", "workspace-write")
         check(!storage.exists(parent + "renamed"))
+        verifyGit(storage, path, parent)
+    }
+
+    private fun verifyGit(storage: WorkspaceStorage, path: String, parent: String) {
+        val meta = parent + ".git"
+        check(!storage.exists(meta))
+        check(storage.createFolder(meta) == meta)
+        try {
+            fun objectId(type: String, value: String): String {
+                val data = value.toByteArray()
+                val bytes = ("$type " + data.size + "\u0000").toByteArray() + data
+                val hash = java.security.MessageDigest.getInstance("SHA-1").digest(bytes)
+                    .joinToString("") { "%02x".format(it) }
+                val dir = "$meta/objects/" + hash.take(2)
+                if (!storage.exists(dir)) storage.createFolder(dir)
+                storage.write("$dir/" + hash.drop(2)) { output ->
+                    java.util.zip.DeflaterOutputStream(output).apply { write(bytes); finish() }
+                }
+                return hash
+            }
+            for (dir in listOf("objects", "refs", "refs/heads")) storage.createFolder("$meta/$dir")
+            val tree = objectId("tree", "")
+            val who = "Fixture <test@example.invalid> 1700000000 +0000"
+            val head = objectId("commit", "tree $tree\nauthor $who\ncommitter $who\n\ninitial\n")
+            WorkspaceFiles.writeText(storage, "$meta/HEAD", "ref: refs/heads/main\n")
+            WorkspaceFiles.writeText(storage, "$meta/refs/heads/main", "$head\n")
+            val summary = execute(storage, path, "git branch --show-current && git log --oneline -n 1", "read-only")
+            check(summary == "main\n" + head.take(7) + " initial\n") { summary }
+            val status = execute(storage, path, "git status --short", "read-only")
+            check("?? " + path.substringAfterLast('/') in status) { status }
+            val repo = AndroidShell.acquire(session, context.cacheDir, context)
+            val query = if (parent.isEmpty()) "git rev-parse HEAD" else "cd " + parent.trimEnd('/') + " && git rev-parse HEAD"
+            val result = repo.dispatch(JSONObject().put("command", query), "read-only", storage, null, "git-test",
+                {}, { error("Unexpected approval") }) { _, _, _ -> error("Unexpected mutation") }
+            check(result.content.trim() == head) { result.content }
+        } finally {
+            storage.deleteFolder(meta, true)
+        }
     }
 
     private fun verifyDispatch(dir: File, storage: WorkspaceStorage) {

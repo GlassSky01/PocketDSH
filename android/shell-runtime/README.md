@@ -10,6 +10,7 @@ Gradle 将 worker.mjs 及 just-bash 的许可证打包到应用 assets/shell。�
 
 ```powershell
 npm ci --prefix android/shell-runtime --ignore-scripts
+node --test android/shell-runtime/git.test.mjs android/shell-runtime/workspace.test.mjs
 Set-Location android
 .\gradlew.bat :app:assembleDebug :app:assembleDebugAndroidTest
 adb install -r app/build/outputs/apk/debug/app-debug.apk
@@ -19,6 +20,8 @@ adb shell am instrument -w -e justBash true -e workspaceOnly true app.pocketdsh.
 ```
 
 第一组用例覆盖解释器、读写权限、拒绝和批准、文件冲突、退出码、取消、通配符输入、新建输出、拒绝未声明输出及后台任务。审批采用回调模拟。第二组操作系统文件选择器，验证 SAF 工作区读写。以输出中的 PASS 判断测试成功。
+
+Git 对照测试需要开发机安装 Git。测试在临时仓库中比较对象打包前后的分支、提交、索引和文件状态。Android 用例在本地及 SAF 目录创建测试仓库并检查分支、历史、状态和 HEAD。Git 只读适配器不向解释器暴露设备文件路径，二进制读取使用独立的字节预算，查询不会刷新索引。
 
 ## 写入边界
 

@@ -1,3 +1,4 @@
+import { gitCommand } from './git.mjs'
 import { Bash } from 'just-bash/browser'
 
 import { workspace } from './workspace.mjs'
@@ -32,7 +33,7 @@ async function run({ command, files, cwd = '/work', env = {} }) {
     state = { cwd: ctx.cwd, env: Object.fromEntries(exported) }
     return { stdout: '', stderr: '', exitCode: 0 }
   } }
-  const sh = create({ cwd, env: { ...env, HOME: '/home/user' }, customCommands: [capture],
+  const sh = create({ cwd, env: { ...env, HOME: '/home/user' }, customCommands: drive ? [capture, gitCommand(request, drive.dirty)] : [capture],
     ...(drive ? { fs: drive.fs } : { files }) })
   const { exitCode, stdout, stderr } = await sh.exec(drive
     ? command + '\ncase $? in 0) ' + name + ';; *) exit "$?";; esac' : command)

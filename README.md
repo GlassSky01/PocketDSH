@@ -103,6 +103,20 @@ Android Shell 默认关闭。开启后，模型可通过 `android_shell` 执行�
 
 此通道要求支持多进程的 Android WebView。脚本在没有 Android 桥的 Web Worker 内运行，禁用网络和设备文件直接访问。解释器设置了执行限制，未提供操作系统级独立内存配额。失败不会自动提权。完全权限使用原生 sh，普通受限命令仍使用下方的 Kotlin 通道。
 
+### 只读 Git
+
+在受限模式下，`android_shell` 通过内置 isomorphic-git 读取当前授权目录中的仓库。支持本地目录和 SAF。无需在手机上安装 Git。完全权限模式继续使用设备原生 sh。
+
+| 命令 | 行为 |
+|---|---|
+| `git status --short` | 列出索引、工作树和未跟踪文件。省略参数也使用短格式 |
+| `git branch`、`git branch --show-current` | 列出本地分支或查看当前分支 |
+| `git rev-parse HEAD` | 查看提交 ID，支持 `--short HEAD`、`--abbrev-ref HEAD`、`--show-toplevel` |
+| `git log --oneline -n 5` | 查看简短历史，默认 10 条，最多 99 条 |
+| `git ls-files` | 列出索引中的文件 |
+
+从当前目录向上查找到授权根为止。路径以仓库根为基准，工作区需要能列出真实的 `.git/` 目录。暂不跟随 Git worktree 或子模块的 `.git` 指向文件。Git 命令应与前面的文件写入分开调用，不支持通过 Git 修改索引、提交或联网。单个文件或 pack 最多读取 1 MiB，每次脚本累计最多读取 4 MiB 的 Git 数据，仍受脚本时间、请求数和输出大小限制。适合小型仓库，状态不做重命名检测。
+
 ### 受限命令
 
 受限模式使用工作区文件代理，支持 SAF 工作区相对路径和 `~/.dsh/`。支持以下命令子集。

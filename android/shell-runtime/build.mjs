@@ -8,6 +8,7 @@ await build({
   absWorkingDir: root,
   entryPoints: ['worker.mjs'],
   bundle: true,
+  inject: [resolve(root, 'buffer.mjs')],
   platform: 'browser',
   minify: true,
   target: 'chrome110',
@@ -24,3 +25,8 @@ await build({
 })
 await copyFile(resolve(root, 'node_modules/just-bash/LICENSE'),
   resolve(root, '../../android/app/build/generated/shellRuntime/shell/LICENSE'))
+for (const file of ['isomorphic-git/LICENSE.md', 'async-lock/LICENSE', 'crc-32/LICENSE', 'ignore/LICENSE-MIT',
+  'pako/LICENSE', 'pify/license', 'buffer/LICENSE', 'base64-js/LICENSE', 'ieee754/LICENSE']) {
+  await copyFile(resolve(root, 'node_modules', file),
+    resolve(root, '../../android/app/build/generated/shellRuntime/shell/LICENSE-' + file.split('/')[0]))
+}
