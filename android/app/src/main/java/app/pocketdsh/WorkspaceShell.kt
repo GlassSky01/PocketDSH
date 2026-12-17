@@ -1,171 +1,217 @@
 package app.pocketdsh
 
-import org.json.JSONObject
+import java.util.concurrent.TimeUnit
 
-private const val unsupported = "Unsupported sandbox syntax. Use file tools or request sandbox_permissions=danger-full-access with justification if permitted."
-private data class Stage(val args: List<String>, val file: String? = null)
-private data class Sink(val path: String, val append: Boolean)
+internal fun shellResult(status: Int, output: String): WorkspaceMcp.Result {
+    val body = output.ifEmpty { "(no output)" }
+    return WorkspaceMcp.Result(if (status == 0) body else body.removeSuffix("\n") + "\n[exit code: $status]", status != 0)
+}
 
-/** Parse a small data-flow language. The original command is never evaluated by sh. */
-internal class WorkspaceShell(command: String, private val workspace: WorkspaceStorage?, private val home: WorkspaceStorage?) {
-    private val stages = mutableListOf<Stage>()
-    private var sink: Sink? = null
-    val writes get() = sink != null
-
+/** Only validated arguments reach an isolated filter. No original command string reaches a shell. */
+internal class WorkspaceShell(
+    command: String, private val workspace: WorkspaceStorage?, private val home: WorkspaceStorage?,
+    private val state: ShellState = ShellState(if (workspace == null) "~/.dsh" else "."),
+    private val observe: (String, String?) -> Unit = { _, _ -> }
+) {
+    private val lines = parseShell(command)
+    val writes = lines.any { it.writes }
+    private val builtins = setOf("pwd", "cd", "export", "unset", "echo", "ls", "find", "tree", "mkdir", "touch", "rm", "mv", "cp", "diff")
     init {
-        require(command.isNotBlank() && command.length <= 16384 && '\u0000' !in command)
-        val words = mutableListOf<String>()
-        val word = StringBuilder()
-        var started = false
-        var quote: Char? = null
-        var escape = false
-        var redirect: Boolean? = null
-        fun flush() {
-            if (started) words.add(word.toString())
-            started = false
-            word.clear()
-        }
-        var i = 0
-        while (i < command.length) {
-            val c = command[i++]
-            when {
-                escape -> { word.append(c); escape = false }
-                c == quote -> quote = null
-                c == '\\' && quote == null -> { escape = true; started = true }
-                quote == '\'' -> word.append(c)
-                c in "$`\n\r" -> throw IllegalArgumentException(unsupported)
-                quote != null -> word.append(c)
-                c == '\'' || c == '"' -> { started = true; quote = c }
-                c == ' ' || c == '\t' -> flush()
-                c == '|' || c == '>' -> {
-                    require(redirect == null && sink == null && !(c == '>' && started && word.all { it.isDigit() })) { unsupported }
-                    flush()
-                    stage(words)
-                    words.clear()
-                    if (c == '>') {
-                        redirect = command.getOrNull(i) == '>'
-                        if (redirect) i++
-                    }
-                }
-                c in ";&<(){}*?[]#" -> throw IllegalArgumentException(unsupported)
-                else -> { word.append(c); started = true }
+        for (line in lines) for ((index, words) in line.stages.withIndex()) {
+            val op = words.first()
+            require(if (op in builtins) index == 0 else op in filterNames) { unsupported }
+            if (op in setOf("cd", "export", "unset", "mkdir", "touch", "rm", "mv", "cp")) {
+                require(line.stages.size == 1 && line.target == null) { unsupported }
             }
         }
-        require(!escape && quote == null) { unsupported }
-        flush()
-        if (redirect == null) stage(words) else {
-            require(sink == null && words.size == 1) { unsupported }
-            sink = Sink(words.single(), redirect)
-        }
-    }
-
-    private fun stage(words: List<String>) {
-        require(words.isNotEmpty() && stages.size < 8 && sink == null) { unsupported }
-        val op = words.first()
-        val args = words.drop(1).toMutableList()
-        fun take(): String {
-            require(args.isNotEmpty()) { unsupported }
-            return args.removeAt(0)
-        }
-        val filter = mutableListOf(op)
-        when (op) {
-            "echo" -> { require(stages.isEmpty() && args.firstOrNull()?.startsWith("-") != true) { unsupported }; filter.addAll(args); args.clear() }
-            "pwd" -> require(stages.isEmpty() && args.isEmpty()) { unsupported }
-            "ls" -> require(stages.isEmpty()) { unsupported }
-            "cat" -> Unit
-            "grep" -> {
-                val flags = if (args.firstOrNull()?.matches(Regex("-[inFvErR]+")) == true) take() else ""
-                if (flags == "-r" || flags == "-R" || flags == "-rn" || flags == "-nr") {
-                    require(stages.isEmpty()) { unsupported }
-                    filter[0] = "recursive"
-                } else if (flags.isNotEmpty()) {
-                    require(!flags.contains('r', true)) { unsupported }
-                    filter.add(flags)
-                }
-                filter.add("-e")
-                filter.add(take())
-            }
-            "sed" -> {
-                val inplace = args.firstOrNull() == "-i"
-                if (inplace) take()
-                val expression = take()
-                require(expression.matches(Regex("s/[^/\\r\\n]+/[^/\\r\\n]*/g?")) &&
-                    !expression.contains('\\')) { "Only simple sed s/old/new/g substitutions are supported." }
-                filter.add(expression)
-                if (inplace) {
-                    require(stages.isEmpty() && args.size == 1) { unsupported }
-                    sink = Sink(args.single(), false)
-                }
-            }
-            "head", "tail" -> if (args.firstOrNull() == "-n") {
-                filter.add(take())
-                filter.add(take().also { require(it.toIntOrNull() in 0..100000) { unsupported } })
-            }
-            "wc", "sort", "uniq" -> {
-                val flags = when (op) { "wc" -> "-[clwm]+"; "sort" -> "-[nru]+"; else -> "-[cd]+" }
-                if (args.firstOrNull()?.matches(Regex(flags)) == true) filter.add(take())
-            }
-            else -> throw IllegalArgumentException(unsupported)
-        }
-        require(args.isEmpty() || (stages.isEmpty() && args.size == 1 && !args.single().startsWith("-"))) { unsupported }
-        stages.add(Stage(filter, args.singleOrNull()))
-    }
-
-    private fun resolve(raw: String, folder: Boolean = false): Triple<WorkspaceStorage, String, String> {
-        require(!raw.startsWith("/") && raw.isNotBlank()) { "Only relative workspace paths and ~/.dsh are available." }
-        val key = if (folder) "path" else "name"
-        val args = JSONObject().put(key, raw)
-        val route = FileRoute.resolve(workspace, home, if (folder) "list_workspace_folder" else "read", args)
-        val path = args.getString(key)
-        return Triple(route.root, path, route.display(path))
     }
 
     fun execute(writable: Boolean, active: () -> Unit, filter: (List<String>, String) -> FilterResult,
-                record: (String, WorkspaceChanges.Version, WorkspaceChanges.Version) -> Unit): WorkspaceMcp.Result {
-        active()
-        val destination = sink?.let {
-            check(writable) { "Sandbox is read-only." }
-            resolve(it.path).also { target -> check(target.first.canWriteWorkspace()) { "Android grant is read-only." } }
-        }
-        val before = destination?.let { (root, path) ->
-            if (root.exists(path)) root.open(path).use { WorkspaceFiles.readText(it, FILTER_LIMIT) } else null
-        }
-        var text = ""
-        for (stage in stages) {
+                record: ChangeRecorder): WorkspaceMcp.Result {
+        check(!writes || writable) { "$denied Read-only scope." }
+        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(60)
+        fun checkActive() {
             active()
-            val args = stage.args
-            text = when (args.first()) {
-                "echo" -> args.drop(1).joinToString(" ") + "\n"
-                "pwd" -> if (workspace != null) ".\n" else "~/.dsh\n"
-                "ls" -> {
-                    val (root, path) = resolve(stage.file ?: if (workspace == null) "~/.dsh" else ".", true)
-                    root.listFolder(path).joinToString("\n", postfix = "\n")
-                }
-                "recursive" -> TextTools(workspace, home, active = active).call("grep",
-                    JSONObject().put("pattern", args.last()).put("path", stage.file ?: if (workspace == null) "~/.dsh" else "."), {}, { _, _, _ -> })
-                else -> {
-                    stage.file?.let {
-                        val (root, path) = resolve(it)
-                        text = if (root === destination?.first && path == destination.second) checkNotNull(before)
-                            else root.open(path).use { stream -> WorkspaceFiles.readText(stream, FILTER_LIMIT) }
-                    }
-                    val result = filter(args, text)
-                    if (result.code != 0) return WorkspaceMcp.Result("Exit code: " + result.code + "\n" + result.text, true)
-                    result.text
-                }
+            if (System.nanoTime() >= deadline) throw ToolTimeoutError(60000)
+        }
+        val files = ShellFiles(workspace, home, state, writable, ::checkActive, observe, record)
+        val out = StringBuilder()
+        var code = 0
+        for (line in lines) {
+            checkActive()
+            if (line.condition == "&&" && code != 0 || line.condition == "||" && code == 0) continue
+            val result = try {
+                pipeline(line, files, ::checkActive, filter)
+            } catch (e: java.io.IOException) {
+                FilterResult(1, "[stderr]\n" + e.message + "\n")
             }
-            require(text.toByteArray().size <= FILTER_LIMIT) { "Sandbox output exceeds 128 KiB." }
+            code = result.code
+            out.append(result.text)
+            require(out.length <= FILTER_LIMIT) { "[limit] Combined output too large." }
+        }
+        checkActive()
+        require(out.toString().toByteArray().size <= FILTER_LIMIT) { "[limit] Combined output too large." }
+        return shellResult(code, out.toString())
+    }
+
+    private fun pipeline(line: ShellLine, files: ShellFiles, active: () -> Unit,
+                         filter: (List<String>, String) -> FilterResult): FilterResult {
+        var target = line.target?.let { files.resolve(expandWord(it, state)) }
+        var before = target?.let(files::prior)
+        var text = ""
+        for ((index, words) in line.stages.withIndex()) {
+            active()
+            val op = words.first()
+            val args = words.drop(1).map { expandWord(it, state) }.toMutableList()
+            require(args.sumOf { it.length } <= 16384) { "Expanded command too large." }
+            fun take(): String {
+                require(args.isNotEmpty()) { unsupported }
+                return literal(args.removeAt(0))
+            }
+            fun flags(pattern: String): String =
+                if (args.firstOrNull()?.matches(Regex(pattern)) == true) take() else ""
+            if (op in builtins) {
+                val result = builtin(op, args, files)
+                if (result.code != 0) return result
+                text = result.text
+            } else {
+                val argv = mutableListOf(op)
+                when (op) {
+                    "grep" -> {
+                        val opts = flags("-[inFvErR]+")
+                        if (opts.contains('r', true)) {
+                            require(index == 0 && opts.matches(Regex("-(rn?|nr|R)")) && args.size in 1..2) { unsupported }
+                            text = files.recursive(take(), args.singleOrNull() ?: ".")
+                            if (text == "No matches found") return FilterResult(1, "")
+                            require(text.toByteArray().size <= FILTER_LIMIT)
+                            continue
+                        }
+                        if (opts.isNotEmpty()) argv.add(opts)
+                        argv.add("-e")
+                        argv.add(take())
+                    }
+                    "sed" -> {
+                        val inplace = words.getOrNull(1) == "-i"
+                        if (inplace) take()
+                        val expression = take()
+                        require(expression.matches(Regex("s/[^/\\r\\n]+/[^/\\r\\n]*/g?")) && '\\' !in expression) { unsupported }
+                        argv.add(expression)
+                        if (inplace) {
+                            require(index == 0 && line.stages.size == 1 && target == null && args.size == 1) { unsupported }
+                            target = files.resolve(args.single())
+                            before = files.prior(target)
+                        }
+                    }
+                    "head", "tail" -> if (args.firstOrNull() == "-n") {
+                        argv.add(take())
+                        argv.add(take().also { require(it.toIntOrNull() in 0..100000) { unsupported } })
+                    }
+                    "wc", "sort", "uniq" -> {
+                        val f = flags(when (op) { "wc" -> "-[clwm]+"; "sort" -> "-[nru]+"; else -> "-[cd]+" })
+                        if (f.isNotEmpty()) argv.add(f)
+                    }
+                    "cut" -> {
+                        if (args.firstOrNull()?.startsWith("-d") == true) {
+                            val opt = take()
+                            val delimiter = if (opt == "-d") take() else opt.drop(2)
+                            require(delimiter.length == 1) { unsupported }
+                            argv.addAll(listOf("-d", delimiter))
+                        }
+                        val opt = take()
+                        require(opt.take(2) in listOf("-f", "-c", "-b")) { unsupported }
+                        val fields = if (opt.length == 2) take() else opt.drop(2)
+                        require(fields.matches(Regex("[0-9,-]{1,64}"))) { unsupported }
+                        argv.addAll(listOf(opt.take(2), fields))
+                    }
+                    "tr" -> {
+                        val opt = flags("-[ds]+")
+                        if (opt.isNotEmpty()) argv.add(opt)
+                        repeat(if ('d' in opt) 1 else 2) { argv.add(take().also { require(!it.startsWith("-")) { unsupported } }) }
+                        require(args.isEmpty()) { unsupported }
+                    }
+                    "awk" -> {
+                        if (args.firstOrNull() == "-F") {
+                            argv.add(take())
+                            argv.add(take().also { require(it.length == 1) { unsupported } })
+                        }
+                        val expression = take()
+                        require(expression.matches(Regex("""\{\s*print\s+(\$[0-9]{1,3}|NR|NF)(\s*,\s*(\$[0-9]{1,3}|NR|NF))*\s*\}"""))) {
+                            "Only awk field projections such as {print $1} are supported."
+                        }
+                        argv.add(expression)
+                    }
+                }
+                if (args.isNotEmpty()) {
+                    require(index == 0 && args.none { it.startsWith("-") }) { unsupported }
+                    val inputs = args.flatMap(files::expand)
+                    require(inputs.size <= 64)
+                    text = buildString {
+                        for (raw in inputs) {
+                            val file = files.resolve(raw)
+                            append(if (file == target) checkNotNull(before) else files.read(file))
+                            require(length <= FILTER_LIMIT) { "[limit] Combined input too large." }
+                        }
+                    }
+                }
+                require(text.toByteArray().size <= FILTER_LIMIT) { "[limit] Filter input exceeds 128 KiB." }
+                val result = filter(argv, text)
+                if (result.code != 0) return result
+                text = result.text
+            }
+            require(text.toByteArray().size <= FILTER_LIMIT) { "[limit] Sandbox output exceeds 128 KiB." }
         }
         active()
-        if (destination != null) {
-            val (root, path, label) = destination
-            val after = (if (sink?.append == true) before.orEmpty() else "") + text
-            WorkspaceFiles.writeText(root, path, after, FILTER_LIMIT, {
-                check(it == before) { "File changed during sandbox command." }
-                active()
-            }) { record(label, it, WorkspaceChanges.Version.Text(after)) }
+        if (target != null) {
+            files.save(target, before, (if (line.redirect == ">>") before.orEmpty() else "") + text)
             text = ""
         }
-        return WorkspaceMcp.Result("Exit code: 0\n" + text, false)
+        return FilterResult(0, text)
+    }
+
+    private fun builtin(op: String, args: List<String>, files: ShellFiles): FilterResult {
+        when (op) {
+            "pwd" -> { require(args.isEmpty()); return FilterResult(0, state.cwd + "\n") }
+            "cd" -> {
+                require(args.size == 1) { unsupported }
+                val path = files.resolve(args.single())
+                path.root.listFolder(path.path)
+                state.cwd = path.label
+            }
+            "export", "unset" -> {
+                val value = literal(args.single())
+                val name = value.substringBefore('=')
+                require(name.matches(Regex("[A-Za-z_][A-Za-z0-9_]{0,63}")) && name != "PWD") { unsupported }
+                if (op == "unset") { require(name == value); state.env.remove(name) }
+                else {
+                    require('=' in value && value.length <= 2048 && (state.env.size < 32 || name in state.env))
+                    state.env[name] = value.substringAfter('=')
+                }
+            }
+            "echo" -> {
+                require(args.firstOrNull()?.startsWith("-") != true) { unsupported }
+                return FilterResult(0, args.joinToString(" ", postfix = "\n") { literal(it) })
+            }
+            "ls", "find", "tree" -> return FilterResult(0, files.browse(op, args))
+            "diff" -> {
+                val names = args.drop(if (args.firstOrNull() == "-u") 1 else 0)
+                require(names.size == 2 && names.none { it.startsWith("-") }) { unsupported }
+                val (a, b) = names.map { files.read(files.resolve(it)) }
+                if (a == b) return FilterResult(0, "")
+                val out = buildString {
+                    appendLine("--- " + names[0]); appendLine("+++ " + names[1])
+                    val left = a.removeSuffix("\n").split('\n').takeUnless { a.isEmpty() }.orEmpty()
+                    val right = b.removeSuffix("\n").split('\n').takeUnless { b.isEmpty() }.orEmpty()
+                    appendLine("@@ -" + (if (left.isEmpty()) 0 else 1) + "," + left.size + " +" +
+                        (if (right.isEmpty()) 0 else 1) + "," + right.size + " @@")
+                    for ((sign, lines, body) in listOf(Triple("-", left, a), Triple("+", right, b))) {
+                        lines.forEach { appendLine(sign + it) }
+                        if (body.isNotEmpty() && !body.endsWith('\n')) appendLine("\\ No newline at end of file")
+                    }
+                }
+                return FilterResult(1, out)
+            }
+            else -> files.modify(op, args)
+        }
+        return FilterResult(0, "")
     }
 }

@@ -17,7 +17,7 @@ internal class WorkspaceChanges(private val directory: File) {
 
     private val baselines = mutableMapOf<String, Version>()
 
-    fun record(path: String, before: Version, after: Version): JSONObject {
+    @Synchronized fun record(path: String, before: Version, after: Version): JSONObject {
         val original = baselines.getOrPut(path) { before }
         val entry = JSONObject().put("path", path)
         val state = when {

@@ -128,11 +128,9 @@ export const AssistantMessage = memo(function AssistantMessage({
           </span>
         </div>
       ) : null}
+      {!streaming && !refused && <ChangedFiles key={message.id} message={message} />}
       {!streaming && !refused && message.toolResults?.length ? (
-        <>
-          <ChangedFiles key={message.id} tools={message.toolResults} />
-          <PresentedFiles key={'files-' + message.id} workspaceId={workspaceId} tools={message.toolResults} />
-        </>
+        <PresentedFiles key={'files-' + message.id} workspaceId={workspaceId} tools={message.toolResults} />
       ) : null}
       {!streaming && (versions.ids.length > 1 || showTurn || copyText || canContinue) ? (
         <div className={styles.footer}>

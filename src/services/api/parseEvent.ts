@@ -304,6 +304,8 @@ export const readContextInjection = (value: unknown): ContextInjection | null =>
   }
   return { id: value.id, text: value.text, at: value.at as number, beforeBlock: value.beforeBlock as number,
     source: { ...value.source, kind: value.source.kind },
+    workspaceChanges: value.source.kind === 'tool-jobs' && Array.isArray(value.workspaceChanges)
+      ? value.workspaceChanges.map(readWorkspaceFileChange).filter((change) => change !== undefined) : undefined,
     clockStep: value.source.kind === 'time-context' && isIndex(value.clockStep) ? value.clockStep as number : undefined }
 }
 

@@ -9,6 +9,7 @@ def version = new groovy.json.JsonSlurper().parse(new File(webRoot, 'package.jso
 android {
     namespace 'app.pocketdsh'
     compileSdk 35
+    sourceSets.androidTest.assets.srcDir new File(webRoot, "android/shell-runtime/fixtures")
 
     defaultConfig {
         applicationId 'app.pocketdsh'
@@ -55,7 +56,14 @@ def bundleWeb = tasks.register('bundleWeb', Sync) {
 }
 
 android.sourceSets.main.assets.srcDir layout.buildDirectory.dir('generated/assets/pocketdsh')
-tasks.named('preBuild').configure { dependsOn bundleWeb }
+def buildShellWorker = tasks.register('buildShellWorker', Exec) {
+    workingDir new File(webRoot, 'android/shell-runtime')
+    commandLine 'node', 'build.mjs'
+    inputs.files(['build.mjs', 'worker.mjs', 'package.json', 'package-lock.json'].collect { new File(webRoot, 'android/shell-runtime/' + it) }).withPropertyName("shellSources")
+    outputs.dir layout.buildDirectory.dir('generated/shellRuntime')
+}
+android.sourceSets.main.assets.srcDir layout.buildDirectory.dir('generated/shellRuntime')
+tasks.named('preBuild').configure { dependsOn bundleWeb, buildShellWorker }
 
 // Keep provider-only builds available on machines without a Rust toolchain.
 def local = new Properties()

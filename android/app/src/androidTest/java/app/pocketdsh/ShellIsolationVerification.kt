@@ -23,6 +23,9 @@ private fun verifyBroker(context: Context) {
     file.writeText("old data\nline two\n")
     val marker = File(home, "secret").apply { writeText("global") }
     var reviews = 0
+    val tools = TextTools(LocalHomeStorage(dir), LocalHomeStorage(home), active = {})
+    val changes = WorkspaceChanges(File(context.cacheDir, "shell-verification"))
+    val recorded = mutableListOf<String>()
     fun run(cmd: String, policy: String = "read-only", approve: Boolean = false, background: Boolean = false,
             mode: String? = null): String {
         val args = org.json.JSONObject().put("command", cmd).put("run_in_background", background)
@@ -30,7 +33,7 @@ private fun verifyBroker(context: Context) {
         val result = terminal.dispatch(args, policy, LocalHomeStorage(dir), LocalHomeStorage(home), "reply", {}, {
             reviews++
             approve
-        }) { _, _, _ -> }
+        }, tools::observe, changes::record) { path, _, _ -> recorded.add(path) }
         check(!result.isError) { result.content }
         return result.content
     }
@@ -45,6 +48,11 @@ private fun verifyBroker(context: Context) {
         }
         check(runCatching { run("id", mode = "danger-full-access") }.isFailure)
         check(reviews == 0)
+        check(shellFailure(runCatching { run("cat ../secret") }.exceptionOrNull()!!, null).first == "SANDBOX_DENIED")
+        check(shellFailure(runCatching { run("unknown") }.exceptionOrNull()!!, null).first == "SHELL_UNSUPPORTED")
+        check(shellFailure(IllegalStateException(), "rejected").first == "SANDBOX_REJECTED")
+        check(shellResult(0, "").content == "(no output)")
+        check(shellResult(2, "oops").content == "oops\n[exit code: 2]")
         check(runCatching { run("echo no > note.txt", "ask") }.isFailure)
         check(file.readText().startsWith("old"))
         run("sed -i 's/old/new/g' note.txt", "ask", true, mode = "workspace-write")
@@ -63,6 +71,43 @@ private fun verifyBroker(context: Context) {
         val writeJob = run("echo background > job.txt", "workspace-write", background = true).substringAfterLast(" ")
         val done = ShellJobs.call(session, "job_output", org.json.JSONObject().put("job_id", writeJob).put("wait", true)) {}
         check("completed" in done && File(dir, "job.txt").readText() == "background\n")
+        check(ShellJobs.collectChanges(session, writeJob)?.getJSONObject(0)?.getString("path") == "job.txt")
+        check(ShellJobs.collectChanges(session, writeJob) == null)
+        fun write(cmd: String) = run(cmd, "workspace-write")
+        write("mkdir -p sub/deep && cd sub && export NAME=first.txt")
+        check(run("pwd").trim() == "sub")
+        write("echo alpha > \$NAME && echo beta > second.txt")
+        check("sub/first.txt" in recorded && "sub/second.txt" in recorded)
+        check(run("cat *.txt | tr a-z A-Z").trim() == "ALPHA\nBETA")
+        check(run("cat first.txt second.txt | cut -c 1").trim() == "a\nb")
+        check(run("echo 'hello world' | awk '{print $2}'").trim() == "world")
+        check(run("grep missing first.txt || echo fallback").trim() == "fallback")
+        check(run("ls -la").contains("first.txt"))
+        check(run("find . -name 'f?rst.*'").trim() == "./first.txt")
+        check("deep/" in run("tree"))
+        check(run("cat first.txt").trim() == "alpha")
+        tools.call("edit", org.json.JSONObject().put("file_path", "sub/first.txt")
+            .put("old_string", "alpha").put("new_string", "changed"), {}, { _, _, _ -> })
+        write("cp first.txt copy.txt && mv copy.txt moved.txt; touch empty.txt")
+        check(run("diff -u first.txt moved.txt").trim() == "(no output)")
+        check(run("cat moved.txt").trim() == "changed")
+        for (cmd in listOf("rm *.txt", "cat ../../outside", "awk '{system(1)}' first.txt", "echo x > /tmp/bad",
+            "cat first.txt && rm moved.txt", "export OP=rm; \$OP first.txt")) {
+            check(runCatching { run(cmd, if (cmd.startsWith("rm")) "workspace-write" else "read-only") }.isFailure) { cmd }
+        }
+        check(File(dir, "sub/moved.txt").isFile)
+        write("rm moved.txt && rm empty.txt")
+        check(!File(dir, "sub/moved.txt").exists())
+        val isolated = run("cd deep && pwd", background = true).substringAfterLast(" ")
+        val folder = ShellJobs.call(session, "job_output", org.json.JSONObject().put("job_id", isolated).put("wait", true)) {}
+        check("sub/deep" in folder && run("pwd").trim() == "sub")
+        run("cd ..")
+        val notified = run("echo notify > notify.txt", "workspace-write", background = true).substringAfterLast(" ")
+        val until = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
+        while (ShellJobs.running() && System.nanoTime() < until) Thread.sleep(20)
+        val notice = ShellJobs.finished(session).single { it.text.contains(notified) }
+        check(notice.changes?.getJSONObject(0)?.getString("path") == "notify.txt")
+        check(ShellJobs.collectChanges(session, notified) == null)
         val release = java.util.concurrent.CountDownLatch(1)
         val stopped = java.util.concurrent.CountDownLatch(1)
         val pending = ShellJobs.startSandbox(session, "cancel fixture", "reply") { active ->

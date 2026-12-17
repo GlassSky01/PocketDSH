@@ -234,13 +234,17 @@ const StepItem = ({
   }
 }
 
-const displayToolText = (value: string) => {
+const displayToolText = (value: string, shell = false) => {
   if (value.length > 16_384) {
     return value.slice(0, 16_384) + '\n…'
   }
   try {
     const data: unknown = JSON.parse(value)
     if (data !== null && typeof data === 'object') {
+      if (shell && 'command' in data && typeof data.command === 'string') {
+        const { command, ...details } = data
+        return '$ ' + command + (Object.keys(details).length ? '\n' + JSON.stringify(details, null, 2) : '')
+      }
       return JSON.stringify(data, null, 2)
     }
   } catch {
@@ -280,7 +284,7 @@ const LocalToolRow = ({ step, streaming, isLast }: { step: LocalToolStep; stream
         <dl id={id} className={styles.toolDetails}>
           {input === undefined ? null : <>
             <dt>{t('processToolInput')}</dt>
-            <dd><pre tabIndex={0}>{displayToolText(input)}</pre></dd>
+            <dd><pre tabIndex={0}>{displayToolText(input, step.name === 'android_shell')}</pre></dd>
           </>}
           {step.result ? <>
             {step.result.approval && <>
@@ -288,7 +292,7 @@ const LocalToolRow = ({ step, streaming, isLast }: { step: LocalToolStep; stream
               <dd>{t(step.result.approval === 'approved' ? 'fileAllow' : 'fileReject')}</dd>
             </>}
             <dt>{t('processToolOutput')}</dt>
-            <dd><pre tabIndex={0}>{displayToolText(step.result.output) || t('processToolEmptyOutput')}</pre></dd>
+            <dd><pre tabIndex={0}>{(step.name === 'android_shell' ? step.result.output : displayToolText(step.result.output)) || t('processToolEmptyOutput')}</pre></dd>
           </> : null}
         </dl>
       ) : null}

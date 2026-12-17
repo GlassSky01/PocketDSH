@@ -1,6 +1,8 @@
 import { useEffect, useId, useState, type ReactNode } from 'react'
 import { useTranslate } from '../../i18n/index.js'
-import type { RecordedTool, WorkspaceDiffHunk, WorkspaceFileChange } from '../../services/api/types.js'
+import { sortedChanges } from '../../services/chat/workspaceChanges.js'
+import type { AssistantMessage } from '../../services/chat/types.js'
+import type { WorkspaceDiffHunk, WorkspaceFileChange } from '../../services/api/types.js'
 import { Modal } from '../base/Modal.js'
 import { callAndroid } from '../../services/android/bridge.js'
 import { validHunk } from '../../services/api/parseEvent.js'
@@ -8,21 +10,6 @@ import { CodeFileIcon, FileIcon } from '../files/FileIcon.js'
 import styles from './ChangedFiles.module.css'
 
 const visibleRows = 4
-const sortedChanges = (tools: RecordedTool[]) => {
-  const files = new Map<string, WorkspaceFileChange>()
-  for (const tool of tools) {
-    const changes = tool.workspaceChanges ?? (tool.workspaceChange && !tool.isError ? [tool.workspaceChange] : [])
-    for (const change of changes) {
-      if (change.state === 'unchanged') {
-        files.delete(change.path)
-      } else {
-        files.set(change.path, change)
-      }
-    }
-  }
-  return [...files.values()].sort((left, right) => left.path < right.path ? -1 : Number(left.path > right.path))
-}
-
 const Counts = ({ added, deleted, coarse }: { added: number; deleted: number; coarse?: boolean }) => {
   const t = useTranslate()
   return (
@@ -153,11 +140,11 @@ const FileRow = ({ file, single, children }: { file: WorkspaceFileChange; single
   )
 }
 
-export function ChangedFiles({ tools }: { tools: RecordedTool[] }) {
+export function ChangedFiles({ message }: { message: AssistantMessage }) {
   const t = useTranslate()
   const [expanded, setExpanded] = useState(false)
   const id = useId()
-  const files = sortedChanges(tools)
+  const files = sortedChanges(message)
   if (!files.length) {
     return null
   }

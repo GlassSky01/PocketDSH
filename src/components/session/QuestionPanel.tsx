@@ -19,6 +19,10 @@ export function QuestionPanel({ session }: { session: string }) {
           {shell && <p>{t(scoped ? 'shellScopedReview' : 'shellWarning')}</p>}
           {shell && typeof batch.approval.arguments.justification === 'string' &&
             <p>{t(scoped ? 'agentFileWrite' : 'agentFullAccess')} · {batch.approval.arguments.justification}</p>}
+          {scoped && Array.isArray(batch.approval.arguments.changes) &&
+            <pre>{batch.approval.arguments.changes.join('\n')}</pre>}
+          {scoped && JSON.stringify(batch.approval.arguments.variables ?? {}) !== '{}' &&
+            <pre>{JSON.stringify(batch.approval.arguments.variables, null, 2)}</pre>}
           <pre>{shell ? String(batch.approval.arguments.directory) + '\n$ ' + String(batch.approval.arguments.command)
             : JSON.stringify(batch.approval.arguments, null, 2)}</pre>
         </div>

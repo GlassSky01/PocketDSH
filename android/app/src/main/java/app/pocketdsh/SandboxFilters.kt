@@ -15,6 +15,7 @@ import java.util.concurrent.FutureTask
 import java.util.concurrent.TimeUnit
 import kotlin.concurrent.thread
 
+internal val filterNames = setOf("cat", "grep", "wc", "sort", "uniq", "head", "tail", "sed", "tr", "cut", "awk")
 internal const val FILTER_LIMIT = 131072
 internal data class FilterResult(val code: Int, val text: String)
 
@@ -26,7 +27,7 @@ class SandboxFilters : Service() {
             check(Process.myUid() != Binder.getCallingUid()) { "Shell isolation unavailable" }
             val args = requireNotNull(data.createStringArrayList())
             val bytes = requireNotNull(data.createByteArray())
-            require(bytes.size <= FILTER_LIMIT && args.first() in setOf("cat", "grep", "wc", "sort", "uniq", "head", "tail", "sed"))
+            require(bytes.size <= FILTER_LIMIT && args.first() in filterNames && args.sumOf { it.length } <= 16384)
             val child = ProcessBuilder(listOf("/system/bin/" + args.first()) + args.drop(1))
                 .directory(File("/")).apply { environment().clear() }.start()
             fun reader(input: java.io.InputStream) = FutureTask {
@@ -43,9 +44,11 @@ class SandboxFilters : Service() {
                 val text = stdout.get(1, TimeUnit.SECONDS)
                 // head may deliberately close stdin early.
                 if (status == 0 && args.first() != "head") writer.get(1, TimeUnit.SECONDS)
+                val output = (if (err.isNotEmpty()) text + "[stderr]\n" + err else text).toByteArray()
+                require(output.size <= FILTER_LIMIT) { "[limit] Filter output exceeds 128 KiB." }
                 reply.writeNoException()
                 reply.writeInt(status)
-                reply.writeByteArray((if (status != 0 && err.isNotEmpty()) err else text).toByteArray())
+                reply.writeByteArray(output)
             } finally { child.destroyForcibly() }
             return true
         }

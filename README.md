@@ -30,6 +30,7 @@ Android 包将 Web 界面打包进应用，模型请求由手机直接发往配�
 
 ```powershell
 pnpm install --frozen-lockfile
+npm ci --prefix android/shell-runtime --ignore-scripts
 $env:ANDROID_HOME = Join-Path $env:LOCALAPPDATA 'Android/Sdk'
 Set-Location android
 .\gradlew.bat assembleDebug lintDebug
@@ -90,7 +91,29 @@ Android Shell 默认关闭。开启后，模型可通过 `android_shell` 执行�
 | 修改已授权目录 | 允许 | 允许 | 单次完全提权 |
 | 完全权限 | 直接使用原生 sh | 依 Android 权限 | 免审批 |
 
-受限模式使用工作区文件代理，支持 SAF 工作区相对路径和 `~/.dsh/`。支持 `pwd`、`ls`、`echo`、`cat`、`grep`、`wc`、`sort`、`uniq`、`head`、`tail`、简单的 `sed` 替换、管道和 `>`、`>>`、`sed -i`。例如 `cat README.md | grep Android | head -n 5`。每条管道最多 8 段，一个输入文件，每段 UTF-8 文本上限 128 KiB。目录列表和递归 `grep -r` 使用内置文件接口和搜索结果格式。原生文本过滤器在独立 UID 的隔离服务中处理标准输入，每个过滤器限时 8 秒。受限模式不保留环境变量或当前目录，不支持命令替换、通配符、任意脚本或联网。
+### Bash 脚本
+
+受限模式下，模型可在 `android_shell` 传入 `script_files`，通过 just-bash 运行循环、条件、函数和命令替换。例如：
+
+```json
+{"command":"for f in *.md; do grep Metadata \"$f\"; done > report.txt","script_files":["*.md","report.txt"]}
+```
+
+使用相对于当前受限目录的文件名。包含新文件名，输入文件名末段支持通配符。每次新建虚拟目录 `/work`，只向脚本提供所选文件内容。传空数组可运行纯计算脚本。脚本不会继承原生终端的环境变量，目录和变量也不回写。仅支持文本文件，最多 64 个文件、256 KiB 输入、32 个变更。返回结果含文件内容，JSON 限 65536 个字符。仅同步已声明的文件，目录结构不回写。非零退出、冲突或拒绝审批时不写入。写入阶段如遇提供程序故障，可能保留部分变更。需要审批的写入请在前台运行。
+
+此通道要求支持多进程的 Android WebView。脚本在没有 Android 桥的 Web Worker 内运行，禁用网络和设备文件直接访问。解释器设置了执行限制，未提供操作系统级独立内存配额。失败不会自动提权。完全权限使用原生 sh，普通受限命令仍使用下方的 Kotlin 通道。
+
+### 受限命令
+
+受限模式使用工作区文件代理，支持 SAF 工作区相对路径和 `~/.dsh/`。支持以下命令子集。
+
+- `pwd`、`cd`、`export NAME=value`、`unset`、`echo`。每个会话保留受限目录和变量，后台任务使用启动时的副本。不会导入系统环境变量。
+- `ls -la`（类型、修改时间、名称）、`find -name/-type`、`tree`。多文件输入按顺序合并，支持文件名末段的 `*` 和 `?`。例如 `cat notes/*.txt | grep Android | head -n 5`。
+- `cat`、`grep`、`wc`、`sort`、`uniq`、`head`、`tail`、`cut`、`tr`、`awk '{print $1}'` 等字段输出、简单的 `sed` 替换和整文件统一格式 `diff`。递归 `grep -r` 使用内置搜索。部分系统版本可能缺少过滤器。
+- `mkdir -p`、`touch`（仅创建）、`cp`、`mv`、`rm`、`>`、`>>` 和 `sed -i`。复制和移动仅限同一授权根目录内的两个明确文本路径，移动按先复制后删除执行。删除仅支持单个明确的文本文件。执行失败时可能已完成部分修改。
+- 支持管道和 `&&`、`||`、`;`，不支持任意脚本、命令替换或联网。每次最多 16 条命令，每条最多 8 个管道阶段，每段 UTF-8 文本上限 128 KiB。每次执行预算 60 秒，在阶段和文件操作之间检查。原生过滤器在独立 UID 的隔离服务中处理标准输入，每个进程限时 8 秒。
+
+文件代理与内置文件工具共享读取记录。前台文本修改随工具结果展示，后台修改在收到任务完成提示或读取任务输出后展示。原生 sh 绕过文件代理，无法完整记录它的文件变更。
 
 请求提权时同时提供 `sandbox_permissions` 和 `justification`。授权目录写入使用 `workspace-write`，需要原生 sh 时使用 `danger-full-access`。批准只对本次调用有效，受限执行失败不会自动提权。完全权限和单次完全提权均以应用身份运行，可访问应用私有数据、网络和已授权存储。以完全权限创建会话后，下次新建会话沿用该权限。
 

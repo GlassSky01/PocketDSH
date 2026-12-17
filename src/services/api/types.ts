@@ -269,6 +269,7 @@ export type RecordedTool = {
 
 export type WorkspaceInstructionNote = { id: string; text: string }
 export type ContextInjection = {
+  workspaceChanges?: WorkspaceFileChange[]
   id: string
   at: number
   beforeBlock: number

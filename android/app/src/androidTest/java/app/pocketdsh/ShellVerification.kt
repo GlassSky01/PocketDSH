@@ -91,7 +91,8 @@ internal fun verifyShell(cache: File) {
             check(ShellJobs.notices("jobs").isEmpty())
             check(ShellJobs.inspect("jobs", third).getString("output") == "hello")
             check(read(third).startsWith("(no new output)"))
-            val large = launch("i=0; while [ \"\$i\" -lt 300 ]; do printf 1234567890; i=\$((i+1)); done")
+            // Android printf is an external executable. Test the output threshold without 300 process launches.
+            val large = launch("printf " + "1234567890".repeat(300))
             val end = System.nanoTime() + 5_000_000_000L
             while (ShellJobs.running() && System.nanoTime() < end) Thread.sleep(10)
             check(ShellJobs.notices("jobs").single().endsWith("with job_output."))

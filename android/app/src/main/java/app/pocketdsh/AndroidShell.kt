@@ -1,5 +1,6 @@
 package app.pocketdsh
 
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.io.File
@@ -14,6 +15,7 @@ internal class AndroidShell(
     private val executable: String = "/system/bin/sh",
     private val context: android.content.Context? = null,
 ) : AutoCloseable {
+    private var sandbox: ShellState? = null
     @Volatile private var process: Process? = null
     @Volatile private var closed = false
     @Volatile var lastUse = System.nanoTime()
@@ -26,12 +28,14 @@ internal class AndroidShell(
     @Synchronized
     fun dispatch(args: JSONObject, policy: String, workspace: WorkspaceStorage?, home: WorkspaceStorage?,
                  reply: String, active: () -> Unit, approve: (JSONObject) -> Boolean,
-                 record: (String, WorkspaceChanges.Version, WorkspaceChanges.Version) -> Unit): WorkspaceMcp.Result {
+                 observe: (String, String?) -> Unit = { _, _ -> },
+                 backgroundChange: ((String, WorkspaceChanges.Version, WorkspaceChanges.Version) -> JSONObject)? = null,
+                 record: ChangeRecorder): WorkspaceMcp.Result {
         val command = args.get("command") as String
         val background = args.has("run_in_background") && args.get("run_in_background") as Boolean
         require(policy in setOf("ask", "read-only", "request-write", "workspace-write", ShellJobs.FULL_ACCESS))
         val mode = args.opt("sandbox_permissions")
-        check(policy != "read-only" || mode == null) { "Strict read-only mode prohibits escalation." }
+        check(policy != "read-only" || mode == null) { "$denied Strict read-only mode prohibits escalation." }
         if (mode != null || args.has("justification")) {
             require(mode in listOf("workspace-write", ShellJobs.FULL_ACCESS) &&
                 (args.opt("justification") as? String)?.isNotBlank() == true) {
@@ -43,6 +47,27 @@ internal class AndroidShell(
             check(!closed) { "Shell reset." }
         }
         verify()
+        if (args.has("script_files")) {
+            check(mode != ShellJobs.FULL_ACCESS) { "Script snapshots cannot be escalated to native sh." }
+            val state = (sandbox ?: ShellState(if (workspace == null) "~/.dsh" else ".")).snapshot()
+            val plan = ScriptSnapshot(checkNotNull(context), workspace, home, state, args, policy, observe)
+            if (background) return synchronized(Companion) {
+                verify()
+                val changes = JSONArray()
+                WorkspaceMcp.Result(ShellJobs.startSandbox(session, command, reply, changes) { running ->
+                    plan.execute(running, { error("Background write needs approval. Run in foreground.") }) { path, before, after ->
+                        if (backgroundChange != null) changes.put(backgroundChange(path, before, after))
+                    }
+                }, false)
+            }
+            busy = true
+            return try {
+                plan.execute(::verify, approve, record)
+            } finally {
+                lastUse = System.nanoTime()
+                busy = false
+            }
+        }
         if (policy == ShellJobs.FULL_ACCESS || mode == ShellJobs.FULL_ACCESS) {
             if (policy == ShellJobs.FULL_ACCESS) return run(command, active, background = background, reply = reply) { true }
             // Do not carry elevated environment variables or a changed cwd into the next approval.
@@ -52,26 +77,31 @@ internal class AndroidShell(
                 }
             }
         }
-        val plan = try { WorkspaceShell(command, workspace, home) } catch (e: IllegalArgumentException) {
-            if (policy == "read-only") error("Unsupported command in strict read-only mode.")
-            throw e
-        }
+        val foreground = sandbox ?: ShellState(if (workspace == null) "~/.dsh" else ".").also { sandbox = it }
+        val state = if (background) foreground.snapshot() else foreground
+        val plan = WorkspaceShell(command, workspace, home, state, observe)
         var writable = policy == "workspace-write"
         if (plan.writes && !writable) {
-            check(policy in setOf("ask", "request-write")) { "Strict read-only mode prohibits writes." }
-            check(mode == "workspace-write" || policy == "ask") { "Request workspace-write with justification." }
-            check(approve(JSONObject(args.toString()).put("sandbox_permissions", "workspace-write").put("directory", "."))) {
+            check(policy in setOf("ask", "request-write")) { "$denied Strict read-only mode prohibits writes." }
+            check(mode == "workspace-write" || policy == "ask") { "$denied Request workspace-write with justification." }
+            check(approve(JSONObject(args.toString()).put("sandbox_permissions", "workspace-write").put("directory", state.cwd)
+                .put("variables", JSONObject(state.env.filterKeys { command.contains("$" + it) || command.contains("\${" + it + "}") })))) {
                 "The user rejected this command. Do not retry it another way."
             }
             verify()
             writable = true
         }
         val app = checkNotNull(context)
-        val filter = { argv: List<String>, text: String -> isolatedFilter(app, argv, text) }
+        val filter = { argv: List<String>, text: String ->
+            filterWorkers.run(if (background) ({}) else (::verify), 20_000) { isolatedFilter(app, argv, text) }
+        }
         if (background) return synchronized(Companion) {
             verify()
-            WorkspaceMcp.Result(ShellJobs.startSandbox(session, command, reply) { running ->
-                plan.execute(writable, running, filter) { _, _, _ -> }
+            val changes = JSONArray()
+            WorkspaceMcp.Result(ShellJobs.startSandbox(session, command, reply, changes) { running ->
+                plan.execute(writable, running, filter) { path, before, after ->
+                    if (backgroundChange != null) changes.put(backgroundChange(path, before, after))
+                }
             }, false)
         }
         busy = true
@@ -148,8 +178,7 @@ internal class AndroidShell(
                         line.reset()
                     }
                     val body = output.toString("UTF-8").removeSuffix("\n")
-                    WorkspaceMcp.Result("Exit code: $status\nWorking directory: $cwd\n$body" +
-                        if (truncated) "\n[Output truncated at 1 MiB]" else "", status != 0)
+                    shellResult(status, body + if (truncated) "\n[Output truncated at 1 MiB]" else "")
                 }
             } catch (error: Exception) {
                 close()
@@ -167,6 +196,7 @@ internal class AndroidShell(
     }
 
     companion object {
+        private val filterWorkers = ToolDeadline("filter", "All isolated filter workers are busy.")
         private val workers = ToolDeadline("shell", "All shell workers are busy.")
         private val sessions = mutableMapOf<String, AndroidShell>()
         private val timer = Executors.newSingleThreadScheduledExecutor { task ->

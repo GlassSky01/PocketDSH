@@ -34,20 +34,22 @@ internal object ShellJobs {
         toolDeclaration(openAI, "android_shell",
             (if (policy == FULL_ACCESS) "Full app access. Native Android sh, no approval. Foreground retains cd and exports. Current directory: " +
                 JSONObject.quote(cwd) + ". Use file tools for SAF. "
-            else "Isolated text commands, no network. Use relative workspace paths or ~/.dsh/. One input per pipeline, 128 KiB per stage. " +
-                "Supports pwd, ls, echo, cat, grep (grep -r uses workspace search), wc, sort, uniq, head/tail -n, simple sed s/old/new/g, pipes. " +
+            else "Isolated text commands, no network. Use relative workspace paths or ~/.dsh/. 128 KiB per stage, 60s per call. cd and export persist per session. Background gets a snapshot. " +
+                "For scripts set script_files, including every desired output name. Otherwise supports pwd, cd, export, unset, ls -la, find -name/-type, tree, echo, cat, grep (-r uses workspace search), wc, sort, uniq, cut, tr, awk print fields, diff, head/tail -n, simple sed s/old/new/g, pipes, &&, ||, ; and last-component * or ? inputs. " +
                 when (policy) {
                     "read-only" -> "Strict read-only. No writes or escalation."
-                    "workspace-write" -> "Use >, >> or sed -i within granted folders without approval."
-                    else -> "For >, >> or sed -i request sandbox_permissions=workspace-write with justification."
-                } + (if (policy == "read-only") " " else " For unsupported commands, request sandbox_permissions=danger-full-access with justification only if necessary. Approval is once. Never retry a rejected action. ")) +
+                    "workspace-write" -> "Use mkdir, touch (create), cp, mv, rm (one text file), >, >> or sed -i within granted folders without approval."
+                    else -> "For mkdir, touch (create), cp, mv, rm (one text file), >, >> or sed -i request sandbox_permissions=workspace-write with justification."
+                } + (if (policy == "read-only") " " else " Prefer built-in tools before requesting sandbox_permissions=danger-full-access with justification. Never escalate syntax errors or nonzero exits automatically. Approval is once. Never retry a rejected action. ")) +
             "Use run_in_background instead of &. " +
             "Track every job id. Completion notices arrive at the next step. Do independent work instead of polling. " +
             "Collect relevant jobs before answering and cancel unnecessary ones.",
             JSONObject("""{"type":"object","additionalProperties":false,"required":["command"],"properties":{
                 "sandbox_permissions":{"type":"string","enum":["workspace-write","danger-full-access"],"description":"Pair with justification."},
                 "justification":{"type":"string","minLength":1,"description":"Explain why this command requires the requested permissions."},
+                "script_files":{"type":"array","maxItems":64,"items":{"type":"string"},"description":"Restricted Bash mode for loops, functions, heredocs and substitutions. List all relative UTF-8 inputs AND output names under the current sandbox directory. Final-component * and ? expand existing files. Use [] for no files. Fresh /work snapshot, no network, no persistent cd or exports. 256 KiB total, 32 changes, existing parents only. Nonzero exit discards changes. Run writes in foreground if approval needed."},
                 "command":{"type":"string"},"run_in_background":{"type":"boolean","description":"Return a job id immediately. Maximum runtime 30 minutes."}}}""").apply {
+                if (policy == FULL_ACCESS) getJSONObject("properties").remove("script_files")
                 if (policy == "read-only" || policy == FULL_ACCESS) {
                     getJSONObject("properties").remove("sandbox_permissions")
                     getJSONObject("properties").remove("justification")
@@ -75,9 +77,9 @@ internal object ShellJobs {
         }
     }
 
-    @Synchronized fun startSandbox(owner: String, command: String, reply: String,
+    @Synchronized fun startSandbox(owner: String, command: String, reply: String, changes: JSONArray = JSONArray(),
                                    work: (() -> Unit) -> WorkspaceMcp.Result): String =
-        register(owner, command, reply, work, null)
+        register(owner, command, reply, work, null, changes)
 
     @Synchronized fun start(owner: String, executable: String, directory: File, command: String, reply: String): String {
         check(jobs.values.count { it.live } < 4) { "Four jobs already running. Collect or stop one first." }
@@ -87,10 +89,10 @@ internal object ShellJobs {
     }
 
     private fun register(owner: String, command: String, reply: String,
-                         work: ((() -> Unit) -> WorkspaceMcp.Result)?, child: Process?): String {
+                         work: ((() -> Unit) -> WorkspaceMcp.Result)?, child: Process?, changes: JSONArray = JSONArray()): String {
         check(jobs.values.count { it.live } < 4) { "Four jobs already running. Collect or stop one first." }
         if (jobs.size >= 32) jobs.remove(jobs.values.first { !it.live }.id)
-        val job = Job(owner, command, child, reply, work)
+        val job = Job(owner, command, child, reply, work, changes)
         jobs[job.id] = job
         try {
             child?.outputStream?.close()
@@ -111,11 +113,19 @@ internal object ShellJobs {
     @Synchronized fun inspect(session: String, id: String): JSONObject =
         jobs[id]?.takeIf { it.owner == session }?.inspect() ?: error("Unknown background job.")
 
+    @Synchronized fun collectChanges(session: String, id: String): JSONArray? =
+        jobs[id]?.takeIf { it.owner == session }?.takeChanges()
+
     @Synchronized fun claim(session: String, id: String): Boolean =
         jobs[id]?.takeIf { it.owner == session }?.claim() == true
 
-    fun notices(session: String, replies: Set<String>? = null) = owned(session)
-        .filter { replies == null || it.reply in replies }.mapNotNull { it.notice() }
+    data class Notice(val text: String, val changes: JSONArray?)
+    fun finished(session: String, replies: Set<String>? = null) = owned(session)
+        .filter { replies == null || it.reply in replies }.mapNotNull { job ->
+            var changes: JSONArray? = null
+            job.notice { changes = it }?.let { Notice(it, changes) }
+        }
+    fun notices(session: String, replies: Set<String>? = null) = finished(session, replies).map { it.text }
 
     fun call(session: String, name: String, args: JSONObject, active: () -> Unit): String {
         active()
@@ -140,7 +150,7 @@ internal object ShellJobs {
     }
 
     private class Job(val owner: String, val command: String, val child: Process?, val reply: String,
-                      val work: ((() -> Unit) -> WorkspaceMcp.Result)?) {
+                      var work: ((() -> Unit) -> WorkspaceMcp.Result)?, private var changes: JSONArray) {
         val label = command.trim().lineSequence().first().take(160)
         private val startedAt = System.currentTimeMillis()
         private var finishedAt: Long? = null
@@ -246,6 +256,7 @@ internal object ShellJobs {
                         detail = reason
                         pending = true
                     }
+                    work = null
                     finishedAt = System.currentTimeMillis()
                     done.countDown()
                 }
@@ -285,8 +296,14 @@ internal object ShellJobs {
             return text + "\n" + line()
         }
 
-        @Synchronized fun notice(): String? {
+        @Synchronized fun takeChanges(): JSONArray? {
+            if (live || changes.length() == 0) return null
+            return changes.also { changes = JSONArray() }
+        }
+
+        @Synchronized fun notice(onChanges: (JSONArray) -> Unit): String? {
             if (!pending) return null
+            takeChanges()?.let(onChanges)
             pending = false
             val head = "background job $id (android_shell: $label) finished " + line()
             if (!dropped && stdout.length + stderr.length <= 2048) {

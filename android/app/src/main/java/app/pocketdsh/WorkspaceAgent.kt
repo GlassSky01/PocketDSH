@@ -220,12 +220,14 @@ internal class WorkspaceAgent(
                 context.appendStepContext(reading.text)
                 emit(reading.event().toString())
             }
-            if (terminal != null) for (notice in ShellJobs.notices(terminal.session, jobReplies)) {
-                context.appendStepContext(notice)
+            if (terminal != null) for ((noticeText, jobChanges) in ShellJobs.finished(terminal.session, jobReplies)) {
+                if (jobChanges != null) skills.invalidate()
+                context.appendStepContext(noticeText)
                 emit(JSONObject().put("type", "pocketdsh_context").put("context", JSONObject()
                     .put("id", java.util.UUID.randomUUID().toString()).put("at", System.currentTimeMillis())
-                    .put("text", notice).put("source", JSONObject().put("kind", "tool-jobs").put("form", "notice")
-                        .put("summary", notice.substringBefore(". Output:").take(240)))).toString())
+                    .put("workspaceChanges", jobChanges)
+                    .put("text", noticeText).put("source", JSONObject().put("kind", "tool-jobs").put("form", "notice")
+                        .put("summary", noticeText.substringBefore(". Output:").take(240)))).toString())
             }
             var turn = WorkspaceTurn(openAI, blockOffset, emit)
             val error = try {
@@ -317,10 +319,13 @@ internal class WorkspaceAgent(
                         terminal.dispatch(checkNotNull(call.args), filePolicy, storage, home,
                             options.getJSONObject("fileObservation").getString("reply"), ensureActive, { request ->
                                 questions.approve(call.name, request).also { approval = if (it) "approved" else "rejected" }
-                            }, ::record)
+                            }, textTools::observe, changes::record, ::record)
                     } else if (call.name in ShellJobs.controls) {
                         check(terminal != null) { "Android shell unavailable." }
-                        WorkspaceMcp.Result(ShellJobs.call(terminal.session, call.name, checkNotNull(call.args), ensureActive), false)
+                        val output = ShellJobs.call(terminal.session, call.name, checkNotNull(call.args), ensureActive)
+                        if (call.name == "job_output") ShellJobs.collectChanges(terminal.session, call.args.getString("job_id"))
+                            ?.objects()?.forEach(fileChanges::put)
+                        WorkspaceMcp.Result(output, false)
                     } else if (mcp.contains(call.name)) mcp.call(call.name, checkNotNull(call.args))
                     else if (textTools.handles(call.name)) WorkspaceMcp.Result(
                         textTools.call(call.name, if (filePolicy == "request-write" && call.name in mutations)
@@ -387,7 +392,13 @@ internal class WorkspaceAgent(
                     skills.invalidate()
                 }
                 val timeout = result.exceptionOrNull() as? ToolTimeoutError
-                val toolOutput = result.getOrElse { WorkspaceMcp.Result("Error: ${it.message ?: "The tool operation failed."}", true) }
+                val shellFailure = if (call.name == "android_shell") result.exceptionOrNull()?.let {
+                    shellFailure(it, outcome.approval)
+                } else null
+                val errorCode = timeout?.code ?: shellFailure?.first
+                val toolOutput = result.getOrElse {
+                    WorkspaceMcp.Result(shellFailure?.second ?: "Error: ${it.message ?: "The tool operation failed."}", true)
+                }
                 emit(activity.put("status", if (toolOutput.isError) "failed" else "done")
                     .put("durationMs", finished - toolStartedAt).toString())
                 val preview = if (call.name in setOf("read_tool_output", UserQuestions.NAME, "get_goal", "create_goal", "update_goal")) WorkspaceToolOutputs.Preview(toolOutput.content)
@@ -409,13 +420,13 @@ internal class WorkspaceAgent(
                     .put("approval", outcome.approval)
                     .put("imageRef", outcome.image?.let(images::save))
                     .put("presented", outcome.presented)
-                    .put("errorCode", timeout?.code)
+                    .put("errorCode", errorCode)
                     .put("output", preview.text).put("isError", toolOutput.isError)
                     .put("patchDiagnostics", (result.exceptionOrNull() as? PatchFailure)?.diagnostics)
                     .put("outputRef", preview.ref).put("workspaceChange", fileChanges.optJSONObject(0))
                     .put("workspaceChanges", fileChanges.takeIf { it.length() > 1 || toolOutput.isError && it.length() > 0 })).toString())
                 val trace = JSONObject().put("step", step + 1).put("tool", call.name).put("ok", !toolOutput.isError)
-                    .put("errorCode", timeout?.code)
+                    .put("errorCode", errorCode)
                 trace.put("approval", outcome.approval)
                 if (call.name !in ShellJobs.controls && call.name != "android_shell" && call.name != "search_shared_files" && call.name != "read_shared_file" && !call.name.startsWith("mcp__")) {
                     trace.put("result", preview.text)

@@ -9,6 +9,10 @@ internal class TextTools(private val workspace: WorkspaceStorage?, private val h
                          private val active: () -> Unit) {
     private val observed = FileObservations.open(observation, workspace, home)
 
+    fun observe(label: String, text: String?) {
+        observed[label] = text?.let(::digest)
+    }
+
     fun forget(label: String) {
         synchronized(observed) {
             observed.keys.removeAll { it == label || it.startsWith("$label/") }
