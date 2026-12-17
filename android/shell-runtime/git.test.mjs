@@ -808,3 +808,30 @@ test('linear rebase keeps original on abort and resumes or skips a middle confli
   assert.equal(git('status', '--short'), '')
   git('fsck', '--strict')
 })
+
+test('renames compare to Git across the index, a modified move, commits and followed history', async t => {
+  const { git, run, write, save } = project(t)
+  write('long', 'alpha\nbeta\ngamma\ndelta\nlast\n')
+  save('start')
+  git('mv', 'long', 'src/moved')
+  git('mv', 'src/data', 'binary')
+  write('src/moved', 'alpha\nbeta\ngamma\ndelta\nnext\n')
+  git('add', '.')
+  for (const cmd of ['status --short', 'status --short --no-renames', 'status --short -M95%',
+    'diff --cached', 'diff --cached --name-status', 'diff --cached -M90% --name-status', 'diff --cached --name-only',
+    'diff --cached --no-renames --name-only']) {
+    const args = cmd.split(' ')
+    assert.equal(await run(args), git(...args), cmd)
+  }
+  git('commit', '-qm', 'moved')
+  write('src/moved', 'after\n')
+  save('after')
+  for (const cmd of ['log --format=%s --follow -- src/moved', 'log --format=%s --follow -- binary',
+    'log --oneline --name-status -n 3', 'log --oneline --since=2001-01-01', 'log --oneline --until=2001-01-01',
+    'show --oneline HEAD^', 'diff --name-status HEAD~2 HEAD^']) {
+    const args = cmd.split(' ')
+    assert.equal(await run(args), git(...args), cmd)
+  }
+  await assert.rejects(run(['log', '--follow']))
+  await assert.rejects(run(['log', '--follow', '--', 'src/moved', 'binary']))
+})

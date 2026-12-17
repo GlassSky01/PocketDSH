@@ -1,9 +1,10 @@
-import { currentBranch, listBranches, listTags, readCommit, readTree } from 'isomorphic-git'
-import { checkPath, revision } from './git-diff.mjs'
+import { currentBranch, listBranches, listTags, readCommit, readTree, TREE, walk } from 'isomorphic-git'
+import { checkPath, revision, inspectGit } from './git-diff.mjs'
+import { detectRenames, renameFlag } from './git-renames.mjs'
 
 const token = /%(?:[ac][netid]|[hHsbBPpn%D])/g
 function parse(args) {
-  const flags = { skip: 0, limit: 10, format: 'oneline', paths: [] }
+  const flags = { skip: 0, limit: 10, format: 'oneline', paths: [], threshold: 50 }
   for (let i = 0; i < args.length; i++) {
     const arg = args[i]
     if (arg === '--') {
@@ -15,6 +16,18 @@ function parse(args) {
     }
     if (arg === '--oneline') {
       flags.format = 'oneline'
+    } else if (arg === '--follow') {
+      flags.follow = flags['first-parent'] = true
+    } else if (renameFlag(arg) !== undefined) {
+      flags.threshold = renameFlag(arg)
+      flags.rename = arg
+    } else if (['--name-only', '--name-status', '--patch', '-p'].includes(arg)) {
+      flags.details = arg
+    } else if (/^--(?:since|until|after|before)=/.test(arg)) {
+      const [key, value] = arg.slice(2).split('=')
+      const time = /^@?\d{9,11}$/.test(value) ? Number(value.replace(/^@/, '')) : Date.parse(value) / 1000
+      if (!Number.isFinite(time)) throw Error('Use an ISO date or Unix timestamp')
+      flags[key === 'since' || key === 'after' ? 'since' : 'until'] = time
     } else if (arg === '--no-decorate') {
       flags.decorate = false
     } else if (['--all', '--reverse', '--first-parent', '--decorate', '--no-merges', '--merges'].includes(arg)) {
@@ -40,6 +53,9 @@ function parse(args) {
     } else {
       throw Error('Unsupported git log option: ' + arg)
     }
+  }
+  if (flags.follow && (flags.paths.length !== 1 || flags.all || !flags.threshold)) {
+    throw Error('Use --follow with one file and one history')
   }
   if (flags.all && flags.ref) {
     throw Error('Choose --all or one revision range')
@@ -149,8 +165,25 @@ export async function history(repo, args) {
     }
     return tree
   }
+  async function follow(commit) {
+    if (!flags.follow || !commit.parent.length) return
+    const path = flags.paths[0]
+    const before = (await load(commit.parent[0])).commit.tree
+    const oid = await lookup(commit.tree, path)
+    if (!oid || await lookup(before, path)) return
+    const removed = await walk({ ...repo, trees: [TREE({ ref: before }), TREE({ ref: commit.tree })],
+      map: async (name, [a, b]) => {
+        if (name === '.') return
+        if (!a || await a.oid() === await b?.oid()) return null
+        if (!b && await a.type() === 'blob') return { path: name, oid: await a.oid() }
+      },
+    })
+    const pairs = await detectRenames(repo, removed, [{ path, oid }], flags.threshold)
+    return pairs.get(path)?.old.path
+  }
   async function include(commit) {
-    if (flags['no-merges'] && commit.parent.length > 1 || flags.merges && commit.parent.length < 2 ||
+    if (commit.committer.timestamp < (flags.since ?? -Infinity) || commit.committer.timestamp > (flags.until ?? Infinity) ||
+        flags['no-merges'] && commit.parent.length > 1 || flags.merges && commit.parent.length < 2 ||
         flags.author && !(commit.author.name + ' <' + commit.author.email + '>').includes(flags.author) ||
         flags.grep && !commit.message.includes(flags.grep)) {
       return false
@@ -170,13 +203,25 @@ export async function history(repo, args) {
   while (pending.length && rows.length < flags.limit) {
     pending.sort((a, b) => b.commit.committer.timestamp - a.commit.committer.timestamp)
     const row = pending.shift()
+    const renamed = await follow(row.commit)
     if (await include(row.commit)) {
       if (flags.skip > 0) {
         flags.skip--
       } else {
-        rows.push(render(row, flags, labels.get(row.oid) ?? []))
+        let title = render(row, flags, labels.get(row.oid) ?? [])
+        if (flags.details) {
+          const opts = ['--oneline', row.oid]
+          if (flags.details.startsWith('--name-')) opts.push(flags.details)
+          if (flags.rename) opts.push(flags.rename)
+          if (flags.paths.length) opts.push('--', ...flags.paths)
+          if (renamed) opts.push(renamed)
+          const details = (await inspectGit(repo, 'show', opts)).split('\n').slice(1).join('\n').trimEnd()
+          if (details) title += '\n' + details
+        }
+        rows.push(title)
       }
     }
+    if (renamed) flags.paths[0] = renamed
     if (rows.length < flags.limit) {
       for (const parent of flags['first-parent'] ? row.commit.parent.slice(0, 1) : row.commit.parent) {
         if (!seen.has(parent)) {

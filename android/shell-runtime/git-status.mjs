@@ -1,3 +1,4 @@
+import { detectRenames, renameFlag } from './git-renames.mjs'
 import { readIndex, conflictStatus } from './git-index.mjs'
 import { getConfig, isIgnored, STAGE, TREE, walk, WORKDIR } from 'isomorphic-git'
 
@@ -60,33 +61,34 @@ export async function status(repo, args, checkPath) {
   const paths = split === -1 ? [] : args.slice(split + 1).map(checkPath)
   const supported = new Set(['--short', '-s', '--porcelain', '--porcelain=v1', '-uno', '-uall',
     '--untracked-files=no', '--untracked-files=all', '--no-renames', '--renames'])
-  if (flags.some(flag => !supported.has(flag))) {
+  if (flags.some(flag => !supported.has(flag) && renameFlag(flag) === undefined)) {
     throw Error('Expected git status --short [-- path]')
   }
   const include = !flags.some(flag => flag === '-uno' || flag === '--untracked-files=no')
   const { conflicts } = await readIndex(repo)
   const rows = await statusRows(repo, paths, include)
-  const sources = new Map()
-  if (!flags.includes('--no-renames')) {
-    for (const { path, a, b } of rows) {
-      if (a && !b && !conflicts.has(path)) {
-        if (!sources.has(a)) {
-          sources.set(a, [])
-        }
-        sources.get(a).push(path)
-      }
-    }
+  let threshold = 50
+  for (const flag of flags) {
+    const value = renameFlag(flag)
+    if (value !== undefined) threshold = value
   }
+  const removed = [], added = []
+  for (const { path, a, b } of rows) {
+    if (conflicts.has(path)) continue
+    if (a && !b) removed.push({ path, oid: a })
+    if (b && !a) added.push({ path, oid: b })
+  }
+  const pairs = await detectRenames(repo, removed, added, threshold)
   const code = (a, b) => a === b ? ' ' : !a ? 'A' : !b ? 'D' : 'M'
   const renamed = new Set()
   const tracked = []
   const other = []
-  for (const { b, values: [path, head, work, index] } of rows) {
+  for (const { values: [path, head, work, index] } of rows) {
     if (conflicts.has(path)) continue
     if (!index && work && include) {
       other.push('?? ' + path)
     }
-    const source = !head && index && sources.get(b)?.shift()
+    const source = pairs.get(path)?.old.path
     if (source) {
       renamed.add(source)
     }

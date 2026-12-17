@@ -1,3 +1,4 @@
+import { detectRenames, renameFlag } from './git-renames.mjs'
 import { readIndex } from './git-index.mjs'
 import { workingOid } from './git-status.mjs'
 import { createTwoFilesPatch } from 'diff'
@@ -94,22 +95,25 @@ export async function revision(repo, ref) {
   return oid
 }
 
-async function patch(repo, path, old, next, format, work) {
-  const [a, b] = await Promise.all([old?.oid(), work ? workingOid(repo, path, next) : next?.oid()])
+async function patch(repo, row, format, work, rename) {
+  const { path, next, b } = row
+  const { old, a, path: source } = rename?.old ?? row
   const from = old && (await old.mode()).toString(8)
   const to = next && (work && from ? from : (await next.mode()).toString(8))
-  if (a === b && from === to) return
+  if (!rename && a === b && from === to) return
   if (format === '--name-only') return path + '\n'
+  if (format === '--name-status' && rename) return 'R' + String(rename.score).padStart(3, '0') + '\t' + source + '\t' + path + '\n'
   if (format === '--name-status') return (!old ? 'A' : !next ? 'D' : 'M') + '\t' + path + '\n'
 
-  let out = 'diff --git a/' + path + ' b/' + path + '\n'
+  let out = 'diff --git a/' + source + ' b/' + path + '\n'
+  if (rename) out += 'similarity index ' + rename.score + '%\nrename from ' + source + '\nrename to ' + path + '\n'
   if (!old) out += 'new file mode ' + to + '\n'
   else if (!next) out += 'deleted file mode ' + from + '\n'
   else if (from !== to) out += 'old mode ' + from + '\nnew mode ' + to + '\n'
   if (a === b) return out
   out += 'index ' + (a?.slice(0, 7) ?? empty) + '..' + (b?.slice(0, 7) ?? empty) +
     (from === to ? ' ' + from : '') + '\n'
-  const left = old ? 'a/' + path : '/dev/null'
+  const left = old ? 'a/' + source : '/dev/null'
   const right = next ? 'b/' + path : '/dev/null'
   const before = a ? text((await readBlob({ ...repo, oid: a })).blob) : ''
   const after = b ? text(work ? await next.content() : (await readBlob({ ...repo, oid: b })).blob) : ''
@@ -117,11 +121,18 @@ async function patch(repo, path, old, next, format, work) {
   if (before === after) return out
   const unified = createTwoFilesPatch(left, right, before, after, undefined, undefined, { context: 3, timeout: 1500 })
   if (!unified) throw Error('Diff too complex. Narrow the path.')
+  const lines = before.split('\n')
   return out + unified.slice(unified.indexOf('\n') + 1)
-    .replace(/^@@ -[\d,]+ \+[\d,]+ @@/gm, line => line.replace(/,1 /g, ' '))
+    .replace(/^@@ -(\d+)(?:,\d+)? \+[\d,]+ @@/gm, (line, start) => {
+      const header = line.replace(/,1 /g, ' ')
+      for (let i = Number(start) - 2; i >= 0; i--) {
+        if (/^[a-zA-Z_$]/.test(lines[i])) return header + ' ' + lines[i].trimEnd().slice(0, 80)
+      }
+      return header
+    })
 }
 
-async function compare(repo, left, right, work, paths, format) {
+async function compare(repo, left, right, work, paths, format, threshold) {
   const trees = left ? [left, right] : [right]
   if (work && left) trees.push(STAGE())
   let size = 0
@@ -136,12 +147,26 @@ async function compare(repo, left, right, work, paths, format) {
     const types = await Promise.all([old?.type(), next?.type()])
     if (types.every(type => !type || type === 'tree')) return
     if (types.some(type => type && type !== 'blob')) throw Error('Unsupported Git entry: ' + path)
-    const result = await patch(repo, path, old, next, format, work)
+    const [a, b] = await Promise.all([old?.oid(), work ? workingOid(repo, path, next) : next?.oid()])
+    if (a === b && (work || await old?.mode() === await next?.mode())) return
+    return { path, old, next, a, b }
+  } })
+  const removed = [], added = []
+  for (const row of rows) {
+    if (row.a && !row.b) removed.push({ ...row, oid: row.a })
+    if (row.b && !row.a) added.push({ ...row, oid: row.b, read: work ? () => row.next.content() : undefined })
+  }
+  const pairs = await detectRenames(repo, removed, added, threshold)
+  const skip = new Set([...pairs.values()].map(pair => pair.old.path))
+  const out = []
+  for (const row of rows) {
+    if (skip.has(row.path)) continue
+    const result = await patch(repo, row, format, work, pairs.get(row.path))
     size += result?.length ?? 0
     if (size > 60000) throw Error('Diff too large. Use --name-only or -- path.')
-    return result
-  } })
-  return rows.join('')
+    out.push(result)
+  }
+  return out.join('')
 }
 
 export async function stagedBlob(repo, filepath) {
@@ -161,8 +186,13 @@ export async function inspectGit(repo, cmd, args) {
   const refs = flags.filter(arg => !arg.startsWith('-'))
   const format = flags.find(arg => ['--name-only', '--name-status'].includes(arg))
   const staged = flags.includes('--cached') || flags.includes('--staged')
+  let threshold = 50
+  for (const flag of flags) {
+    const value = renameFlag(flag)
+    if (value !== undefined) threshold = value
+  }
   const allowed = cmd === 'show' ? ['--oneline', '-s', '--no-patch'] : ['--staged', '--cached']
-  if (flags.some(arg => arg.startsWith('-') && arg !== format && !allowed.includes(arg))) throw Error('Unsupported git ' + cmd + ' option')
+  if (flags.some(arg => arg.startsWith('-') && arg !== format && !allowed.includes(arg) && renameFlag(arg) === undefined)) throw Error('Unsupported git ' + cmd + ' option')
   if (cmd === 'show') {
     if (refs.length > 1) throw Error('Expected git show [revision[:path]]')
     const ref = refs[0] ?? 'HEAD'
@@ -191,7 +221,7 @@ export async function inspectGit(repo, cmd, args) {
         new Date(author.timestamp * 1000).toISOString() + '\n\n' + commit.message.trimEnd().replace(/^/gm, '    ') + '\n'
     if (flags.includes('-s') || flags.includes('--no-patch')) return header
     const parent = commit.parent[0]
-    const changes = await compare(repo, parent && TREE({ ref: parent }), TREE({ ref: oid }), false, paths, format)
+    const changes = await compare(repo, parent && TREE({ ref: parent }), TREE({ ref: oid }), false, paths, format, threshold)
     return header + (changes && !flags.includes('--oneline') ? '\n' : '') + changes
   }
   if (refs.length > (staged ? 1 : 2)) throw Error('Expected git diff [--cached] [revision] [-- path]')
@@ -199,5 +229,5 @@ export async function inspectGit(repo, cmd, args) {
   const left = refs.length ? await tree(refs[0]) : staged ? TREE({ ref: 'HEAD' }) : STAGE()
   const work = !staged && refs.length < 2
   const right = work ? working() : staged ? STAGE() : await tree(refs[1])
-  return compare(repo, left, right, work, paths, format)
+  return compare(repo, left, right, work, paths, format, threshold)
 }
