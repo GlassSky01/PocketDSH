@@ -179,7 +179,12 @@ internal fun verifyTextTools(cache: File) {
     check(apply("x\n\n", "@@\n+y\n@@\n+z") == "x\ny\nz\n")
     check(apply("only", "@@\n-only") == "")
     rejected("patch line 3 (context)") { apply("x", "@@ missing\n-x\n+y") }
-    rejected("PATCH_INVALID") { apply("x", "*** Move to: other") }
+    rejected("PATCH_SYNTAX") { apply("x", "*** Move to: other") }
+    var reads = 0
+    val syntax = runCatching {
+        planPatch("\n*** Begin Patch\n*** Delete File: a\n*** Add File: x\nwrong\n*** End Patch") { reads++; null }
+    }.exceptionOrNull() as PatchFailure
+    check(reads == 0 && syntax.code == "PATCH_SYNTAX" && syntax.diagnostics.getJSONObject(0).getInt("patchLine") == 5)
     check(planPatch("<<'EOF'\n*** Begin Patch\n*** Update File: item\n-x\n+y\n*** End Patch\nEOF") {
         "x"
     }.single().changes.single().after == "y\n")
@@ -188,12 +193,16 @@ internal fun verifyTextTools(cache: File) {
     check(sequence.lines().drop(1) == listOf("A chain.txt", "M chain.txt", "M chain.txt"))
     val chain = File(directory, "chain.txt")
     check(chain.readText() == "finished\n")
-    val problems = runCatching {
+    val failure = runCatching {
         patch("*** Add File: untouched.txt\n+new\n*** Update File: chain.txt\n@@\n-absent\n+bad\n" +
             "*** Delete File: missing.txt\n*** Update File: chain.txt\n@@\n-finished\n+ok")
-    }.exceptionOrNull()?.message.orEmpty()
+    }.exceptionOrNull() as PatchFailure
+    val problems = failure.message.orEmpty()
+    check(failure.diagnostics.getJSONObject(0).getInt("hunkLine") == 5)
+    check(failure.diagnostics.getJSONObject(0).getString("stage") == "oldLines")
+    check(failure.diagnostics.getJSONObject(1).getString("code") == "FS_NOT_FOUND")
     check("2 problems" in problems && "operation 2" in problems && "operation 3" in problems &&
-        "operation 4" !in problems && "FS_PATCH_MISMATCH" in problems && "FS_NOT_FOUND" in problems) { problems }
+        "operation 4" !in problems && "FS_PATCH_MISMATCH" in problems && "missing.txt" in problems) { problems }
     check(!File(directory, "untouched.txt").exists() && chain.readText() == "finished\n")
     patch("*** Delete File: chain.txt\n*** Add File: chain.txt\n+again")
     check(chain.readText() == "again\n")

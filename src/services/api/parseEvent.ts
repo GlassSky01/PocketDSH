@@ -270,6 +270,9 @@ const readPatchDiagnostic = (value: unknown): import('./types.js').PatchDiagnost
     return undefined
   }
   return { index, patchLine, kind, path, status,
+    code: isString(value.code) ? value.code : undefined,
+    hunkLine: typeof value.hunkLine === 'number' && isIndex(value.hunkLine) ? value.hunkLine : undefined,
+    stage: value.stage === 'context' || value.stage === 'oldLines' ? value.stage : undefined,
     destination: isString(value.destination) ? value.destination : undefined,
     message: isString(value.message) ? value.message : undefined,
     destinationWritten: value.destinationWritten === true || undefined }

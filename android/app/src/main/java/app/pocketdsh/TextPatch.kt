@@ -14,105 +14,20 @@ internal fun restoreLineEndings(before: String, normalized: String): String {
 
 internal data class TextChange(val path: String, val before: String?, val after: String?)
 
-// Match the DSH NormalizeToLf order. Exhaust each pass before relaxing the next one.
-private fun patchSpace(c: Char) = c.isWhitespace() || c == '\u0085'
-private fun punctuation(line: String) = buildString {
-    for (c in line.trim(::patchSpace)) append(when (c) {
-        in '\u2010'..'\u2015', '\u2212' -> '-'
-        in '\u2018'..'\u201b' -> '\''
-        in '\u201c'..'\u201f' -> '"'
-        '\u00a0', in '\u2002'..'\u200a', '\u202f', '\u205f', '\u3000' -> ' '
-        else -> c
-    })
-}
+internal class PatchFailure(message: String, val diagnostics: JSONArray, cause: Throwable? = null,
+                            val code: String = "FS_IO_ERROR") : IllegalStateException("$code: $message", cause)
 
-private val passes = listOf<(String) -> String>(
-    { it }, { it.trimEnd(::patchSpace) }, { it.trim(::patchSpace) }, ::punctuation
-)
-
-private fun findBlock(lines: List<String>, pattern: List<String>, cursor: Int, eof: Boolean): Int? {
-    if (pattern.isEmpty()) return cursor
-    val last = lines.size - pattern.size
-    if (last < 0) return null
-    for (normalize in passes) {
-        val expected = pattern.map(normalize)
-        for (start in (if (eof) last else cursor)..last) {
-            if (expected.indices.all { normalize(lines[start + it]) == expected[it] }) return start
-        }
+private val errorPrefix = Regex("^([A-Z][A-Z_]+): ")
+private fun patchCode(e: Exception) = when (e) {
+    is PatchMismatch -> "FS_PATCH_MISMATCH"
+    is WorkspaceFiles.BinaryContent -> "FS_NOT_TEXT"
+    is WorkspaceFiles.TextTooLarge -> "FS_TOO_LARGE"
+    else -> when (val code = errorPrefix.find(e.message.orEmpty())?.groupValues?.get(1)) {
+        "FS_CHANGED" -> "FS_STALE_VERSION"
+        "FS_NOT_READ" -> "FS_NOT_OBSERVED"
+        else -> code ?: "FS_IO_ERROR"
     }
-    return null
 }
-
-private data class Replacement(val start: Int, val length: Int, val lines: List<String>)
-
-private fun updateText(before: String, path: String,
-                       lines: List<String>, start: Int, end: Int): String {
-    val original = before.replace("\r\n", "\n").split('\n').toMutableList()
-    if (original.last() == "") original.removeAt(original.lastIndex)
-    val edits = mutableListOf<Replacement>()
-    var cursor = 0
-    var i = start
-    while (i < end && !lines[i].startsWith("*** ")) {
-        val number = i + 1
-        val marker = lines[i].trimEnd(::patchSpace)
-        val explicit = marker == "@@" || marker.startsWith("@@ ")
-        if (explicit) i++
-        else require(edits.isEmpty()) { "PATCH_INVALID: expected @@ at line $number" }
-        fun mismatch(stage: String, expected: String): Nothing {
-            val preview = expected.take(80) + if (expected.length > 80) "…" else ""
-            error("FS_PATCH_MISMATCH: cannot patch \"$path\": hunk at patch line $number ($stage) does not match — $preview")
-        }
-        val old = mutableListOf<String>()
-        val new = mutableListOf<String>()
-        while (i < end) {
-            val row = lines[i]
-            when (row.firstOrNull()) {
-                '+', '-', ' ', null -> {
-                    if (!row.startsWith("+")) old.add(row.drop(1))
-                    if (!row.startsWith("-")) new.add(row.drop(1))
-                    i++
-                }
-                else -> break
-            }
-        }
-        require(old.isNotEmpty() || new.isNotEmpty()) { "PATCH_INVALID: empty hunk at line $number" }
-        val eof = lines[i].trimEnd(::patchSpace) == "*** End of File"
-        if (eof) {
-            i++
-            while (i < end && lines[i].isBlank()) i++
-        }
-        if (marker.startsWith("@@ ")) {
-            val anchor = marker.drop(3)
-            cursor = (findBlock(original, listOf(anchor), cursor, false) ?: mismatch("context", anchor)) + 1
-        }
-        if (old.isEmpty()) {
-            val at = if (original.lastOrNull() == "") original.lastIndex else original.size
-            edits.add(Replacement(at, 0, new))
-            continue
-        }
-        val first = old.first()
-        var pos = findBlock(original, old, cursor, eof)
-        if (pos == null && old.last() == "") {
-            old.removeAt(old.lastIndex)
-            if (new.lastOrNull() == "") new.removeAt(new.lastIndex)
-            pos = findBlock(original, old, cursor, eof)
-        }
-        val at = pos ?: mismatch("oldLines", first)
-        edits.add(Replacement(at, old.size, new))
-        cursor = at + old.size
-    }
-    require(edits.isNotEmpty()) { "PATCH_INVALID: update for $path requires a hunk" }
-    for (edit in edits.sortedBy { it.start }.asReversed()) {
-        original.subList(edit.start, minOf(original.size, edit.start + edit.length)).clear()
-        original.addAll(edit.start, edit.lines)
-    }
-    if (original.lastOrNull() != "") original.add("")
-    require(i == end) { "PATCH_INVALID: unexpected marker at line " + (i + 1) }
-    return original.joinToString("\n")
-}
-
-internal class PatchFailure(message: String, val diagnostics: JSONArray, cause: Throwable? = null) :
-    IllegalStateException(message, cause)
 
 internal data class PatchOperation(
     val index: Int, val line: Int, val kind: String, val path: String, val destination: String?,
@@ -138,17 +53,14 @@ private fun List<PatchOperation>.summaries() = sortedBy { "AMD".indexOf(it.summa
 /** Only admitted operations feed the next operation. No writes occur during simulation. */
 internal fun planPatch(input: String, resolve: (String) -> String = { it },
                        validate: (TextChange) -> Unit = {}, load: (String) -> String?): List<PatchOperation> {
-    val lines = input.replace("\r\n", "\n").split('\n')
-    fun invalid(reason: String): Nothing = error("PATCH_INVALID: $reason")
-    var first = lines.indexOfFirst { it.isNotBlank() }
-    var last = lines.indexOfLast { it.isNotBlank() }
-    if (first < 0) invalid("Empty patch.")
-    if (lines[first].trim() in setOf("<<EOF", "<<'EOF'", "<<\"EOF\"") && lines[last].trim() == "EOF") {
-        first++
-        last--
+    val operations = try {
+        parsePatch(input)
+    } catch (syntax: PatchSyntax) {
+        val message = checkNotNull(syntax.message)
+        val entry = JSONObject().put("index", 0).put("patchLine", syntax.line).put("kind", "syntax")
+            .put("path", "").put("status", "refused").put("code", "PATCH_SYNTAX").put("message", message)
+        throw PatchFailure(message, JSONArray().put(entry), syntax, "PATCH_SYNTAX")
     }
-    if (first >= last || lines[first].trim() != "*** Begin Patch" || lines[last].trim() != "*** End Patch")
-        invalid("Missing patch envelope.")
     val staged = mutableMapOf<String, String?>()
     val directories = mutableSetOf<String>()
     fun parents(path: String) = generateSequence(path.substringBeforeLast('/', "")) {
@@ -158,43 +70,26 @@ internal fun planPatch(input: String, resolve: (String) -> String = { it },
     val plan = mutableListOf<PatchOperation>()
     val refused = mutableListOf<String>()
     val diagnostics = JSONArray()
-    val headers = mapOf("*** Add File: " to "add", "*** Delete File: " to "delete", "*** Update File: " to "update")
-    var i = first + 1
-    while (i < last) {
-        val line = i + 1
-        val header = headers.keys.firstOrNull { lines[i].startsWith(it) } ?: invalid("Expected file header at line $line")
-        val raw = lines[i++].drop(header.length).trim()
-        val move = if (headers[header] == "update" && i < last && lines[i].startsWith("*** Move to: "))
-            lines[i++].removePrefix("*** Move to: ").trim() else null
-        val start = i
-        while (i < last && headers.keys.none { lines[i].startsWith(it) }) i++
-        val kind = if (move != null) "move" else headers.getValue(header)
-        val op = PatchOperation(plan.size + refused.size + 1, line, kind, raw, move, emptyList())
+    for ((index, operation) in operations.withIndex()) {
+        val raw = operation.path
+        val move = operation.move
+        val kind = if (move != null) "move" else operation.action
+        val op = PatchOperation(index + 1, operation.line, kind, raw, move, emptyList())
         try {
             val path = resolve(raw)
             val destination = move?.let(resolve)
-            require(destination != path) { "PATCH_CONFLICT: source and destination are identical." }
+            require(destination != path) { "FS_SAME_TARGET: cannot move \"$path\" to itself" }
             val before = state(path)
             val changes = when (kind) {
-                "add" -> {
-                    val content = buildString {
-                        for (n in start until i) {
-                            if (!lines[n].startsWith("+")) invalid("Expected + at line " + (n + 1))
-                            appendLine(lines[n].drop(1))
-                        }
-                    }
-                    listOf(TextChange(path, before, content))
-                }
-                "delete" -> {
-                    if (i != start) invalid("Unexpected delete content at line " + (start + 1))
-                    listOf(TextChange(path, before ?: error("FS_NOT_FOUND: $path"), null))
-                }
+                "add" -> listOf(TextChange(path, before, operation.content.toString()))
+                "delete" -> listOf(TextChange(path, before ?: error("FS_NOT_FOUND: $path"), null))
                 else -> {
                     val source = before ?: error("FS_NOT_FOUND: $path")
+                    val target = destination?.let(::state)
                     val after = restoreLineEndings(source,
-                        updateText(source.removePrefix("\uFEFF"), path, lines, start, i))
+                        updateText(source.removePrefix("\uFEFF"), path, operation.hunks))
                     if (destination == null) listOf(TextChange(path, before, after))
-                    else listOf(TextChange(destination, state(destination), after), TextChange(path, before, null))
+                    else listOf(TextChange(destination, target, after), TextChange(path, before, null))
                 }
             }
             for (change in changes) {
@@ -212,12 +107,16 @@ internal fun planPatch(input: String, resolve: (String) -> String = { it },
             plan.add(op.copy(path = path, destination = destination, changes = changes))
         } catch (error: Exception) {
             if (error is java.util.concurrent.CancellationException || error is InterruptedException) throw error
-            diagnostics.put(op.diagnostic("refused", error.message))
-            refused.add(op.describe() + ": " + (error.message ?: "FS_IO_ERROR"))
+            if (error is ToolTimeoutError) throw error
+            val message = errorPrefix.replaceFirst(error.message ?: "File operation failed.", "")
+            val detail = op.diagnostic("refused", message).put("code", patchCode(error))
+            if (error is PatchMismatch) detail.put("hunkLine", error.hunkLine).put("stage", error.stage)
+            diagnostics.put(detail)
+            refused.add("- operation ${op.index} ($kind $raw, patch line ${op.line}): $message")
         }
     }
     if (refused.isNotEmpty()) throw PatchFailure(
-        "Patch rejected before any change (" + refused.size + " problems):\n" + refused.joinToString("\n"), diagnostics
+        "Patch rejected before any change (" + refused.size + " problems):\n" + refused.joinToString("\n"), diagnostics, code = diagnostics.getJSONObject(0).getString("code")
     )
     return plan
 }
@@ -244,12 +143,13 @@ internal fun executePatch(plan: List<PatchOperation>, batch: WorkspaceTransactio
                 n == index -> "failed"
                 else -> "rolled_back"
             }
-            diagnostics.put(op.diagnostic(status, failure.message.takeIf { n == index }))
+            diagnostics.put(op.diagnostic(status, failure.message.takeIf { n == index })
+                .put("code", patchCode(failure).takeIf { n == index }))
         }
         val outcome = if (batch.incomplete) "Recovery incomplete. Check affected paths before retrying."
             else "No patch changes retained."
         throw PatchFailure("Patch failed at " + plan[index].describe() + ": " +
-            (failure.message ?: "FS_IO_ERROR") + "\n" + outcome, diagnostics, failure)
+            (failure.message ?: "FS_IO_ERROR") + "\n" + outcome, diagnostics, failure, patchCode(failure))
     }
     return "Success. Updated the following files:\n" + plan.summaries()
 }

@@ -396,7 +396,7 @@ internal class WorkspaceAgent(
                 val shellFailure = if (call.name == "android_shell") result.exceptionOrNull()?.let {
                     shellFailure(it, outcome.approval)
                 } else null
-                val errorCode = timeout?.code ?: shellFailure?.first
+                val errorCode = timeout?.code ?: shellFailure?.first ?: (result.exceptionOrNull() as? PatchFailure)?.code
                 val toolOutput = result.getOrElse {
                     WorkspaceMcp.Result(shellFailure?.second ?: "Error: ${it.message ?: "The tool operation failed."}", true)
                 }

@@ -240,6 +240,9 @@ export type WorkspaceFileChange = { path: string } & (
 export type PatchDiagnostic = {
   index: number
   patchLine: number
+  code?: string
+  hunkLine?: number
+  stage?: 'context' | 'oldLines'
   kind: string
   path: string
   destination?: string
