@@ -48,7 +48,7 @@ internal class ScriptSnapshot(
                     require(entries.sumOf { it.length } <= 131072) { "[limit] Directory listing too large." }
                     JSONArray(entries)
                 }
-                "gitRead", "gitWatch", "gitStage", "gitBranch", "gitMerge", "gitCheckout" -> {
+                "gitRead", "gitWatch", "gitStage", "gitBranch", "gitMerge", "gitStash", "gitCheckout" -> {
                     require(relative.isNotEmpty())
                     git.request(op, key, name)
                 }

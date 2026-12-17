@@ -1,6 +1,6 @@
 import { inspectGit, stagedBlob } from './git-diff.mjs'
 import { Buffer } from 'buffer'
-import { isDescendent, readBlob, STAGE, TREE, walk, add, commit, getConfig, init, setConfig, remove, resetIndex, currentBranch, listBranches, listFiles, log, resolveRef, statusMatrix } from 'isomorphic-git'
+import { isDescendent, writeBlob, writeTree, readCommit, readBlob, STAGE, TREE, walk, add, commit, getConfig, init, setConfig, remove, resetIndex, currentBranch, listBranches, listFiles, log, resolveRef, statusMatrix } from 'isomorphic-git'
 
 const missing = () => { throw Object.assign(Error('Missing path'), { code: 'ENOENT' }) }
 const denied = async () => { throw Object.assign(Error('Git is read-only'), { code: 'EROFS' }) }
@@ -95,7 +95,7 @@ async function run(repo, [cmd, ...args]) {
     const commits = await log({ ...repo, depth: match ? Number(match[1]) : 10 })
     return commits.map(({ oid, commit }) => oid.slice(0, 7) + ' ' + commit.message.split('\n')[0])
   }
-  throw Error('Supported local Git commands: init, config, status, branch, switch, merge, rev-parse, ls-files, log, diff, show, add, restore, commit')
+  throw Error('Supported local Git commands: init, config, status, branch, switch, merge, stash, rev-parse, ls-files, log, diff, show, add, restore, commit')
 }
 
 async function initialize(dir, args, drive) {
@@ -159,6 +159,11 @@ async function changedFiles(repo, cwd) {
   const rows = await statusMatrix({ ...repo, refresh: false, filepaths: [scope || '.'] })
   const paths = rows.filter(([path, , work, stage]) => work !== stage &&
     (!scope || path.startsWith(scope + '/'))).map(([path]) => path)
+  await rejectNested(repo, paths)
+  return paths
+}
+
+async function rejectNested(repo, paths) {
   // A nested repository must not be flattened into the parent index.
   const checked = new Set()
   for (const path of paths) {
@@ -170,20 +175,26 @@ async function changedFiles(repo, cwd) {
       dir = parent(dir)
     }
   }
-  return paths
 }
 
-async function switchFiles(repo, current, request, pending, head, target) {
+async function switchFiles(repo, current, request, pending, head, target, { stash = false, savedIndex } = {}) {
   const { dir, fs: { promises: disk } } = repo
-  const changes = await walk({ ...repo, trees: [TREE({ ref: head }), TREE({ ref: target }), STAGE()],
-    map: async (path, [before, after, index]) => {
+  // A stash may change the index even when the working copy matches HEAD.
+  const trees = [TREE({ ref: head }), TREE({ ref: target }), STAGE()]
+  if (savedIndex) trees.push(TREE({ ref: savedIndex }))
+  const changes = await walk({ ...repo, trees,
+    map: async (path, [before, after, index, saved]) => {
       if (path === '.') return
-      const [a, b] = await Promise.all([before?.oid(), after?.oid()])
-      if (a === b && await before?.mode() === await after?.mode()) return null
-      const types = await Promise.all([before?.type(), after?.type()])
-      if (types.every(type => !type || type === 'tree')) return
-      if (types.some(type => type && type !== 'blob') ||
-          [await before?.mode(), await after?.mode()].some(mode => mode && mode !== 0o100644)) {
+      const [a, b, staged] = await Promise.all([before?.oid(), after?.oid(), saved?.oid()])
+      const mode = await before?.mode()
+      const sameWork = a === b && mode === await after?.mode()
+      const sameIndex = savedIndex && a === staged && mode === await saved?.mode()
+      if (sameWork && (!savedIndex || sameIndex)) return null
+      const entries = [before, after, saved].filter(Boolean)
+      const types = await Promise.all(entries.map(entry => entry.type()))
+      if (types.every(type => type === 'tree')) return
+      if (types.some(type => type !== 'blob') ||
+          (await Promise.all(entries.map(entry => entry.mode()))).some(mode => mode !== 0o100644)) {
         throw Error('Unsupported type or mode change: ' + path)
       }
       if (path.split('/').some(p => !p || ['.', '..', '.git'].includes(p.toLowerCase())) || /[\\\x00-\x1f]/.test(path)) {
@@ -192,19 +203,195 @@ async function switchFiles(repo, current, request, pending, head, target) {
       if (a !== await index?.oid() || await before?.mode() !== await index?.mode()) {
         throw Error('Staged changes would be overwritten: ' + path)
       }
-      return { path, a, b }
+      return { path, a, b, sameIndex }
     },
   })
   if (changes.length > 30) throw Error('Switch exceeds 30 changed files')
-  for (const { path, a, b } of changes) {
+  for (const { path, a, b, sameIndex } of changes) {
     const file = dir + '/' + path
     const exists = await request('gitCheckout', file)
     if (a ? !exists || !Buffer.from((await readBlob({ ...repo, oid: a })).blob).equals(await disk.readFile(file)) : exists) {
       throw Error('Local changes would be overwritten: ' + path)
     }
-    pending.set(file, b ? Buffer.from((await readBlob({ ...repo, oid: b })).blob) : null)
-    await resetIndex({ fs: current.fs, cache: current.cache, gitdir: dir + '/.git', ref: target, filepath: path })
+    if (a !== b) pending.set(file, b ? Buffer.from((await readBlob({ ...repo, oid: b })).blob) : null)
+    if (stash && (savedIndex ? sameIndex : a)) continue
+    await resetIndex({ fs: current.fs, cache: current.cache, gitdir: dir + '/.git', ref: savedIndex || target, filepath: path })
   }
+}
+
+async function stashStack(repo) {
+  const meta = repo.dir + '/.git/'
+  async function text(path) {
+    try { return new TextDecoder('utf-8', { fatal: true }).decode(await repo.fs.promises.readFile(meta + path)) }
+    catch (e) { if (e.code === 'ENOENT') return ''; throw e }
+  }
+  const ref = (await text('refs/stash')).trim()
+  const log = await text('logs/refs/stash')
+  const rows = log ? log.split('\n').slice(0, -1).map(line => {
+    const match = /^[0-9a-f]{40} ([0-9a-f]{40}) [^\t]+\t(.*)$/.exec(line)
+    if (!match) throw Error('Unsupported stash log')
+    return { oid: match[1], message: match[2], line }
+  }) : []
+  if ((log && !log.endsWith('\n')) || (rows.at(-1)?.oid ?? '') !== ref ||
+      / refs\/stash$/m.test(await text('packed-refs'))) throw Error('Inconsistent or packed stash reference')
+  return { rows, log, ref }
+}
+
+// Git stores untracked files in a separate root commit, never in the index.
+async function saveUntracked(current, request, paths, restore, snapshot) {
+  const root = new Map()
+  for (const filepath of paths) {
+    const file = current.dir + '/' + filepath
+    if (!await request('gitCheckout', file)) throw Error('File changed: ' + filepath)
+    const parts = filepath.split('/')
+    const name = parts.pop()
+    let folder = root
+    for (const part of parts) {
+      if (!folder.has(part)) folder.set(part, new Map())
+      folder = folder.get(part)
+    }
+    const blob = await current.fs.promises.readFile(file)
+    folder.set(name, await writeBlob({ ...current, blob }))
+    restore.set(file, null)
+  }
+  async function build(folder) {
+    const tree = []
+    for (const [path, value] of folder) {
+      tree.push(value instanceof Map
+        ? { path, type: 'tree', mode: '040000', oid: await build(value) }
+        : { path, type: 'blob', mode: '100644', oid: value })
+    }
+    return writeTree({ ...current, tree })
+  }
+  const oid = await snapshot('untracked files', [], await build(root))
+  for (const filepath of paths) {
+    const saved = await readBlob({ ...current, oid, filepath })
+    if (!Buffer.from(saved.blob).equals(await current.fs.promises.readFile(current.dir + '/' + filepath))) {
+      throw Error('Could not save exact file contents: ' + filepath)
+    }
+  }
+  return oid
+}
+
+async function restoreUntracked(repo, request, pending, ref) {
+  const paths = await walk({ ...repo, trees: [TREE({ ref }), STAGE()], map: async (path, [entry, index]) => {
+    if (!entry || path === '.' || await entry.type() === 'tree') return
+    if (await entry.mode() !== 0o100644 || index || pending.has(repo.dir + '/' + path) ||
+        path.split('/').some(p => !p || ['.', '..', '.git'].includes(p.toLowerCase())) || /[\\\x00-\x1f]/.test(path)) {
+      throw Error('Unsupported or tracked stash path: ' + path)
+    }
+    return path
+  } })
+  await rejectNested(repo, paths)
+  for (const filepath of paths) {
+    const file = repo.dir + '/' + filepath
+    if (await request('gitCheckout', file)) throw Error('Untracked file would be overwritten: ' + filepath)
+    pending.set(file, Buffer.from((await readBlob({ ...repo, oid: ref, filepath })).blob))
+  }
+}
+
+async function planStash(repo, current, request, pending, options, ref) {
+  const args = options.slice()
+  const action = !args.length || args[0].startsWith('-') ? 'push' : args.shift()
+  const withIndex = ['pop', 'apply'].includes(action) && args.includes('--index')
+  if (withIndex) args.splice(args.indexOf('--index'), 1)
+  let include = false
+  let label
+  if (action === 'push') {
+    while (args.length) {
+      const flag = args.shift()
+      if (!include && ['-u', '--include-untracked'].includes(flag)) include = true
+      else if (flag === '-m' && !label && args[0]?.trim() && !/[\x00-\x1f]/.test(args[0])) label = args.shift()
+      else throw Error('Expected stash push [-u] [-m message]')
+    }
+  } else if (!['apply', 'pop', 'drop'].includes(action) || args.length > 1 ||
+      (args.length && !/^(?:stash@\{\d+\}|\d+)$/.test(args[0]))) {
+    throw Error('Expected stash apply|pop [--index] [stash@{n}] or stash drop [stash@{n}]')
+  }
+  const meta = repo.dir + '/.git/'
+  const pointer = meta + 'refs/stash'
+  const history = meta + 'logs/refs/stash'
+  await request('gitStash', pointer)
+  await request('gitWatch', history)
+  const stack = await stashStack(repo)
+  if (action !== 'push') {
+    const number = Number(args[0]?.match(/\d+/)?.[0] ?? 0)
+    const pos = stack.rows.length - 1 - number
+    const row = stack.rows[pos]
+    if (!row) throw Error('No such stash entry')
+    if (action !== 'drop') {
+      const { commit: { parent } } = await readCommit({ ...repo, oid: row.oid })
+      if (![2, 3].includes(parent.length)) throw Error('Unsupported stash commit')
+      await switchFiles(repo, current, request, pending, parent[0], row.oid,
+        { stash: true, savedIndex: withIndex ? parent[1] : undefined })
+      if (parent[2]) await restoreUntracked(repo, request, pending, parent[2])
+      if (!pending.size) throw Error('No working tree changes to restore')
+    }
+    if (action !== 'apply') {
+      stack.rows.splice(pos, 1)
+      // Repair the next reflog entry's predecessor after removing a middle entry.
+      const next = stack.rows[pos]
+      if (next) next.line = row.line.slice(0, 40) + next.line.slice(40)
+      pending.set(history, stack.rows.length ? Buffer.from(stack.rows.map(r => r.line + '\n').join('')) : null)
+      pending.set(pointer, stack.rows.length ? Buffer.from(stack.rows.at(-1).oid + '\n') : null)
+    }
+    return (action === 'drop' ? 'Dropped' : 'Applied') + ' stash@{' + number + '}\n'
+  }
+
+  const head = await resolveRef({ ...repo, ref })
+  const rows = await statusMatrix({ ...repo, refresh: false })
+  const changes = rows.filter(([, h, w, i]) => (h || i) && (h !== i || w !== i))
+  const untracked = include ? rows.filter(([, h, w, i]) => !h && !i && w).map(([path]) => path) : []
+  if (!changes.length && !untracked.length) return 'No local changes to save\n'
+  if (changes.length + untracked.length > 30) throw Error('Stash exceeds 30 changed files')
+  await rejectNested(repo, untracked)
+  const changed = new Set(changes.map(([file]) => file))
+  await walk({ ...repo, trees: [TREE({ ref: head }), STAGE()], map: async (path, entries) => {
+    if (!changed.has(path)) return
+    for (const entry of entries) if (entry && await entry.mode() !== 0o100644) throw Error('Unsupported file mode: ' + path)
+  } })
+  const name = await getConfig({ ...repo, path: 'user.name' })
+  const email = await getConfig({ ...repo, path: 'user.email' })
+  if (!name || !email || /[<>\x00-\x1f]/.test(name + email)) throw Error('Set a valid local Git identity first')
+  const author = { name, email, timestamp: Math.floor(Date.now() / 1000), timezoneOffset: 0 }
+  const branch = ref.slice(11)
+  const message = label ? 'On ' + branch + ': ' + label : 'WIP on ' + branch + ': ' + head.slice(0, 7)
+  const snapshot = (message, parent, tree) => commit({ ...current, tree, author, committer: author, message, parent, noUpdateBranch: true })
+  const index = await snapshot('index on ' + branch, [head])
+  const restore = new Map()
+  for (const [filepath, h, w, i] of changes) {
+    const path = repo.dir + '/' + filepath
+    if (await request('gitCheckout', path) !== Boolean(w)) throw Error('File changed: ' + filepath)
+    if (i !== w) {
+      if (w) await add({ ...current, filepath })
+      else await remove({ ...current, filepath })
+    }
+    if (h !== w) restore.set(path, h ? Buffer.from((await readBlob({ ...repo, oid: head, filepath })).blob) : null)
+  }
+  const parents = [head, index]
+  if (include) parents.push(await saveUntracked(current, request, untracked, restore, snapshot))
+  const oid = await snapshot(message, parents)
+  // Check each captured blob before resetting any path, including ignored and binary files.
+  for (const [filepath, h, w, i] of changes) {
+    const path = repo.dir + '/' + filepath
+    if (w && !Buffer.from((await readBlob({ ...current, oid, filepath })).blob).equals(await repo.fs.promises.readFile(path))) {
+      throw Error('Could not save exact file contents: ' + filepath)
+    }
+    await resetIndex({ ...current, ref: head, filepath })
+  }
+  for (const [path, data] of pending) {
+    if (!path.startsWith(meta + 'objects/')) continue
+    const existing = await repo.fs.promises.readFile(path).catch(e => { if (e.code !== 'ENOENT') throw e })
+    if (existing) {
+      if (!data.equals(existing)) throw Error('Existing Git object differs')
+      pending.delete(path)
+    }
+  }
+  const line = (stack.ref || '0'.repeat(40)) + ' ' + oid + ' ' + name + ' <' + email + '> ' + author.timestamp + ' +0000\t' + message + '\n'
+  pending.set(history, Buffer.from(stack.log + line))
+  pending.set(pointer, Buffer.from(oid + '\n'))
+  for (const [path, data] of restore) pending.set(path, data)
+  return 'Saved working directory and index state ' + message + '\n'
 }
 
 async function planBranch(repo, current, request, pending, cmd, options, ref) {
@@ -268,7 +455,7 @@ async function planWrite(repo, args, request, drive, plan, cwd) {
   const meta = dir + '/.git/'
   const pending = new Map()
   const [cmd, ...options] = args
-  const branching = ['branch', 'switch', 'checkout', 'merge'].includes(cmd)
+  const branching = ['branch', 'switch', 'checkout', 'merge', 'stash'].includes(cmd)
   let paths = options.slice()
   const staged = cmd === 'restore' && paths[0] === '--staged'
   if (staged) paths.shift()
@@ -307,7 +494,8 @@ async function planWrite(repo, args, request, drive, plan, cwd) {
   } }
   const current = { ...repo, fs }
   let stdout = ''
-  if (branching) stdout = await planBranch(repo, current, request, pending, cmd, options, ref)
+  if (cmd === 'stash') stdout = await planStash(repo, current, request, pending, options, ref)
+  else if (branching) stdout = await planBranch(repo, current, request, pending, cmd, options, ref)
   else if (cmd === 'add') {
     const tracked = new Set(await listFiles(repo))
     for (const filepath of paths) {
@@ -357,8 +545,13 @@ export function gitCommand(request, dirty, drive, plan) {
         return { exitCode: 0, stdout, stderr: '' }
       }
       const repo = await repository(ctx.cwd, request)
+      if (args[0] === 'stash' && args[1] === 'list' && args.length === 2) {
+        const { rows } = await stashStack(repo)
+        const stdout = rows.reverse().map(({ message }, i) => 'stash@{' + i + '}: ' + message + '\n').join('')
+        return { exitCode: 0, stdout, stderr: '' }
+      }
       if (args[0] === 'config') return await identity(repo, args.slice(1), plan, request)
-      if (plan && (['add', 'restore', 'commit', 'switch', 'checkout', 'merge'].includes(args[0]) ||
+      if (plan && (['add', 'restore', 'commit', 'switch', 'checkout', 'merge', 'stash'].includes(args[0]) ||
           (args[0] === 'branch' && args.length > 1 && args[1] !== '--show-current'))) {
         const stdout = await planWrite(repo, args, request, drive, plan, ctx.cwd)
         return { exitCode: 0, stdout, stderr: '' }

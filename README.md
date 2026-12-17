@@ -114,6 +114,11 @@ Android Shell 默认关闭。开启后，模型可通过 `android_shell` 执行�
 | `git branch topic` | 从当前提交创建本地分支，保留当前分支 |
 | `git switch -c topic`、`git checkout -b topic` | 从当前提交创建并切换分支 |
 | `git switch topic`、`git checkout topic` | 切换到已有本地分支，同时更新工作区、索引和 HEAD |
+| `git stash`、`git stash push -m "说明"` | 保存已跟踪文件的修改并恢复到 HEAD，保留未跟踪文件。需设置仓库用户名和邮箱 |
+| `git stash push -u`、`git stash --include-untracked` | 同时保存未跟踪文件，跳过被忽略的文件。可与 `-m` 一起使用 |
+| `git stash list` | 查看搁置记录，最新的排在首位 |
+| `git stash apply [--index] [stash@{n}]`、`git stash pop [--index] [stash@{n}]` | 恢复指定记录。apply 保留记录，pop 在恢复成功后移除记录 |
+| `git stash drop [stash@{n}]` | 删除指定记录，不修改工作区。删除后其余记录重新编号 |
 | `git merge --ff-only topic`、`git merge topic` | 仅快进合并本地分支，保留当前分支名。已包含目标提交时不做修改，历史分叉时停止 |
 | `git branch -d topic` | 删除已合并到当前提交的本地分支。不支持强制删除、删除当前分支或删除已打包的引用 |
 | `git rev-parse HEAD` | 查看提交 ID，支持 `--short HEAD`、`--abbrev-ref HEAD`、`--show-toplevel` |
@@ -137,6 +142,10 @@ Android Shell 默认关闭。开启后，模型可通过 `android_shell` 执行�
 从当前目录向上查找到授权根为止。工作区需要能列出真实的 `.git/` 目录。暂不跟随 Git worktree 或子模块的 `.git` 指向文件。不支持联网、运行 Git 钩子或签名提交。单个文件或 pack 最多读取 1 MiB，每次脚本累计最多读取 4 MiB 的 Git 数据，仍受脚本时间、请求数和输出大小限制。适合小型仓库，状态不做重命名检测。
 
 每次单独调用一条 Git 写命令。新仓库可依次执行 `git init`，设置姓名、邮箱，执行 `git add .`，用 `git diff --cached` 检查后再提交。除 `git add .` 外，暂存和恢复需指定具体文件，不支持通配符或整目录恢复。Git 元数据单次最多写入 32 项、合计 1 MiB，索引本身占一项。批量暂存超限时请分批指定文件。
+
+搁置使用 Git 的 `refs/stash` 和 reflog。恢复和删除默认操作最新记录，可用 `git stash pop 1` 或 `git stash pop 'stash@{1}'` 恢复倒数第二条。使用 `-u` 时，未跟踪文件保存在第三个父提交中，恢复后仍未跟踪，遇到同名文件会停止。仅支持普通文件。恢复要求相关路径的暂存区和工作区与搁置前的基准版本一致，不自动合并冲突。暂不支持 `-a` 或已打包的 stash 引用。
+
+同一文件的已暂存和未暂存修改会分别保存。使用 `git stash apply --index` 或 `git stash pop --index` 可恢复两份内容。例如暂存后又编辑了同一文件，恢复后 `git diff --cached` 显示已暂存的修改，`git diff` 显示后续编辑。省略 `--index` 时按工作区版本恢复，新增的已跟踪文件进入暂存区，已有文件的修改和删除留在工作区。需要保留暂存区独有的内容时请使用 `--index`。
 
 已有首次提交后即可管理分支。切换和快进合并只更新两个提交之间有差异的路径，保留无关的修改。遇到会覆盖暂存内容、工作区修改或未跟踪文件的情况会停止，文件换行符不同也会视为修改。每次最多更新 30 个普通文件，文件和索引等写入合计不超过 1 MiB。暂不支持关联工作树、子模块、符号链接或可执行文件的变更。
 

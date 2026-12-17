@@ -11,6 +11,8 @@ internal class GitSnapshot(private val files: ShellFiles, private val active: ()
     private val writes = linkedMapOf<ShellPath, ByteArray?>()
     private val checkout = mutableSetOf<String>()
     private var targetRef: String? = null
+    private var stash = false
+    private var saving = false
     private var merging = false
     private val staged = linkedSetOf<String>()
     private var total = 0
@@ -49,10 +51,18 @@ internal class GitSnapshot(private val files: ShellFiles, private val active: ()
             Input(file, bytes)
         }
         if (op == "gitRead") return Base64.encodeToString(checkNotNull(input.before), Base64.NO_WRAP)
+        if (op == "gitStash") {
+            val root = checkNotNull(meta)
+            require(!stash && targetRef == null && input.file.root === root.root &&
+                input.file.path == root.path + "/refs/stash")
+            stash = true
+            return input.before != null
+        }
         if (op == "gitBranch" || op == "gitMerge" || op == "gitCheckout") {
             val root = checkNotNull(meta)
             require(input.file.root === root.root)
             if (op != "gitCheckout") {
+                require(!stash)
                 merging = op == "gitMerge"
                 val ref = input.file.path.removePrefix(root.path + "/")
                 require(input.file.path == root.path + "/" + ref && ref.startsWith("refs/heads/") &&
@@ -60,7 +70,7 @@ internal class GitSnapshot(private val files: ShellFiles, private val active: ()
                 targetRef = ref
             } else {
                 val base = root.path.removeSuffix(".git")
-                require(targetRef != null && input.file.path.startsWith(base) &&
+                require((stash || targetRef != null) && input.file.path.startsWith(base) &&
                     workspacePath(input.file.path).none { it.equals(".git", true) })
                 checkout.add(key)
             }
@@ -97,6 +107,15 @@ internal class GitSnapshot(private val files: ShellFiles, private val active: ()
             require(key.startsWith(prefix))
             val path = key.removePrefix(prefix)
             workspacePath(path)
+            if (stash && path in setOf("refs/stash", "logs/refs/stash")) {
+                val dest = inputs.getValue(key).file
+                require(dest !in writes)
+                val data = if (entry.isNull("bytes")) null else Base64.decode(entry.getString("bytes"), Base64.NO_WRAP)
+                bytes += data?.size ?: 0
+                require(bytes <= 1048576)
+                writes[dest] = data
+                continue
+            }
             if (entry.isNull("bytes")) {
                 require(path == targetRef && entries.length() == 1 && inputs[key]?.before != null)
                 writes[inputs.getValue(key).file] = null
@@ -131,7 +150,30 @@ internal class GitSnapshot(private val files: ShellFiles, private val active: ()
             }
             writes[dest] = data
         }
-        if (targetRef == null) {
+        if (stash) {
+            val pointer = inputs.getValue(prefix + "refs/stash")
+            val history = inputs.getValue(prefix + "logs/refs/stash")
+            val workFiles = checkout.map { inputs.getValue(it).file }.toSet()
+            // Index-only paths still participate in approval-time revalidation.
+            if (!writes.keys.containsAll(workFiles)) {
+                require(writes.keys.any { it.path == root.path + "/index" })
+                checkout.removeAll { inputs.getValue(it).file !in writes }
+            }
+            val updating = pointer.file in writes
+            require(updating == (history.file in writes))
+            if (updating) {
+                val before = history.before?.toString(Charsets.UTF_8).orEmpty()
+                val after = writes[history.file]?.toString(Charsets.UTF_8).orEmpty()
+                saving = validateStashLog(before, after)
+                val oid = writes[pointer.file]?.toString(Charsets.UTF_8)
+                if (after.isEmpty()) require(oid == null && writes[history.file] == null)
+                else require(oid == after.trimEnd('\n').substringAfterLast('\n').split(' ')[1] + "\n")
+            }
+            // A standalone drop may only remove one log row and update its pointer.
+            if (workFiles.isEmpty()) require(updating && !saving && writes.size == 2)
+            require(writes.keys.all { it in workFiles || it == pointer.file || it == history.file ||
+                it.path == root.path + "/index" || saving && it.path.startsWith(root.path + "/objects/") })
+        } else if (targetRef == null) {
             require(writes.keys.count { !it.path.startsWith(root.path + "/objects/") } == 1)
         } else {
             val paths = writes.keys.map { it.path.removePrefix(root.path + "/") }
@@ -152,6 +194,30 @@ internal class GitSnapshot(private val files: ShellFiles, private val active: ()
         check(root.root.canWriteWorkspace()) { "$denied Read-only scope." }
     }
 
+    private fun validateStashLog(before: String, after: String): Boolean {
+        val pattern = Regex("[0-9a-f]{40} [0-9a-f]{40} [^\n\t]+\t[^\n]*")
+        fun rows(text: String): List<String> {
+            if (text.isEmpty()) return emptyList()
+            require(text.endsWith('\n'))
+            return text.dropLast(1).split('\n').also { lines -> require(lines.all(pattern::matches)) }
+        }
+        val old = rows(before)
+        val next = rows(after)
+        if (next.size == old.size + 1) {
+            require(after.startsWith(before))
+            val previous = old.lastOrNull()?.substring(41, 81) ?: "0".repeat(40)
+            require(next.last().startsWith(previous))
+            return true
+        }
+        require(old.size == next.size + 1)
+        val removed = next.indices.firstOrNull { old[it] != next[it] } ?: next.size
+        if (removed < next.size) {
+            require(next[removed] == old[removed].take(40) + old[removed + 1].drop(40))
+            for (i in removed + 1 until next.size) require(next[i] == old[i + 1])
+        }
+        return false
+    }
+
     fun describe(summary: JSONArray) {
         staged.forEach { summary.put("git add " + it) }
         writes.keys.forEach { file ->
@@ -162,10 +228,10 @@ internal class GitSnapshot(private val files: ShellFiles, private val active: ()
     fun verify() {
         if (!watched) return
         val root = checkNotNull(meta)
-        if (targetRef != null) check(!files.reader(root.root).exists(root.path + "/worktrees")) {
+        if (targetRef != null || stash) check(!files.reader(root.root).exists(root.path + "/worktrees")) {
             "Branch changes are unavailable in a repository with linked worktrees."
         }
-        for (lock in listOf("config.lock", "index.lock", "HEAD.lock", "packed-refs.lock", "MERGE_HEAD", "CHERRY_PICK_HEAD",
+        for (lock in listOf("refs/stash.lock", "logs/refs/stash.lock", "config.lock", "index.lock", "HEAD.lock", "packed-refs.lock", "MERGE_HEAD", "CHERRY_PICK_HEAD",
             "REVERT_HEAD", "rebase-apply", "rebase-merge", checkNotNull(branch) + ".lock") + listOfNotNull(targetRef?.let { "$it.lock" })) {
             active()
             check(!files.reader(root.root).exists(root.path + "/" + lock)) { "Repository busy: $lock" }
@@ -183,6 +249,9 @@ internal class GitSnapshot(private val files: ShellFiles, private val active: ()
         val touched = mutableListOf<ShellPath>()
         val created = mutableListOf<ShellPath>()
         fun order(file: ShellPath) = when {
+            stash && file.path == root.path + "/refs/stash" -> if (saving) 2 else 4
+            stash && file.path == root.path + "/logs/refs/stash" -> if (saving) 1 else 3
+            saving && !file.path.startsWith(root.path + "/objects/") -> 3
             file.path == root.path + "/HEAD" || merging && file.path == root.path + "/" + branch -> 3
             file.path == root.path + "/index" -> 2
             file.path.startsWith(root.path + "/refs/") -> 1
