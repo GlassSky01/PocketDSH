@@ -41,6 +41,9 @@ export type AndroidFileTools = {
   skillUserText?: string
   searchTimeoutMs?: number
   sampleOverCapGlobResults?: boolean
+  collaboration?: import('../chat/types.js').Collaboration & {
+    provider: string; models: string[]; efforts: string[]
+  }
   sessionIndex?: import('../chat/sessionIndex.js').IndexedSession[]
   plugins?: ReturnType<typeof import('../agentPlugins.js').activePlugins>
   mcpServers?: import('../agentSettings.js').McpRequestServer[]

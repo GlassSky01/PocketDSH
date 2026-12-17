@@ -1,0 +1,124 @@
+.panel {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+  max-height: min(65dvh, 640px);
+  overflow: auto;
+  overscroll-behavior: contain;
+  overflow-wrap: anywhere;
+}
+
+.panel small {
+  display: block;
+  color: var(--dsw-alias-label-secondary);
+  font-size: 12px;
+  line-height: 18px;
+}
+
+.panel summary small {
+  display: inline;
+}
+.panel p,
+.panel pre {
+  margin: 6px 0;
+  white-space: pre-wrap;
+}
+.panel pre {
+  font-size: 12px;
+  line-height: 18px;
+  padding: 8px;
+  background-color: var(--dsw-alias-interactive-bg-hover);
+  border-radius: 8px;
+}
+.panel strong,
+.panel summary {
+  color: var(--dsw-alias-label-primary);
+}
+.panel details,
+.member {
+  margin-top: 6px;
+  border-top: 1px solid var(--dsw-alias-border-l1);
+}
+.panel summary {
+  padding: 8px 0;
+  cursor: pointer;
+}
+.modes {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  padding: 4px;
+  background: var(--dsw-alias-interactive-bg-hover);
+  border-radius: 14px;
+}
+.modes button,
+.open {
+  min-height: 38px;
+  background: none;
+  border: 0;
+  font: inherit;
+  cursor: pointer;
+  color: var(--dsw-alias-label-primary);
+}
+.modes button[aria-pressed='true'] {
+  border-radius: 10px;
+  background: var(--dsw-alias-bg-layer-2);
+  color: var(--dsw-alias-brand-text);
+  box-shadow: 0 1px 4px rgb(0 0 0 / 8%);
+}
+.panel :disabled {
+  opacity: 0.62;
+  cursor: default;
+}
+.fields {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+.fields label {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex: 1;
+  gap: 6px;
+}
+.fields select,
+.member textarea {
+  font: inherit;
+  color: var(--dsw-alias-label-primary);
+  background: var(--dsw-alias-bg-layer-2);
+  border-radius: 10px;
+  border: 1px solid var(--dsw-alias-border-l2);
+  padding: 7px;
+}
+.fields select {
+  min-width: 50px;
+}
+.open {
+  display: block;
+  padding: 10px 0;
+  text-align: left;
+  width: 100%;
+  overflow-wrap: anywhere;
+}
+.open::before {
+  content: '›';
+  float: right;
+  margin: 0 2px 0 6px;
+  font-size: 20px;
+}
+.open[aria-expanded='true']::before {
+  transform: rotate(90deg);
+}
+.turn {
+  padding: 6px 0 6px 10px;
+  margin: 8px 0;
+  border-left: 2px solid var(--dsw-alias-border-l2);
+}
+.member textarea {
+  box-sizing: border-box;
+  width: 100%;
+  margin: 6px 0;
+  resize: vertical;
+}

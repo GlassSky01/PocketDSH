@@ -32,7 +32,15 @@ internal class UserQuestions(private val onWait: (Boolean?) -> Unit = {}) {
             """))
     }
 
-    private class Batch(val items: JSONArray, val approval: JSONObject? = null) {
+    private val actor = ThreadLocal<String>()
+    private val gate = java.util.concurrent.locks.ReentrantLock(true)
+    fun <T> asAgent(name: String, run: () -> T): T {
+        actor.set(name)
+        return try { run() } finally { actor.remove() }
+    }
+
+    private inner class Batch(val items: JSONArray, val approval: JSONObject? = null) {
+        val agent = actor.get()
         val token = UUID.randomUUID().toString()
         val result = CompletableFuture<String>()
     }
@@ -40,7 +48,7 @@ internal class UserQuestions(private val onWait: (Boolean?) -> Unit = {}) {
     private var closed = false
 
     fun snapshot(): JSONObject? = pending?.takeUnless { it.result.isDone }?.let {
-        JSONObject().put("token", it.token).put("questions", it.items).put("approval", it.approval)
+        JSONObject().put("token", it.token).put("questions", it.items).put("approval", it.approval).put("agent", it.agent)
     }
 
     fun ask(args: JSONObject): String {
@@ -80,16 +88,21 @@ internal class UserQuestions(private val onWait: (Boolean?) -> Unit = {}) {
     }
 
     private fun await(batch: Batch): String {
-        synchronized(this) {
-            check(!closed && pending == null) { "Question unavailable" }
-            pending = batch
-        }
-        return try {
-            onWait(batch.approval != null)
-            batch.result.get()
+        gate.lockInterruptibly()
+        try {
+            synchronized(this) {
+                check(!closed && pending == null) { "Question unavailable" }
+                pending = batch
+            }
+            return try {
+                onWait(batch.approval != null)
+                batch.result.get()
+            } finally {
+                pending = null
+                onWait(null)
+            }
         } finally {
-            pending = null
-            onWait(null)
+            gate.unlock()
         }
     }
 

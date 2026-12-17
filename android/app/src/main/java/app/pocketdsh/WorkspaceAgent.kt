@@ -233,6 +233,11 @@ internal class WorkspaceAgent(
                     .put("text", noticeText).put("source", JSONObject().put("kind", "tool-jobs").put("form", "notice")
                         .put("summary", noticeText.substringBefore(". Output:").take(240)))).toString())
             }
+            for (notice in plugins.hooks?.beforeStep(request).orEmpty()) {
+                context.appendStepContext(notice.text)
+                emit(notice.event())
+                if (notice.changes != null) skills.invalidate()
+            }
             var turn = WorkspaceTurn(openAI, blockOffset, emit)
             val error = try {
                 stream(request.toString(), turn::accept)
@@ -265,6 +270,15 @@ internal class WorkspaceAgent(
             }
             val calls = if (turn.requestsTools) calls(message) else emptyList()
             if (calls.isEmpty()) {
+                if (plugins.hooks?.continueAfter(turn.summary(), usage) == true) {
+                    val assistant = message.put("role", "assistant")
+                    val stepMessages = mutableListOf(assistant)
+                    if (!openAI) stepMessages.add(JSONObject().put("role", "user").put("content", JSONArray()))
+                    context.addExchange(stepMessages)
+                    blockOffset += turn.blockCount
+                    step++
+                    continue
+                }
                 turn.finish(usage)
                 return null
             }
@@ -320,6 +334,13 @@ internal class WorkspaceAgent(
                     }
                     if (call.name == "android_shell") {
                         check(terminal != null && questions != null) { "Android shell unavailable." }
+                        if (plugins.scope.depth > 0) {
+                            require(call.args?.optString("sandbox_permissions") != ShellJobs.FULL_ACCESS) {
+                                "Agents may only use the isolated shell. Ask the lead for native commands."
+                            }
+                            require(call.args?.optBoolean("run_in_background") != true) { "Child agents must use foreground commands." }
+                            call.args?.put("timeoutMs", 600000)
+                        }
                         terminal.dispatch(checkNotNull(call.args), filePolicy, storage, home,
                             options.getJSONObject("fileObservation").getString("reply"), ensureActive, { request ->
                                 questions.approve(call.name, request).also { approval = if (it) "approved" else "rejected" }
@@ -431,7 +452,7 @@ internal class WorkspaceAgent(
                 }
                 val content = preview.inline(toolOutput.content)
                 if (!toolOutput.isError && call.name == deleteDefinition.name) touch(checkNotNull(call.args).getString("name"))
-                emit(JSONObject().put("type", "pocketdsh_result").put("result", JSONObject()
+                val recorded = JSONObject()
                     .put("id", call.id).put("activityId", activityId).put("name", call.name)
                     .put("input", if ((call.name == TodoWrite.NAME || call.name == UserQuestions.NAME) && !toolOutput.isError) call.args.toString() else input)
                     .put("approval", outcome.approval)
@@ -441,7 +462,9 @@ internal class WorkspaceAgent(
                     .put("output", preview.text).put("isError", toolOutput.isError)
                     .put("patchDiagnostics", (result.exceptionOrNull() as? PatchFailure)?.diagnostics)
                     .put("outputRef", preview.ref).put("workspaceChange", fileChanges.optJSONObject(0))
-                    .put("workspaceChanges", fileChanges.takeIf { it.length() > 1 || toolOutput.isError && it.length() > 0 })).toString())
+                    .put("workspaceChanges", fileChanges.takeIf { it.length() > 1 || toolOutput.isError && it.length() > 0 })
+                emit(JSONObject().put("type", "pocketdsh_result").put("result", recorded).toString())
+                plugins.hooks?.observe(recorded)
                 val trace = JSONObject().put("step", step + 1).put("tool", call.name).put("ok", !toolOutput.isError)
                     .put("errorCode", errorCode)
                 trace.put("approval", outcome.approval)

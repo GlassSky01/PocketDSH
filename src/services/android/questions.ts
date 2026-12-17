@@ -3,6 +3,7 @@ import { callAndroid } from './bridge.js'
 
 export type QuestionBatch = {
   token: string
+  agent?: string
   approval?: { tool: string; arguments: Record<string, unknown> }
   questions: {
     id: string

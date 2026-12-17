@@ -657,6 +657,7 @@ export const forkSession = async (id: string, title: (source: string) => string,
   const fork: Session = {
     ...settleInterrupted(snapshot),
     relation: undefined,
+    collaboration: undefined,
     id: createId(),
     title: title(summary.title),
     createdAt: now,
@@ -862,7 +863,7 @@ export const sendMessage = (targetSessionId: string | null, goalCap?: number) =>
     const presetId = resolvePreset(getDraft(draftId).presetId ?? usePresetSettings.getState().activeId).id
     rememberPreset(presetId)
     const session: Session = {
-      filePolicy, presetId,
+      filePolicy, presetId, collaboration: getDraft(draftId).collaboration,
       id: createId(),
       title: shortTitle(titleInput),
       createdAt: now,
@@ -1316,11 +1317,16 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
   ) ?? []).slice(-128)
   const policy = getSession(sessionId)?.filePolicy ?? useAgentSettings.getState().legacyPolicy
   const origin = request.question.origin
+  const collaboration = !origin ? getSession(sessionId)?.collaboration : undefined
   const delivered = origin === 'relay' || origin === 'schedule'
   const needsReview = (origin && policy === 'danger-full-access') ||
     ((origin === 'recovery' || origin === 'job' || delivered) && policy === 'workspace-write')
   const fileTools = isAndroidApp
       ? { id: workspaceId, sharedStorage, compaction: contextPolicy(model), mcpServers, plugins: activePlugins(workspaceId),
+          collaboration: collaboration ? {
+            ...collaboration, provider: provider.id, models: provider.models.map((entry) => entry.id),
+            efforts: supportsDeepSeekReasoning(provider) ? ['off','low','high','max'] : [],
+          } : undefined,
           goal: getSession(sessionId)?.goal,
           origin: request.question.origin ?? 'user' as const,
           shell: useAgentSettings.getState().shell && request.question.origin !== 'recovery' && !delivered,
@@ -1663,6 +1669,12 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
 export const setSessionPreset = (id: string, presetId: string) => {
   if (getStreamController(id) || get().importingHistory) {return}
   updateSession(id, (session) => ({ ...session, presetId }))
+  persist(id)
+}
+
+export const setCollaboration = (id: string, collaboration: Session['collaboration']) => {
+  if (getStreamController(id) || get().importingHistory) {return}
+  updateSession(id, (session) => ({ ...session, collaboration }))
   persist(id)
 }
 

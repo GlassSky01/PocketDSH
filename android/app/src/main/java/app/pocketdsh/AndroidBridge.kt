@@ -100,6 +100,7 @@ internal class AndroidBridge(private val activity: MainActivity, private val web
                                 JSONObject()
                             }
                             "checkpoint.list", "checkpoint.read", "checkpoint.ack" -> StreamRequests.checkpoint(activity, method, args)
+                            "agents.snapshot", "agents.interrupt", "agents.send" -> AgentRuns.handle(activity, method, args)
                             "sessions.index" -> SessionLibrary(activity).store(args)
                             "sessions.reset" -> {
                                 SessionLibrary(activity).clear()
@@ -110,6 +111,7 @@ internal class AndroidBridge(private val activity: MainActivity, private val web
                             "agent.release" -> {
                                 val scope = args.optString("session").takeIf { it.isNotEmpty() }
                                 AndroidShell.reset(scope)
+                                AgentRuns.clear(activity, scope)
                                 SessionLibrary(activity).clear(scope)
                                 PendingTurns(activity).cancel(scope)
                                 McpConnections.reset(scope = scope)

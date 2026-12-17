@@ -22,6 +22,7 @@ internal data class AgentScope(
 internal class AgentPlugins(val scope: AgentScope) {
     private data class Tool(val description: String, val schema: JSONObject,
         val approval: ((JSONObject) -> JSONObject)?, val invoke: (JSONObject) -> String)
+    var hooks: AgentHooks? = null
     private val tools = linkedMapOf<String, Tool>()
     private val prompts = linkedMapOf<String, String>()
     private val contexts = linkedMapOf<String, () -> String>()

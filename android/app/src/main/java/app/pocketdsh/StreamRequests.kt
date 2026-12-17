@@ -162,7 +162,13 @@ internal object StreamRequests {
         val workspace: WorkspaceRun?,
         val questions: UserQuestions,
     ) {
-        @Volatile private var connection: HttpURLConnection? = null
+        private val connections = ConcurrentHashMap<Thread, HttpURLConnection>()
+        private fun disconnect(thread: Thread) {
+            connections.remove(thread)?.let { runCatching { it.disconnect() } }
+        }
+        private fun disconnectAll() {
+            connections.keys.toList().forEach(::disconnect)
+        }
         @Volatile private var response: JSONObject? = null
         @Volatile private var received = 0L
         @Volatile var finished = false
@@ -208,8 +214,7 @@ internal object StreamRequests {
                 }
                 return false
             } finally {
-                connection?.disconnect()
-                connection = null
+                disconnectAll()
                 finished = true
                 if (closed && !durable) file.delete()
             }
@@ -221,7 +226,7 @@ internal object StreamRequests {
         private fun connect(payload: String, accept: String? = null, web: WebCall? = null): HttpURLConnection {
             ensureActive()
             val current = uri.toURL().openConnection() as HttpURLConnection
-            if (web == null) connection = current else web.attach(current)
+            if (web == null) connections[Thread.currentThread()] = current else web.attach(current)
             ensureActive()
             current.requestMethod = method
             current.instanceFollowRedirects = false
@@ -239,7 +244,7 @@ internal object StreamRequests {
         }
 
         private fun ensureActive() {
-            check(!closed && failure == null) { "Request cancelled" }
+            check(!closed && failure == null && !Thread.currentThread().isInterrupted) { "Request cancelled" }
         }
 
         private fun runWorkspace(run: WorkspaceRun): Boolean {
@@ -259,10 +264,22 @@ internal object StreamRequests {
                 ::streamTurn, run.home, questions, run.documentation, run.shell, run.recovery, plugins)
             val observers = listOfNotNull(run.storage, run.home).filterIsInstance<DocumentWorkspaceStorage>()
                 .mapNotNull { runCatching { it.watchChanges(agent::invalidateSkills) }.getOrNull() }
+            var group: AgentGroup? = null
             val error = try {
+                val collaboration = run.options.optJSONObject("collaboration")
+                if (collaboration?.optString("mode") in setOf("agents", "team") &&
+                    run.options.optString("origin", "user") == "user") {
+                    group = AgentGroup(AgentJournal(app, plugins.scope), checkNotNull(collaboration),
+                        JSONObject(body).getString("model"), ::ensureActive, ::disconnect) { child ->
+                        runChild(run, child)
+                    }
+                    AgentRuns.attach(group)
+                    group.install(plugins)
+                }
                 library?.install(plugins, run.options.optString("origin", "user") == "user")
                 agent.run(body, ::emitFrame)
             } finally {
+                group?.let(AgentRuns::release)
                 library?.close()
                 observers.forEach { runCatching { it.close() } }
             } ?: return !closed
@@ -274,6 +291,34 @@ internal object StreamRequests {
                 throw WorkspaceStreamError(details ?: "Model request failed (HTTP ${error.status}).")
             }
             return false
+        }
+
+        private fun runChild(run: WorkspaceRun, child: AgentGroup.Child) {
+            child.active()
+            val scope = child.plugins.scope
+            val options = AgentRuns.childOptions(run.options, child)
+            val input = AgentRuns.childBody(body, child, options.getBoolean("openAI"))
+            val storage = run.storage
+            val shared = if (run.sharedStorage) SharedStorageFiles(child.active) else null
+            child.plugins.install(options.optJSONArray("plugins")) { ScriptWorker(app, child.active).execute(it) }
+            val shell = run.shell?.let {
+                val directory = File(app.cacheDir, "shell/" + scope.session)
+                check(directory.isDirectory || directory.mkdirs() || directory.isDirectory)
+                AndroidShell.acquire(scope.session, directory, app)
+            }
+            val log = File(run.journal.parentFile, child.reply + ".jsonl")
+            try {
+                val agent = WorkspaceAgent(storage, shared, log, options, child.active, ::exchange,
+                    { request, consume ->
+                        child.active()
+                        streamTurn(request, { frame -> child.active(); consume(frame) }, true)
+                    }, run.home, questions, run.documentation, shell, run.recovery, child.plugins)
+                val response = questions.asAgent(scope.name) { agent.run(input) {} }
+                if (response != null) error("Child model returned HTTP " + response.status)
+            } finally {
+                disconnect(Thread.currentThread())
+                if (shell != null) AndroidShell.reset(scope.session)
+            }
         }
 
         private fun emitFrame(data: String) {
@@ -300,8 +345,11 @@ internal object StreamRequests {
             received += bytes.size
         }
 
-        private fun streamTurn(payload: String, onFrame: (String) -> Boolean): WorkspaceAgent.AgentResponse? {
-            if (durable) RunCheckpoint.sync(file)
+        private fun streamTurn(payload: String, onFrame: (String) -> Boolean): WorkspaceAgent.AgentResponse? =
+            streamTurn(payload, onFrame, false)
+
+        private fun streamTurn(payload: String, onFrame: (String) -> Boolean, child: Boolean): WorkspaceAgent.AgentResponse? {
+            if (durable && !child) RunCheckpoint.sync(file)
             val current = connect(payload, "text/event-stream")
             try {
                 val status = current.responseCode
@@ -330,7 +378,7 @@ internal object StreamRequests {
                 return null
             } finally {
                 current.disconnect()
-                connection = null
+                connections.remove(Thread.currentThread(), current)
             }
         }
 
@@ -391,14 +439,14 @@ internal object StreamRequests {
         fun close() {
             closed = true
             questions.close()
-            connection?.disconnect()
+            disconnectAll()
             if (!durable) file.delete()
         }
 
         fun fail(message: String) {
             failure = message
             questions.close()
-            connection?.disconnect()
+            disconnectAll()
             finished = true
         }
     }

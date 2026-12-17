@@ -21,7 +21,7 @@ import {
 } from '../../services/modelSettings.js'
 import { useIsMobile } from '../../app/viewport.js'
 import {
-  controlGoal, setSessionPreset, setFilePolicy, compactSession,
+  controlGoal, setCollaboration, setSessionPreset, setFilePolicy, compactSession,
   getSessionModelConnection,
   sendMessage,
   stopReply,
@@ -35,7 +35,7 @@ import {
   prepareDraftMessage,
   removeDraftAttachment,
   retryDraftAttachment,
-  setDraftText, setDraftPreset, setDraftPolicy,
+  setDraftText, setDraftCollaboration, setDraftPreset, setDraftPolicy,
   useDrafts,
 } from '../../services/chat/drafts.js'
 import { stopReadAloud } from '../../services/speech/readAloud.js'
@@ -45,6 +45,7 @@ import { DragMask, useFileDrop } from './DragMask.js'
 import { showToast } from '../base/toastState.js'
 import { ACCEPT, useUploads } from '../../services/attachments.js'
 import { DraftAttachments } from './DraftAttachments.js'
+import { AgentPanel, AgentIcon } from './AgentPanel.js'
 import { SkillMenu } from './SkillMenu.js'
 import { ModelPicker } from './ModelPicker.js'
 import { useTranslate } from '../../i18n/index.js'
@@ -124,6 +125,8 @@ const Input = ({ sessionId, draftId }: { sessionId: string | null; draftId: stri
   const session = useChatStore((state) => sessionId ? state.sessionCache[sessionId] : undefined)
   const lastCreated = useAgentSettings((state) => state.lastCreatedPolicy)
   const policy = session?.filePolicy ?? draft.filePolicy ?? lastCreated
+  const [agentsOpen, setAgentsOpen] = useState(false)
+  const collaboration = sessionId ? session?.collaboration : draft.collaboration
   const workspace = useWorkspaceSettings((state) => state.custom.find((item) =>
     item.id === (sessionId ? session?.workspaceId : state.activeId))?.id)
   const supportsChatExtras = useModelSettings((state) => {
@@ -305,6 +308,9 @@ const Input = ({ sessionId, draftId }: { sessionId: string | null; draftId: stri
               onSelect: () => fileInputRef.current?.click(),
             },
             ...(isAndroidApp ? [{
+              key: 'collaboration', label: t('collaboration'), icon: <AgentIcon />,
+              selected: !!collaboration, onSelect: () => setAgentsOpen(true),
+            }, {
               key: 'skills', label: t('skillMenu'), icon: <IconDataOutline16 />,
               disabledReason: streaming ? t('contextCompactBusy') : undefined,
               onSelect: () => {setText(text.trim() ? text.trimEnd() + ' /' : '/'); textareaRef.current?.focus()},
@@ -394,6 +400,9 @@ const Input = ({ sessionId, draftId }: { sessionId: string | null; draftId: stri
           )}
         </div>
       </div>
+      {agentsOpen && <AgentPanel session={sessionId} workspace={workspace} settings={collaboration} busy={streaming}
+        change={(value) => sessionId ? setCollaboration(sessionId, value) : setDraftCollaboration(draftId, value)}
+        onClose={() => setAgentsOpen(false)} />}
       {fullAccessTarget !== undefined && fullAccessTarget === (sessionId ?? draftId) &&
         <Modal title={t('agentFullAccess')} onClose={() => setFullAccessTarget(undefined)}
           footer={<>

@@ -16,7 +16,7 @@ export function QuestionPanel({ session }: { session: string }) {
     return (
       <section className={styles.panel} key={batch.token} aria-label={title}>
         <div className={styles.approval}>
-          <strong>{title} · {batch.approval.tool}</strong>
+          <strong>{batch.agent && batch.agent + ' · '}{title} · {batch.approval.tool}</strong>
           {shell && <p>{t(scoped ? 'shellScopedReview' : 'shellWarning')}</p>}
           {shell && typeof batch.approval.arguments.justification === 'string' &&
             <p>{t(scoped ? 'agentFileWrite' : 'agentFullAccess')} · {batch.approval.arguments.justification}</p>}
@@ -38,6 +38,7 @@ export function QuestionPanel({ session }: { session: string }) {
   const ready = batch.answers.some((answer) => answer.selected.length || answer.custom?.trim())
   return (
     <section className={styles.panel} key={batch.token} aria-label={t('askUser')}>
+      {batch.agent && <strong>{batch.agent}</strong>}
       {batch.questions.map((q, i) => {
         const answer = batch.answers[i]
         const { selected } = answer

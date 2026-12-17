@@ -8,7 +8,8 @@ export const isSkillCatalog = (context: ContextInjection) =>
   context.source.kind === 'skill-catalog' && context.source.platform === 'pocketdsh'
 
 export const replaysContext = (context: ContextInjection) => !!context.clockStep || isRuntimeSnapshot(context) ||
-  isSkillCatalog(context) || (context.source.kind === 'skill-invocation' && context.source.platform === 'pocketdsh')
+  isSkillCatalog(context) || (['skill-invocation', 'agent-message', 'subagent-settled', 'workflow-notice']
+    .includes(context.source.kind) && context.source.platform === 'pocketdsh')
 
 export const clearedRuntimeSnapshot = (id: string, at: number): Omit<ContextInjection, 'beforeBlock'> => ({
   id, at,

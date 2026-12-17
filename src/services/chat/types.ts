@@ -178,7 +178,10 @@ export type SessionRelation = {
   label?: string
 }
 
+export type Collaboration = { mode: 'agents' | 'team'; limit: number; depth: number }
+
 export type Session = {
+  collaboration?: Collaboration
   relation?: SessionRelation
   id: string
   title: string

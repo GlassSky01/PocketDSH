@@ -19,7 +19,7 @@ export type DraftAttachment = {
 }
 
 type FilePolicy = import('../agentSettings.js').FilePolicy
-type Draft = { presetId?: string; filePolicy?: FilePolicy; text: string; attachments: DraftAttachment[] }
+type Draft = { collaboration?: import('./types.js').Collaboration; presetId?: string; filePolicy?: FilePolicy; text: string; attachments: DraftAttachment[] }
 
 export const EMPTY_DRAFT: Draft = { text: '', attachments: [] }
 
@@ -40,7 +40,7 @@ const updateDraft = (draftId: string, update: (draft: Draft) => Draft) =>
   useDrafts.setState((state) => {
     const draft = update(state.drafts.get(draftId) ?? EMPTY_DRAFT)
     const drafts = new Map(state.drafts)
-    if (draft.presetId || draft.filePolicy || draft.text || draft.attachments.length > 0) {
+    if (draft.collaboration || draft.presetId || draft.filePolicy || draft.text || draft.attachments.length > 0) {
       drafts.set(draftId, draft)
     } else {
       drafts.delete(draftId)
@@ -50,6 +50,9 @@ const updateDraft = (draftId: string, update: (draft: Draft) => Draft) =>
 
 export const setDraftPreset = (draftId: string, presetId: string) =>
   updateDraft(draftId, (draft) => ({ ...draft, presetId }))
+
+export const setDraftCollaboration = (draftId: string, collaboration: Draft['collaboration']) =>
+  updateDraft(draftId, (draft) => ({ ...draft, collaboration }))
 
 export const setDraftPolicy = (draftId: string, filePolicy: FilePolicy) =>
   updateDraft(draftId, (draft) => ({ ...draft, filePolicy }))
