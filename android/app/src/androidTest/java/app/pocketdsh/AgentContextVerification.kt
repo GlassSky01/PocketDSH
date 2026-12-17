@@ -96,6 +96,29 @@ internal fun verifyAgentContext(cache: File) {
     check(runCatching { web.search("test") }.exceptionOrNull()?.message == "fixture network failure")
     check(runCatching { web.fetch("https://example.org/") }.exceptionOrNull()?.message == "fixture network failure")
     check(budgets == listOf(60_000L, 30_000L))
+    val disconnected = java.util.concurrent.CountDownLatch(1)
+    val slow = object : HttpURLConnection(URL("https://example.invalid/")) {
+        override fun connect() = Unit
+        override fun usingProxy() = false
+        override fun disconnect() = disconnected.countDown()
+    }
+    val timedOut = runCatching {
+        WebCall("stalled response", 500).execute({}) { request ->
+            request.attach(slow)
+            val until = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(5)
+            while (disconnected.count > 0 && System.nanoTime() < until) {
+                try { disconnected.await(100, java.util.concurrent.TimeUnit.MILLISECONDS) }
+                catch (_: InterruptedException) { /* Model a response that only stops on disconnect. */ }
+            }
+        }
+    }.exceptionOrNull()
+    check(timedOut is ToolTimeoutError && timedOut.code == "TOOL_TIMEOUT")
+    check(disconnected.await(3, java.util.concurrent.TimeUnit.SECONDS))
+    val lookup = WorkspaceWeb({}, {
+        WorkspaceAgent.AgentResponse(200, "application/json",
+            """{"content":[{"type":"web_search_tool_result","content":[]}]}""")
+    })
+    check(JSONObject(lookup.search("after timeout")).getJSONArray("sources").length() == 0)
     val timer = ToolDeadline("fixture", "busy")
     var aborted = false
     val expired = runCatching {

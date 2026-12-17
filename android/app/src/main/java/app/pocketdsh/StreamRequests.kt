@@ -388,14 +388,10 @@ internal object StreamRequests {
         }
 
         private fun exchange(web: WebCall): WorkspaceAgent.AgentResponse {
-            try {
-                val current = connect(web.body, "application/json", web)
-                val status = current.responseCode
-                require(status !in 300..399 && status != 101) { "Redirected API requests are not followed" }
-                return readResponse(current, status)
-            } finally {
-                web.cancel()
-            }
+            val current = connect(web.body, "application/json", web)
+            val status = current.responseCode
+            require(status !in 300..399 && status != 101) { "Redirected API requests are not followed" }
+            return readResponse(current, status)
         }
 
         private fun readResponse(current: HttpURLConnection, status: Int): WorkspaceAgent.AgentResponse {

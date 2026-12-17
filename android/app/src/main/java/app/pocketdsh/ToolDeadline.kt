@@ -7,8 +7,9 @@ import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.TimeoutException
 
-internal class ToolTimeoutError(val budgetMs: Long) :
-    IllegalStateException("tool call timed out after ${budgetMs}ms") {
+internal class ToolTimeoutError(val budgetMs: Long, cause: Throwable? = null) :
+    IllegalStateException(if (cause == null) "tool call timed out after ${budgetMs}ms"
+        else "tool request timed out (budget ${budgetMs}ms)", cause) {
     val code = "TOOL_TIMEOUT"
 }
 
