@@ -24,6 +24,7 @@ function request(op, path) {
 
 async function run({ command, files, cwd = '/work', env = {} }) {
   const drive = files ? null : workspace(request)
+  const git = {}
   let state
   const name = 'pdsh_state_' + crypto.randomUUID().replaceAll('-', '')
   const capture = { name, execute: async (_, ctx) => {
@@ -33,12 +34,13 @@ async function run({ command, files, cwd = '/work', env = {} }) {
     state = { cwd: ctx.cwd, env: Object.fromEntries(exported) }
     return { stdout: '', stderr: '', exitCode: 0 }
   } }
-  const sh = create({ cwd, env: { ...env, HOME: '/home/user' }, customCommands: drive ? [capture, gitCommand(request, drive.dirty)] : [capture],
+  const sh = create({ cwd, env: { ...env, HOME: '/home/user' }, customCommands: drive ? [capture, gitCommand(request, drive.dirty, drive, git)] : [capture],
     ...(drive ? { fs: drive.fs } : { files }) })
   const { exitCode, stdout, stderr } = await sh.exec(drive
     ? command + '\ncase $? in 0) ' + name + ';; *) exit "$?";; esac' : command)
   const changes = drive && exitCode === 0 ? await drive.changes() : []
-  return { exitCode, stdout, stderr, changes, state }
+  if (git.entries && changes.length) throw Error('Run Git writes separately from script edits')
+  return { exitCode, stdout, stderr, changes, state, git: exitCode === 0 ? git.entries : undefined }
 }
 
 self.onmessage = async ({ data }) => {
@@ -49,7 +51,7 @@ self.onmessage = async ({ data }) => {
   }
   try {
     const result = await run(data)
-    if (JSON.stringify(result).length > 65536) throw Error('Output limit')
+    if (JSON.stringify({ ...result, git: undefined }).length > 65536) throw Error('Output limit')
     self.postMessage(result)
   } catch (error) {
     self.postMessage({ error: String(error).slice(0, 500) })

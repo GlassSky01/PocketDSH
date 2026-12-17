@@ -4,9 +4,10 @@ import { execFileSync } from 'node:child_process'
 import { mkdtempSync, readFileSync, readdirSync, writeFileSync, mkdirSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { workspace } from './workspace.mjs'
 import { gitCommand } from './git.mjs'
 
-test('read-only Git matches a local repository before and after packing', async t => {
+test('local Git matches native queries and produces a valid index and commit', async t => {
   const dir = mkdtempSync(join(tmpdir(), 'pdsh-git-'))
   t.after(() => rmSync(dir, { recursive: true, force: true }))
   const git = (...args) => execFileSync('git', ['-c', 'core.autocrlf=false', '-c', 'commit.gpgsign=false',
@@ -18,29 +19,90 @@ test('read-only Git matches a local repository before and after packing', async 
   write('nested/a.bin', Buffer.from([0, 255, 1]))
   git('add', '.')
   git('commit', '-qm', 'initial')
+  write('tracked.txt', 'second')
+  write('removed.txt', 'deleted later\n')
+  git('add', '.')
+  git('commit', '-qm', 'second')
+  rmSync(join(dir, 'removed.txt'))
+  write('added.txt', 'added\n')
   write('tracked.txt', 'staged\n')
-  git('add', 'tracked.txt')
+  git('add', '-A')
   write('tracked.txt', 'unstaged\n')
   write('other.txt', 'new')
+  write('nested/a.bin', Buffer.from([0, 254, 2]))
   const request = async (op, key) => {
     assert.ok(key.startsWith('/work') && !key.includes('..'))
     const file = join(dir, key.slice(5))
     if (op === 'list') return readdirSync(file, { withFileTypes: true }).map(f => f.name + (f.isDirectory() ? '/' : ''))
+    if (op === 'gitWatch') return true
+    if (op === 'read') return readFileSync(file, 'utf8')
     assert.equal(op, 'gitRead')
     return readFileSync(file).toString('base64')
   }
   const run = args => gitCommand(request, () => false).execute(args, { cwd: '/work/nested' })
   for (const packed of [false, true]) {
     if (packed) git('gc', '--quiet')
-    for (const cmd of ['branch --show-current', 'log --oneline -n 1', 'rev-parse HEAD', 'ls-files', 'status --short']) {
+    for (const cmd of ['branch --show-current', 'log --oneline -n 1', 'rev-parse HEAD', 'ls-files', 'status --short',
+      'diff', 'diff --cached', 'diff HEAD', 'diff --staged --name-status', 'diff --name-only',
+      'diff -- tracked.txt', 'diff HEAD~1 HEAD', 'show HEAD:tracked.txt', 'show HEAD~1:tracked.txt',
+      'show :tracked.txt', 'show --oneline HEAD', 'show --oneline HEAD^', 'show --oneline -s HEAD']) {
       const args = cmd.split(' ')
       const result = await run(args)
       assert.equal(result.exitCode, 0, cmd + result.stderr)
       assert.equal(result.stdout, git(...args), cmd)
     }
   }
+  for (const args of [
+    ['show', 'HEAD:../outside'], ['show', 'HEAD:nested/a.bin'], ['show', 'HEAD:missing'], ['show', ':removed.txt'],
+    ['diff', '--output=write.patch'], ['diff', '--', '../outside'], ['diff', 'HEAD~9', 'HEAD'],
+  ]) {
+    const failure = await run(args)
+    assert.notEqual(failure.exitCode, 0, args.join(' '))
+    assert.equal(failure.stdout, '')
+  }
   assert.notEqual((await run(['commit'])).exitCode, 0)
   assert.notEqual((await run(['push'])).exitCode, 0)
+  const mutate = async args => {
+    const drive = workspace(request)
+    const plan = {}
+    const result = await gitCommand(request, drive.dirty, drive, plan).execute(args, { cwd: '/work' })
+    assert.equal(result.exitCode, 0, args.join(' ') + ': ' + result.stderr)
+    for (const entry of plan.entries ?? []) {
+      const path = join(dir, entry.path.slice(5))
+      mkdirSync(join(path, '..'), { recursive: true })
+      writeFileSync(path, Buffer.from(entry.bytes, 'base64'))
+    }
+    for (const edit of await drive.changes()) writeFileSync(join(dir, edit.path.slice(5)), edit.text)
+    return result.stdout
+  }
+  git('config', 'user.name', 'Fixture')
+  git('config', 'user.email', 'test@example.invalid')
+  await mutate(['restore', 'tracked.txt'])
+  assert.equal(readFileSync(join(dir, 'tracked.txt'), 'utf8'), 'staged\n')
+  await mutate(['restore', '--staged', 'tracked.txt'])
+  assert.equal(git('show', ':tracked.txt'), 'second')
+  await mutate(['add', '--', 'tracked.txt', 'other.txt'])
+  assert.equal(git('show', ':tracked.txt'), 'staged\n')
+  assert.equal(git('show', ':other.txt'), 'new')
+  const old = git('rev-parse', 'HEAD')
+  await mutate(['commit', '-m', 'device commit'])
+  assert.equal(git('rev-parse', 'HEAD^'), old)
+  assert.equal(git('log', '-1', '--format=%s'), 'device commit\n')
+  assert.equal(git('diff', '--cached'), '')
+  git('fsck', '--no-dangling')
+  await assert.rejects(mutate(['commit', '-m', 'empty']))
+  rmSync(join(dir, 'tracked.txt'))
+  await mutate(['add', '--', 'tracked.txt'])
+  assert.equal(git('diff', '--cached', '--name-status'), 'D\ttracked.txt\n')
+  await mutate(['restore', '--staged', '--', 'tracked.txt'])
+  assert.equal(git('show', ':tracked.txt'), 'staged\n')
+  write('.gitignore', 'ignored.txt\n')
+  write('ignored.txt', 'ignored\n')
+  await assert.rejects(mutate(['add', 'ignored.txt']))
+  assert.equal(git('diff', '--cached'), '')
+  await assert.rejects(mutate(['add', '../outside']))
+  await assert.rejects(mutate(['restore', '.git/HEAD']))
+
 })
 
 test('linked worktrees, pending edits and missing grants cannot fall through to another repository', async () => {

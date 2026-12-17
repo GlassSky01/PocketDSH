@@ -103,7 +103,7 @@ Android Shell 默认关闭。开启后，模型可通过 `android_shell` 执行�
 
 此通道要求支持多进程的 Android WebView。脚本在没有 Android 桥的 Web Worker 内运行，禁用网络和设备文件直接访问。解释器设置了执行限制，未提供操作系统级独立内存配额。失败不会自动提权。完全权限使用原生 sh，普通受限命令仍使用下方的 Kotlin 通道。
 
-### 只读 Git
+### 本地 Git
 
 在受限模式下，`android_shell` 通过内置 isomorphic-git 读取当前授权目录中的仓库。支持本地目录和 SAF。无需在手机上安装 Git。完全权限模式继续使用设备原生 sh。
 
@@ -114,8 +114,21 @@ Android Shell 默认关闭。开启后，模型可通过 `android_shell` 执行�
 | `git rev-parse HEAD` | 查看提交 ID，支持 `--short HEAD`、`--abbrev-ref HEAD`、`--show-toplevel` |
 | `git log --oneline -n 5` | 查看简短历史，默认 10 条，最多 99 条 |
 | `git ls-files` | 列出索引中的文件 |
+| `git diff`、`git diff --cached` | 分别查看未暂存和已暂存的修改，`--staged` 等同于 `--cached` |
+| `git diff HEAD`、`git diff HEAD~1 HEAD` | 将指定提交与工作区比较，或比较两个提交 |
+| `git show [提交]` | 显示提交信息和相对第一父提交的补丁。支持 `--oneline` 和 `--no-patch` |
+| `git show HEAD:src/main.js` | 读取指定提交中的 UTF-8 文件，保留末尾换行 |
+| `git show :src/main.js` | 读取暂存区中的文件内容 |
+| `git add -- src/main.js README.md` | 暂存指定文件的新增、修改或已跟踪文件的删除 |
+| `git restore --staged -- README.md` | 从 HEAD 恢复索引，保留工作区修改 |
+| `git restore -- README.md` | 用暂存区内容覆盖工作区文件，未暂存的修改会丢失。仅支持已有目录下的 UTF-8 文本 |
+| `git commit -m "更新说明"` | 将整个暂存区提交到当前本地分支。需要仓库的 `.git/config` 中已设置 `user.name` 和 `user.email` |
 
-从当前目录向上查找到授权根为止。路径以仓库根为基准，工作区需要能列出真实的 `.git/` 目录。暂不跟随 Git worktree 或子模块的 `.git` 指向文件。Git 命令应与前面的文件写入分开调用，不支持通过 Git 修改索引、提交或联网。单个文件或 pack 最多读取 1 MiB，每次脚本累计最多读取 4 MiB 的 Git 数据，仍受脚本时间、请求数和输出大小限制。适合小型仓库，状态不做重命名检测。
+差异和提交查询可用 `--name-only` 或 `--name-status` 只列出路径或变更类型，也可以用 `-- 路径` 限定文件或目录。路径从仓库根开始，不展开通配符。例如 `git diff --cached -- src`。支持分支名、提交 ID、`HEAD^` 和 `HEAD~N`。二进制文件仅提示差异。未跟踪文件请用 `git status --short` 查看。
+
+从当前目录向上查找到授权根为止。工作区需要能列出真实的 `.git/` 目录。暂不跟随 Git worktree 或子模块的 `.git` 指向文件。不支持联网、运行 Git 钩子或签名提交。单个文件或 pack 最多读取 1 MiB，每次脚本累计最多读取 4 MiB 的 Git 数据，仍受脚本时间、请求数和输出大小限制。适合小型仓库，状态不做重命名检测。
+
+每次单独调用一条 Git 写命令。仅支持本地分支和明确的文件路径，不支持 `git add .`、通配符或整目录恢复。Git 元数据单次最多写入 32 项、合计 1 MiB。仅可查看模式拒绝写入，修改前询问模式需批准，修改已授权目录模式可直接写入。写入前会复核读取过的文件与仓库状态，先写对象，最后更新索引或分支。请避免与其他 Git 客户端同时写入。SAF 不保证跨文件原子性，存储失败后可能残留未被引用的对象。
 
 ### 受限命令
 

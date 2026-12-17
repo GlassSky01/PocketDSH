@@ -50,8 +50,7 @@ internal class JustBashVerification(private val test: Instrumentation) : AutoClo
         check(!storage.exists(meta))
         check(storage.createFolder(meta) == meta)
         try {
-            fun objectId(type: String, value: String): String {
-                val data = value.toByteArray()
+            fun objectId(type: String, data: ByteArray): String {
                 val bytes = ("$type " + data.size + "\u0000").toByteArray() + data
                 val hash = java.security.MessageDigest.getInstance("SHA-1").digest(bytes)
                     .joinToString("") { "%02x".format(it) }
@@ -63,13 +62,21 @@ internal class JustBashVerification(private val test: Instrumentation) : AutoClo
                 return hash
             }
             for (dir in listOf("objects", "refs", "refs/heads")) storage.createFolder("$meta/$dir")
-            val tree = objectId("tree", "")
+            val blob = objectId("blob", "history\n".toByteArray())
+            val rawId = blob.chunked(2).map { it.toInt(16).toByte() }.toByteArray()
+            val tree = objectId("tree", "100644 history.txt\u0000".toByteArray() + rawId)
             val who = "Fixture <test@example.invalid> 1700000000 +0000"
-            val head = objectId("commit", "tree $tree\nauthor $who\ncommitter $who\n\ninitial\n")
+            val head = objectId("commit", "tree $tree\nauthor $who\ncommitter $who\n\ninitial\n".toByteArray())
             WorkspaceFiles.writeText(storage, "$meta/HEAD", "ref: refs/heads/main\n")
             WorkspaceFiles.writeText(storage, "$meta/refs/heads/main", "$head\n")
             val summary = execute(storage, path, "git branch --show-current && git log --oneline -n 1", "read-only")
             check(summary == "main\n" + head.take(7) + " initial\n") { summary }
+            val history = execute(storage, path, "git show HEAD:history.txt", "read-only")
+            check(history == "history\n") { history }
+            val patch = execute(storage, path, "git show --oneline HEAD", "read-only")
+            check("new file mode 100644" in patch && "+history\n" in patch) { patch }
+            val staged = execute(storage, path, "git diff --cached --name-status", "read-only")
+            check(staged == "D\thistory.txt\n") { staged }
             val status = execute(storage, path, "git status --short", "read-only")
             check("?? " + path.substringAfterLast('/') in status) { status }
             val repo = AndroidShell.acquire(session, context.cacheDir, context)
@@ -77,6 +84,34 @@ internal class JustBashVerification(private val test: Instrumentation) : AutoClo
             val result = repo.dispatch(JSONObject().put("command", query), "read-only", storage, null, "git-test",
                 {}, { error("Unexpected approval") }) { _, _, _ -> error("Unexpected mutation") }
             check(result.content.trim() == head) { result.content }
+            WorkspaceFiles.writeText(storage, "$meta/config", "[user]\n\tname = Fixture\n\temail = test@example.invalid\n")
+            val add = "git add -- note.md"
+            check(runCatching { execute(storage, path, add, "read-only") }.exceptionOrNull()?.message?.contains("Read-only") == true)
+            check(runCatching { execute(storage, path, add, "ask") { false } }.exceptionOrNull()?.message?.contains("rejected") == true)
+            check(!storage.exists("$meta/index"))
+            val original = WorkspaceFiles.readText(storage, path)
+            check(runCatching {
+                execute(storage, path, add, "ask") {
+                    WorkspaceFiles.writeText(storage, path, "concurrent\n")
+                    true
+                }
+            }.exceptionOrNull()?.message?.contains("Git input changed") == true)
+            check(!storage.exists("$meta/index"))
+            WorkspaceFiles.writeText(storage, path, original)
+            execute(storage, path, add, "ask") { true }
+            check(execute(storage, path, "git show :note.md", "read-only") == original)
+            WorkspaceFiles.writeText(storage, path, "changed\n")
+            execute(storage, path, "git restore -- note.md", "workspace-write")
+            check(WorkspaceFiles.readText(storage, path) == original)
+            execute(storage, path, "git restore --staged -- note.md", "workspace-write")
+            check(execute(storage, path, "git ls-files", "read-only") == "(no output)")
+            execute(storage, path, add, "workspace-write")
+            val commit = "git commit -m 'local fixture'"
+            check(runCatching { execute(storage, path, commit, "ask") { false } }.isFailure)
+            check(WorkspaceFiles.readText(storage, "$meta/refs/heads/main").trim() == head)
+            execute(storage, path, commit, "workspace-write")
+            check(execute(storage, path, "git show HEAD:note.md", "read-only") == original)
+            check(execute(storage, path, "git log --oneline -n 1", "read-only").contains("local fixture"))
         } finally {
             storage.deleteFolder(meta, true)
         }

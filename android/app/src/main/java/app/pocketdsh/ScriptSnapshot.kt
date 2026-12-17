@@ -25,7 +25,7 @@ internal class ScriptSnapshot(
         val input = JSONObject().put("command", command).put("cwd", cwd).put("env", JSONObject(state.env))
         var total = 0
         var traffic = 0L
-        var gitBytes = 0
+        val git = GitSnapshot(files, active)
         val result = ScriptWorker(context, active).execute(input) { op, key ->
             active()
             val root = when {
@@ -47,24 +47,9 @@ internal class ScriptSnapshot(
                     require(entries.sumOf { it.length } <= 131072) { "[limit] Directory listing too large." }
                     JSONArray(entries)
                 }
-                "gitRead" -> {
+                "gitRead", "gitWatch" -> {
                     require(relative.isNotEmpty())
-                    val file = files.resolve(name)
-                    val data = java.io.ByteArrayOutputStream()
-                    file.root.open(file.path).use { stream ->
-                        val buffer = ByteArray(8192)
-                        while (true) {
-                            active()
-                            val count = stream.read(buffer)
-                            if (count < 0) break
-                            gitBytes += count
-                            require(data.size() + count <= 1048576 && gitBytes <= 4194304) {
-                                "[limit] Git input exceeds 1 MiB per file or 4 MiB total."
-                            }
-                            data.write(buffer, 0, count)
-                        }
-                    }
-                    android.util.Base64.encodeToString(data.toByteArray(), android.util.Base64.NO_WRAP)
+                    git.request(op, key, name)
                 }
                 "read", "directory" -> {
                     require(relative.isNotEmpty() && targets.size < 256)
@@ -128,11 +113,16 @@ internal class ScriptSnapshot(
             require(after == null || ('\u0000' !in after && after.toByteArray().size <= FILTER_LIMIT))
             changes[entry] = after
         }
-        if (changes.isNotEmpty()) {
+        result.optJSONArray("git")?.takeIf { it.length() > 0 }?.let {
+            check(changes.isEmpty()) { "Run Git writes separately from other edits." }
+            git.prepare(it)
+        }
+        if (changes.isNotEmpty() || git.hasChanges) {
             check(policy != "read-only" && changes.keys.all { it.file.root.canWriteWorkspace() }) { "$denied Read-only scope." }
             if (policy != "workspace-write") {
                 check(policy == "ask" || args.optString("sandbox_permissions") == "workspace-write") { "$denied Request workspace-write with justification." }
                 val summary = JSONArray()
+                git.describe(summary)
                 changes.forEach { (entry, after) ->
                     val action = if (after == null) "-" else if (entry.before == null) "+" else "~"
                     summary.put(action + " " + entry.file.label + if (entry.folder) "/" else "")
@@ -144,6 +134,8 @@ internal class ScriptSnapshot(
             }
             synchronized(WorkspaceFiles) {
                 active()
+                git.verify()
+                git.publish()
                 targets.values.forEach { entry ->
                     val file = entry.file
                     if (entry.folder) {
