@@ -54,7 +54,7 @@ internal class ScriptSnapshot(
                 }
                 "gitRead", "gitHash", "gitPacked", "gitWatch", "gitStage", "gitTag", "gitBranch", "gitMerge", "gitAmend",
                 "gitSoftReset", "gitMixedReset", "gitHardReset", "gitStash", "gitCheckout",
-                "gitClean", "gitCleanDir", "gitRestore" -> {
+                "gitClean", "gitCleanDir", "gitRestore", "gitReplay" -> {
                     require(relative.isNotEmpty())
                     git.request(op, key, name)
                 }
@@ -97,7 +97,8 @@ internal class ScriptSnapshot(
             if (it.isEmpty()) "" else "\n[stderr]\n$it"
         }
         val exit = result.getInt("exitCode")
-        if (exit != 0) return shellResult(exit, output)
+        val gitConflict = result.optBoolean("gitConflict")
+        if (exit != 0 && !gitConflict) return shellResult(exit, output)
         val next = result.optJSONObject("state")?.let { snapshot ->
             val path = snapshot.getString("cwd")
             val nextDir = when {
@@ -135,6 +136,7 @@ internal class ScriptSnapshot(
             check(changes.isEmpty()) { "Run Git writes separately from other edits." }
             git.prepare(it)
         }
+        check(gitConflict == git.conflict) { "Invalid Git conflict state." }
         if (changes.isNotEmpty() || git.hasChanges) {
             check(policy != "read-only" && changes.keys.all { it.file.root.canWriteWorkspace() }) { "$denied Read-only scope." }
             if (policy != "workspace-write") {
@@ -192,6 +194,6 @@ internal class ScriptSnapshot(
             state.env.clear()
             state.env.putAll(next.env)
         }
-        return shellResult(0, output)
+        return shellResult(exit, output)
     }
 }

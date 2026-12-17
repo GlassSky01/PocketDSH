@@ -2,6 +2,7 @@ package app.pocketdsh
 
 import android.util.Base64
 import org.json.JSONArray
+import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 
 /** Keep binary Git writes separate from script text edits. Only publish the index/ref last. */
@@ -12,6 +13,10 @@ internal class GitSnapshot(private val files: ShellFiles, private val active: ()
     private val writes = linkedMapOf<ShellPath, ByteArray?>()
     private val checkout = mutableSetOf<String>()
     private var workOp: String? = null
+    private var replay = false
+    private var operation: String? = null
+    var conflict = false
+        private set
     private val folders = linkedMapOf<ShellPath, List<String>>()
     private var targetRef: String? = null
     private var tag: String? = null
@@ -110,6 +115,13 @@ internal class GitSnapshot(private val files: ShellFiles, private val active: ()
         }
         val input = snapshot(key, name)
         if (op == "gitRead") return Base64.encodeToString(checkNotNull(input.before), Base64.NO_WRAP)
+        if (op == "gitReplay") {
+            val root = checkNotNull(meta)
+            require(!replay && workOp == null && tag == null && !stash && resetMode == null && amendFrom == null &&
+                targetRef == null && input.file.root === root.root && input.file.path == root.path + "/PDSH_SEQUENCE")
+            replay = true
+            return input.before != null
+        }
         if (op == "gitRestore" || op == "gitClean") {
             val root = checkNotNull(meta)
             require(workOp == null && tag == null && !stash && resetMode == null && amendFrom == null && targetRef == null &&
@@ -166,7 +178,7 @@ internal class GitSnapshot(private val files: ShellFiles, private val active: ()
                 targetRef = ref
             } else {
                 val base = root.path.removeSuffix(".git")
-                require((stash || targetRef != null || workOp != null || resetMode == "--hard") && input.file.path.startsWith(base) &&
+                require((stash || targetRef != null || workOp != null || replay || resetMode == "--hard") && input.file.path.startsWith(base) &&
                     workspacePath(input.file.path).none { it.equals(".git", true) })
                 checkout.add(key)
             }
@@ -222,6 +234,12 @@ internal class GitSnapshot(private val files: ShellFiles, private val active: ()
                 writes[dest] = data
                 continue
             }
+            if (replay && path == "PDSH_SEQUENCE" && entry.isNull("bytes")) {
+                val state = inputs.getValue(key)
+                require(state.before != null && state.file !in writes)
+                writes[state.file] = null
+                continue
+            }
             if (entry.isNull("bytes")) {
                 require((path == targetRef || path == tag) && entries.length() <= 2 && inputs[key]?.before != null)
                 writes[inputs.getValue(key).file] = null
@@ -264,14 +282,50 @@ internal class GitSnapshot(private val files: ShellFiles, private val active: ()
                 path == "index" -> {
                     require(key in inputs && data.size >= 32 && String(data, 0, 4) == "DIRC")
                 }
-                path == branch || (resetMode != null && path == "ORIG_HEAD") -> {
+                replay && path == "PDSH_SEQUENCE" -> {
+                    require(key in inputs && data.size in 1..65536)
+                    conflict = true
+                }
+                path == branch || ((resetMode != null || replay) && path == "ORIG_HEAD") -> {
                     require(key in inputs && data.toString(Charsets.UTF_8).matches(Regex("[0-9a-f]{40}\n")))
                 }
                 else -> error("$denied Unexpected Git destination.")
             }
             writes[dest] = data
         }
-        if (workOp != null) {
+        if (replay) {
+            require(workOp == null && targetRef == null && tag == null && !stash && resetMode == null && amendFrom == null)
+            val record = inputs.getValue(prefix + "PDSH_SEQUENCE")
+            val backup = inputs[prefix + "ORIG_HEAD"]?.file
+            val currentRef = checkNotNull(branch)
+            val tip = inputs.getValue(prefix + currentRef).file
+            val old = checkNotNull(previousRef(prefix, currentRef))
+            val next = writes[tip]?.toString(Charsets.UTF_8)?.trim() ?: old
+            if (record.before == null) {
+                require(backup != null && writes[backup]?.toString(Charsets.UTF_8) == "$old\n")
+            } else require(record.file in writes && (backup == null || backup !in writes))
+            val workFiles = checkout.map { inputs.getValue(it).file }.toSet()
+            require(writes.keys.all { it == tip || it == record.file || it == backup || it in workFiles ||
+                it.path == root.path + "/index" || it.path.startsWith(root.path + "/objects/") })
+            checkout.removeAll { inputs.getValue(it).file !in writes }
+            fun validate(bytes: ByteArray, expected: String): JSONObject {
+                val state = JSONObject(bytes.toString(Charsets.UTF_8))
+                val kind = state.getString("kind")
+                require(kind in setOf("merge", "rebase", "revert", "cherry-pick") && state.getInt("version") == 1)
+                require(state.getString("ref") == currentRef && state.getString("head") == expected)
+                require(state.getString("original").matches(Regex("[0-9a-f]{40}")))
+                val todo = state.getJSONArray("todo")
+                require(todo.length() in 1..32 && (0 until todo.length()).all { todo.getString(it).matches(Regex("[0-9a-f]{40}")) })
+                require(operation == null || operation == kind)
+                operation = kind
+                return state
+            }
+            val before = record.before?.let { validate(it, old) }
+            writes[record.file]?.let {
+                val after = validate(it, next)
+                require(after.getString("original") == (before?.getString("original") ?: old))
+            }
+        } else if (workOp != null) {
             require(!stash && tag == null && targetRef == null && resetMode == null && amendFrom == null && logs.isEmpty())
             val workFiles = checkout.map { inputs.getValue(it).file }.toSet()
             val index = inputs.getValue(prefix + "index").file
@@ -419,6 +473,7 @@ internal class GitSnapshot(private val files: ShellFiles, private val active: ()
             val target = ref?.value?.toString(Charsets.UTF_8)?.trim() ?: "HEAD"
             summary.put("git reset $mode $target")
         }
+        if (replay) summary.put("git " + (operation ?: "update history") + if (conflict) " (conflicts)" else "")
         if (workOp == "gitClean") summary.put("git clean (delete untracked entries)")
         if (workOp == "gitRestore") summary.put("git restore")
         staged.forEach { summary.put("git add " + it) }
@@ -430,8 +485,11 @@ internal class GitSnapshot(private val files: ShellFiles, private val active: ()
     fun verify() {
         if (!watched) return
         val root = checkNotNull(meta)
-        if (targetRef != null || stash || resetMode != null || amendFrom != null) check(!files.reader(root.root).exists(root.path + "/worktrees")) {
+        if (targetRef != null || stash || resetMode != null || amendFrom != null || replay) check(!files.reader(root.root).exists(root.path + "/worktrees")) {
             "Branch changes are unavailable in a repository with linked worktrees."
+        }
+        if (!replay && files.reader(root.root).exists(root.path + "/PDSH_SEQUENCE")) {
+            check(workOp == "gitRestore" || staged.isNotEmpty()) { "Complete or abort the pending Git operation first." }
         }
         val logLocks = writes.keys.filter { it.path.startsWith(root.path + "/logs/") }
             .map { it.path.removePrefix(root.path + "/") + ".lock" }
@@ -458,6 +516,7 @@ internal class GitSnapshot(private val files: ShellFiles, private val active: ()
             saving && !file.path.startsWith(root.path + "/objects/") -> 3
             file.path == root.path + "/HEAD" || file.path == root.path + "/" + branch -> 3
             file.path == root.path + "/index" -> 2
+            file.path == root.path + "/PDSH_SEQUENCE" -> if (conflict) 1 else 4
             file.path.startsWith(root.path + "/refs/") -> 1
             else -> 0
         }

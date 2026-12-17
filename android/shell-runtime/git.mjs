@@ -1,4 +1,6 @@
 import { checkPath, inspectGit, logRef, reflog, revision } from './git-diff.mjs'
+import { listUnmerged, readIndex } from './git-index.mjs'
+import { planSequence, sequenceState, sequencing, takeSide } from './git-sequence.mjs'
 import { planClean, restoreFiles, restoreOptions, safeFile } from './git-worktree.mjs'
 import { history } from './git-history.mjs'
 import { planTag, tagQuery, tags } from './git-tags.mjs'
@@ -110,6 +112,7 @@ async function run(repo, [cmd, ...args]) {
     }
     return [args.includes('--short') ? oid.slice(0, 7) : oid]
   }
+  if (cmd === 'ls-files' && ['-u', '--unmerged'].includes(flags)) return listUnmerged(repo)
   if (cmd === 'ls-files' && !flags) return listFiles(repo)
   if (cmd === 'status') {
     return status(repo, args, checkPath)
@@ -140,7 +143,7 @@ async function run(repo, [cmd, ...args]) {
   if (cmd === 'tag' && tagQuery(args)) {
     return tags(repo, args)
   }
-  throw Error('Supported local Git commands: init, config, status, branch, tag, switch, merge, stash, reset, clean, reflog, rev-parse, ls-files, log, diff, show, add, restore, commit')
+  throw Error('Supported local Git commands: init, config, status, branch, tag, switch, merge, rebase, cherry-pick, revert, stash, reset, clean, reflog, rev-parse, ls-files, log, diff, show, add, restore, commit')
 }
 
 async function initialize(dir, args, drive) {
@@ -442,7 +445,8 @@ async function planStash(repo, current, request, pending, options, ref) {
 async function planBranch(repo, current, request, pending, cmd, options, ref) {
   const meta = repo.dir + '/.git/'
   const merging = cmd === 'merge'
-  if (merging && options[0] === '--ff-only') options = options.slice(1)
+  const only = options[0] === '--ff-only'
+  if (merging && only) options = options.slice(1)
   const deleting = cmd === 'branch' && options[0] === '-d'
   const creating = cmd === 'branch' ? !deleting : !merging && options[0] === (cmd === 'switch' ? '-c' : '-b')
   const name = options.at(-1)
@@ -465,17 +469,19 @@ async function planBranch(repo, current, request, pending, cmd, options, ref) {
     return 'Already on ' + name + '\n'
   }
   const oid = await resolveRef({ ...repo, ref })
-  const loose = await request(merging ? 'gitMerge' : 'gitBranch', meta + dest)
   const target = creating ? oid : await resolveRef({ ...repo, ref: dest })
   if (merging) {
     if (oid === target || await isDescendent({ ...repo, oid, ancestor: target })) return 'Already up to date.\n'
     if (!await isDescendent({ ...repo, oid: target, ancestor: oid })) {
-      throw Error('Branches have diverged. Only fast-forward merges are supported.')
+      if (only) throw Error('Branches have diverged. Fast-forward is not possible.')
+      return null
     }
+    await request('gitMerge', meta + dest)
     await switchFiles(repo, current, request, pending, oid, target)
     pending.set(meta + ref, Buffer.from(target + '\n'))
     return 'Updating ' + oid.slice(0, 7) + '..' + target.slice(0, 7) + '\nFast-forward\n'
   }
+  const loose = await request('gitBranch', meta + dest)
   if (deleting) {
     const packed = await repo.fs.promises.readFile(meta + 'packed-refs', 'utf8')
       .catch(e => { if (e.code === 'ENOENT') return ''; throw e })
@@ -570,7 +576,9 @@ async function planReflogs(repo, request, pending, ref, cmd, options, committed)
     return
   }
   let message
-  if (committed) {
+  if (committed?.reflog) {
+    message = committed.reflog
+  } else if (committed) {
     const kind = committed.amend ? 'commit (amend)' : old === zero ? 'commit (initial)' : 'commit'
     message = kind + ': ' + committed.subject
   } else if (cmd === 'merge') {
@@ -588,10 +596,20 @@ async function planWrite(repo, args, request, drive, plan, cwd) {
   const pending = new Map()
   const [cmd, ...options] = args
   const branching = ['branch', 'tag', 'switch', 'checkout', 'merge', 'stash', 'reset'].includes(cmd)
+  const previous = await sequenceState(repo)
+  const side = ['restore', 'checkout'].includes(cmd) && ['--ours', '--theirs'].includes(options[0])
+  if (previous && cmd !== previous.kind && cmd !== 'add' && !side) {
+    throw Error('Operation in progress. Use git ' + previous.kind + ' --continue or --abort')
+  }
   let paths = options.slice()
   if (paths[0] === '--') paths.shift()
   if (cmd === 'add' && paths.length === 1 && paths[0] === '.') {
     paths = await changedFiles(repo, cwd)
+    if (previous) {
+      const prefix = cwd === dir ? '' : cwd.slice(dir.length + 1) + '/'
+      const { conflicts } = await readIndex(repo)
+      paths = [...new Set([...paths, ...[...conflicts.keys()].filter(path => path.startsWith(prefix))])]
+    }
     if (!paths.length) return ''
   }
   if (cmd === 'add') {
@@ -631,7 +649,17 @@ async function planWrite(repo, args, request, drive, plan, cwd) {
   const current = { ...repo, fs }
   let stdout = ''
   let committed
-  if (cmd === 'tag') {
+  if (side) {
+    stdout = await takeSide(repo, request, pending, options)
+  } else if (sequencing.includes(cmd)) {
+    const simpleMerge = cmd === 'merge' && !previous &&
+      (options[0] === '--ff-only' || (options.length === 1 && !options[0].startsWith('-')))
+    stdout = simpleMerge ? await planBranch(repo, current, request, pending, cmd, options, ref) : null
+    if (stdout === null) {
+      committed = await planSequence(repo, current, request, pending, ref, cmd, options, previous)
+      stdout = committed.stdout
+    }
+  } else if (cmd === 'tag') {
     stdout = await planTag(repo, current, request, pending, options)
   } else if (cmd === 'restore') {
     stdout = ''
@@ -664,6 +692,7 @@ async function planWrite(repo, args, request, drive, plan, cwd) {
   const entries = [...pending].map(([path, data]) => ({ path, bytes: data === null ? null : data.toString('base64') }))
   if (entries.length > 128 || [...pending.values()].reduce((n, data) => n + (data?.length ?? 0), 0) > 4194304) throw Error('Git write exceeds 128 entries or 4 MiB')
   if (entries.length) plan.entries = entries
+  if (committed?.conflict) plan.conflict = true
   return stdout
 }
 
@@ -686,11 +715,11 @@ export function gitCommand(request, dirty, drive, plan) {
         .some(arg => arg === '--dry-run' || /^-[dfn]*n[dfn]*$/.test(arg)))) {
         return { exitCode: 0, stdout: await planClean(repo, args.slice(1), ctx.cwd, request), stderr: '' }
       }
-      if (plan && (['add', 'clean', 'restore', 'commit', 'switch', 'checkout', 'merge', 'stash', 'reset'].includes(args[0]) ||
+      if (plan && (sequencing.includes(args[0]) || ['add', 'clean', 'restore', 'commit', 'switch', 'checkout', 'merge', 'stash', 'reset'].includes(args[0]) ||
           (args[0] === 'tag' && !tagQuery(args.slice(1))) ||
           (args[0] === 'branch' && args.length > 1 && args[1] !== '--show-current'))) {
         const stdout = await planWrite(repo, args, request, drive, plan, ctx.cwd)
-        return { exitCode: 0, stdout, stderr: '' }
+        return { exitCode: plan.conflict ? 1 : 0, stdout, stderr: '' }
       }
       if (args[0] === 'diff' || args[0] === 'show') {
         const stdout = await inspectGit(repo, args[0], args.slice(1))

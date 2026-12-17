@@ -1,4 +1,4 @@
-import { copyFile } from 'node:fs/promises'
+import { copyFile, readFile, writeFile } from 'node:fs/promises'
 import { build } from 'esbuild'
 import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -30,3 +30,12 @@ for (const file of ['isomorphic-git/LICENSE.md', 'async-lock/LICENSE', 'crc-32/L
   await copyFile(resolve(root, 'node_modules', file),
     resolve(root, '../../android/app/build/generated/shellRuntime/shell/LICENSE-' + file.split('/')[0]))
 }
+
+// diff3 distributes the two notices in its source headers only.
+const notices = await Promise.all(['diff3.js', 'onp.js'].map(async name => {
+  const source = await readFile(resolve(root, 'node_modules/diff3', name), 'utf8')
+  const header = source.match(/^(?:\/\/[^\n]*\n)+|^\/\*[\s\S]*?\*\//)?.[0]
+  if (!header?.includes('Copyright')) throw Error('Missing diff3 license header')
+  return header
+}))
+await writeFile(resolve(root, '../../android/app/build/generated/shellRuntime/shell/LICENSE-diff3'), notices.join('\n'))

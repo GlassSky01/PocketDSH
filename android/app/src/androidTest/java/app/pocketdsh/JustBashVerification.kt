@@ -534,6 +534,67 @@ internal class JustBashVerification(private val test: Instrumentation) : AutoClo
         }
     }
 
+    fun verifyReplay(): String {
+        val dir = File(test.targetContext.cacheDir, session).apply { check(mkdir()) }
+        val storage = LocalHomeStorage(dir)
+        val path = "note.md"
+        val note = File(dir, path)
+        fun git(cmd: String, policy: String = "workspace-write") = execute(storage, path, "git $cmd", policy)
+        fun save(text: String) {
+            note.writeText(text + "\n")
+            git("add -- note.md")
+            git("commit -m $text")
+        }
+        try {
+            git("init")
+            git("config user.name Fixture")
+            git("config user.email test@example.invalid")
+            save("base")
+            git("switch -c side")
+            save("other")
+            val side = git("rev-parse HEAD", "read-only")
+            git("switch main")
+            save("main")
+            val main = git("rev-parse HEAD", "read-only")
+            check(runCatching { git("merge side", "read-only") }.isFailure)
+            check(runCatching { execute(storage, path, "git merge side", "ask") { false } }.isFailure)
+            check(note.readText() == "main\n" && !storage.exists(".git/PDSH_SEQUENCE"))
+            fun conflict(cmd: String) {
+                val failure = runCatching { git(cmd) }.exceptionOrNull()
+                check(failure?.message?.contains("CONFLICT") == true) { "Expected conflict for $cmd, got $failure" }
+                check(git("status --short", "read-only") == "UU note.md\n")
+                check(git("ls-files -u", "read-only").trim().lines().size == 3)
+                check(git("show :1:note.md", "read-only") == "base\n")
+                check(storage.exists(".git/PDSH_SEQUENCE"))
+            }
+            conflict("merge side")
+            git("merge --abort")
+            check(note.readText() == "main\n")
+            conflict("cherry-pick side")
+            git("restore --theirs -- note.md")
+            git("add note.md")
+            git("cherry-pick --continue")
+            check(note.readText() == "other\n" && !storage.exists(".git/PDSH_SEQUENCE"))
+            git("revert --no-edit HEAD")
+            check(note.readText() == "main\n")
+            git("reset --hard " + main.trim())
+            conflict("rebase side")
+            git("rebase --abort")
+            check(git("rev-parse HEAD", "read-only") == main)
+            conflict("merge side")
+            note.writeText("resolved\n")
+            git("add .")
+            git("merge --continue")
+            check(git("rev-parse HEAD^2", "read-only") == side)
+            check(git("rev-parse HEAD^1", "read-only") == main)
+            check(git("show HEAD:note.md", "read-only") == "resolved\n")
+            check(git("status --short", "read-only") == "(no output)")
+            return "PASS: Git merge, cherry-pick, revert, rebase and conflict recovery.\n"
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
     fun verify(): String {
         val start = SystemClock.elapsedRealtime()
         val cases = JSONArray(test.context.assets.open("cases.json").bufferedReader().use { it.readText() })

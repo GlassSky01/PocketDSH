@@ -1,3 +1,4 @@
+import { readIndex, conflictStatus } from './git-index.mjs'
 import { getConfig, isIgnored, STAGE, TREE, walk, WORKDIR } from 'isomorphic-git'
 
 // The Android provider has no reliable stat cache. Read bytes only when a patch
@@ -63,11 +64,12 @@ export async function status(repo, args, checkPath) {
     throw Error('Expected git status --short [-- path]')
   }
   const include = !flags.some(flag => flag === '-uno' || flag === '--untracked-files=no')
+  const { conflicts } = await readIndex(repo)
   const rows = await statusRows(repo, paths, include)
   const sources = new Map()
   if (!flags.includes('--no-renames')) {
     for (const { path, a, b } of rows) {
-      if (a && !b) {
+      if (a && !b && !conflicts.has(path)) {
         if (!sources.has(a)) {
           sources.set(a, [])
         }
@@ -80,6 +82,7 @@ export async function status(repo, args, checkPath) {
   const tracked = []
   const other = []
   for (const { b, values: [path, head, work, index] } of rows) {
+    if (conflicts.has(path)) continue
     if (!index && work && include) {
       other.push('?? ' + path)
     }
@@ -92,5 +95,10 @@ export async function status(repo, args, checkPath) {
       tracked.push({ path, text: xy + ' ' + (source ? source + ' -> ' : '') + path })
     }
   }
+  for (const [path, sides] of conflicts) {
+    if (paths.length && !paths.some(p => path === p || path.startsWith(p + '/'))) continue
+    tracked.push({ path, text: conflictStatus(sides) + ' ' + path })
+  }
+  if (conflicts.size) tracked.sort((a, b) => a.path < b.path ? -1 : a.path > b.path ? 1 : 0)
   return [...tracked.filter(row => !renamed.has(row.path)).map(row => row.text), ...other]
 }

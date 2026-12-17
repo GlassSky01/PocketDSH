@@ -33,7 +33,7 @@ async function run({ command, files, cwd = '/work', env = {} }) {
     ? command + '\ncase $? in 0) ' + name + ';; *) exit "$?";; esac' : command)
   const changes = drive && exitCode === 0 ? await drive.changes() : []
   if (git.entries && changes.length) throw Error('Run Git writes separately from script edits')
-  return { exitCode, stdout, stderr, changes, state, git: exitCode === 0 ? git.entries : undefined }
+  return { exitCode, stdout, stderr, changes, state, gitConflict: !!git.conflict, git: exitCode === 0 || git.conflict ? git.entries : undefined }
 }
 
 self.onmessage = async ({ data }) => {

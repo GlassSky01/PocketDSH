@@ -1,3 +1,4 @@
+import { readIndex } from './git-index.mjs'
 import { workingOid } from './git-status.mjs'
 import { createTwoFilesPatch } from 'diff'
 import { expandOid, readBlob, readCommit, resolveRef, STAGE, TREE, walk, WORKDIR } from 'isomorphic-git'
@@ -167,6 +168,14 @@ export async function inspectGit(repo, cmd, args) {
     const ref = refs[0] ?? 'HEAD'
     const colon = ref.indexOf(':')
     if (colon >= 0) {
+      const side = /^:([123]):(.+)$/.exec(ref)
+      if (side) {
+        const entry = (await readIndex(repo)).conflicts.get(checkPath(side[2]))?.[Number(side[1]) - 1]
+        if (!entry) throw Error('No such conflict side')
+        const value = text((await readBlob({ ...repo, oid: entry.oid })).blob)
+        if (value === null) throw Error('Cannot display binary file')
+        return value
+      }
       const filepath = checkPath(ref.slice(colon + 1))
       const { blob } = colon === 0 ? await stagedBlob(repo, filepath)
         : await readBlob({ ...repo, oid: await revision(repo, ref.slice(0, colon)), filepath })

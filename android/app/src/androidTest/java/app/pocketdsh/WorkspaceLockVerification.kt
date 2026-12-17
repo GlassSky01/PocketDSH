@@ -41,6 +41,7 @@ class WorkspaceLockVerification : Instrumentation() {
     private var shellIsolation = false
     private var justBash = false
     private var gitScale = false
+    private var gitReplay = false
 
     override fun onCreate(arguments: Bundle?) {
         super.onCreate(arguments)
@@ -49,6 +50,7 @@ class WorkspaceLockVerification : Instrumentation() {
         workspaceOnly = arguments?.getString("workspaceOnly") == "true"
         shellIsolation = arguments?.getString("shellIsolation") == "true"
         gitScale = arguments?.getString("gitScale") == "true"
+        gitReplay = arguments?.getString("gitReplay") == "true"
         justBash = arguments?.getString("justBash") == "true"
         start()
     }
@@ -57,7 +59,9 @@ class WorkspaceLockVerification : Instrumentation() {
         val report = Bundle()
         try {
             val mode = sharedStorageMode
-            if (gitScale) {
+            if (gitReplay) {
+                report.putString("stream", JustBashVerification(this).use { it.verifyReplay() })
+            } else if (gitScale) {
                 report.putString("stream", verifyGitScale(targetContext))
             } else if (justBash && !workspaceOnly) {
                 report.putString("stream", JustBashVerification(this).use { it.verify() })
