@@ -15,15 +15,44 @@ internal object ShellJobs {
     val controls = setOf("job_list", "job_output", "job_kill")
     @Volatile var onFinished: (() -> Unit)? = null
 
-    fun declarations(openAI: Boolean, cwd: String) = listOf(
+    const val FULL_ACCESS = "danger-full-access"
+
+    fun authorize(policy: String, args: JSONObject, details: JSONObject, approve: (JSONObject) -> Boolean): Boolean {
+        check(policy in setOf("ask", "request-write", "workspace-write", FULL_ACCESS)) { "Shell disabled." }
+        if (args.has("sandbox_permissions") || args.has("justification")) {
+            val reason = (args.opt("justification") as? String)?.trim()
+            require(args.opt("sandbox_permissions") == FULL_ACCESS && !reason.isNullOrEmpty()) {
+                "Native sh requires sandbox_permissions=danger-full-access paired with a non-empty justification."
+            }
+            details.put("sandbox_permissions", FULL_ACCESS).put("justification", reason)
+        }
+        // Legacy calls without escalation arguments still go through the one-command review.
+        return policy == FULL_ACCESS || approve(details)
+    }
+
+    fun declarations(openAI: Boolean, cwd: String, policy: String = "workspace-write") = listOf(
         toolDeclaration(openAI, "android_shell",
-            "Run an approved noninteractive Android /system/bin/sh command. Foreground retains cd and exports until reset or idle expiry, timeout 300s. " +
-            "Current directory: " + JSONObject.quote(cwd) + ". Use file tools for SAF and ~/.dsh. " +
-            "Use run_in_background instead of & for a separate shell in the current directory without foreground exports. " +
+            (if (policy == FULL_ACCESS) "Full app access. Native Android sh, no approval. Foreground retains cd and exports. Current directory: " +
+                JSONObject.quote(cwd) + ". Use file tools for SAF. "
+            else "Isolated text commands, no network. Use relative workspace paths or ~/.dsh/. One input per pipeline, 128 KiB per stage. " +
+                "Supports pwd, ls, echo, cat, grep (grep -r uses workspace search), wc, sort, uniq, head/tail -n, simple sed s/old/new/g, pipes. " +
+                when (policy) {
+                    "read-only" -> "Strict read-only. No writes or escalation."
+                    "workspace-write" -> "Use >, >> or sed -i within granted folders without approval."
+                    else -> "For >, >> or sed -i request sandbox_permissions=workspace-write with justification."
+                } + (if (policy == "read-only") " " else " For unsupported commands, request sandbox_permissions=danger-full-access with justification only if necessary. Approval is once. Never retry a rejected action. ")) +
+            "Use run_in_background instead of &. " +
             "Track every job id. Completion notices arrive at the next step. Do independent work instead of polling. " +
             "Collect relevant jobs before answering and cancel unnecessary ones.",
             JSONObject("""{"type":"object","additionalProperties":false,"required":["command"],"properties":{
-                "command":{"type":"string"},"run_in_background":{"type":"boolean","description":"Return a job id immediately. Maximum runtime 30 minutes."}}}""")),
+                "sandbox_permissions":{"type":"string","enum":["workspace-write","danger-full-access"],"description":"Pair with justification."},
+                "justification":{"type":"string","minLength":1,"description":"Explain why this command requires the requested permissions."},
+                "command":{"type":"string"},"run_in_background":{"type":"boolean","description":"Return a job id immediately. Maximum runtime 30 minutes."}}}""").apply {
+                if (policy == "read-only" || policy == FULL_ACCESS) {
+                    getJSONObject("properties").remove("sandbox_permissions")
+                    getJSONObject("properties").remove("justification")
+                }
+            }),
         toolDeclaration(openAI, "job_list", "List running and finished background jobs in this conversation.",
             JSONObject("""{"type":"object","properties":{},"additionalProperties":false}""")),
         toolDeclaration(openAI, "job_output", "Read new output since the last read. Wait only if blocked. A wait timeout leaves the job running.",
@@ -46,19 +75,29 @@ internal object ShellJobs {
         }
     }
 
+    @Synchronized fun startSandbox(owner: String, command: String, reply: String,
+                                   work: (() -> Unit) -> WorkspaceMcp.Result): String =
+        register(owner, command, reply, work, null)
+
     @Synchronized fun start(owner: String, executable: String, directory: File, command: String, reply: String): String {
         check(jobs.values.count { it.live } < 4) { "Four jobs already running. Collect or stop one first." }
-        if (jobs.size >= 32) jobs.remove(jobs.values.first { !it.live }.id)
         val child = ProcessBuilder(executable, "-c", command).directory(directory)
             .apply { environment().remove("ENV"); environment().remove("BASH_ENV") }.start()
-        val job = Job(owner, command, child, reply)
+        return register(owner, command, reply, null, child)
+    }
+
+    private fun register(owner: String, command: String, reply: String,
+                         work: ((() -> Unit) -> WorkspaceMcp.Result)?, child: Process?): String {
+        check(jobs.values.count { it.live } < 4) { "Four jobs already running. Collect or stop one first." }
+        if (jobs.size >= 32) jobs.remove(jobs.values.first { !it.live }.id)
+        val job = Job(owner, command, child, reply, work)
         jobs[job.id] = job
         try {
-            child.outputStream.close()
+            child?.outputStream?.close()
             job.launch()
         } catch (error: Throwable) {
             jobs.remove(job.id)
-            child.destroyForcibly()
+            child?.destroyForcibly()
             throw error
         }
         return "Started background job " + job.id
@@ -100,7 +139,8 @@ internal object ShellJobs {
         return job.read()
     }
 
-    private class Job(val owner: String, val command: String, val child: Process, val reply: String) {
+    private class Job(val owner: String, val command: String, val child: Process?, val reply: String,
+                      val work: ((() -> Unit) -> WorkspaceMcp.Result)?) {
         val label = command.trim().lineSequence().first().take(160)
         private val startedAt = System.currentTimeMillis()
         private var finishedAt: Long? = null
@@ -127,7 +167,7 @@ internal object ShellJobs {
         val id = UUID.randomUUID().toString()
         val done = CountDownLatch(1)
         val live get() = done.count > 0
-        private var status = "running"
+        @Volatile private var status = "running"
         private var detail = ""
         private var pending = false
         private val stdout = StringBuilder()
@@ -168,6 +208,23 @@ internal object ShellJobs {
             var result = "failed"
             var reason = "process error"
             try {
+                if (child == null) {
+                    val deadline = System.nanoTime() + TimeUnit.MINUTES.toNanos(30)
+                    val answer = try {
+                        checkNotNull(work).invoke {
+                            check(status == "running" && System.nanoTime() < deadline) { "Sandbox job stopped." }
+                        }
+                    } catch (e: Exception) { WorkspaceMcp.Result(e.message ?: "Sandbox job failed.", true) }
+                    synchronized(this@Job) {
+                        stdout.append(answer.content)
+                        retained.append(answer.content.takeLast(65536))
+                        gap = answer.content.length > 65536
+                        revision++
+                    }
+                    if (!answer.isError) result = "completed"
+                    reason = if (answer.isError) "sandbox error" else "exit code 0"
+                    return@thread
+                }
                 val out = pump(child.inputStream, stdout)
                 val err = pump(child.errorStream, stderr)
                 if (child.waitFor(30, TimeUnit.MINUTES)) {
@@ -182,7 +239,7 @@ internal object ShellJobs {
                 err.join(1000)
                 if (out.isAlive || err.isAlive) synchronized(this@Job) { dropped = true }
             } finally {
-                if (child.isAlive) child.destroyForcibly()
+                if (child?.isAlive == true) child.destroyForcibly()
                 synchronized(this@Job) {
                     if (status == "stopping") status = "killed" else {
                         status = result
@@ -202,7 +259,7 @@ internal object ShellJobs {
             if (!live) return "job $id had already finished " + line()
             status = "stopping"
             detail = reason.orEmpty().take(160).replace('\n', ' ').replace('\r', ' ')
-            child.destroyForcibly()
+            child?.destroyForcibly()
             return "requested cancellation of job $id"
         }
 

@@ -20,7 +20,7 @@ internal class WorkspaceAgent(
     private val shell: AndroidShell? = null,
 ) {
     private val filePolicy = options.optString("filePolicy", "workspace-write").also {
-        require(it in setOf("workspace-write", "ask", "read-only", "request-write"))
+        require(it in setOf("workspace-write", "ask", "read-only", "request-write", ShellJobs.FULL_ACCESS))
     }
     private val skills = WorkspaceSkills(storage, home, ensureActive, options.optString("skillCatalog"),
         options.optString("skillUserText"), documentation)
@@ -87,14 +87,14 @@ internal class WorkspaceAgent(
         if (storage != null || home != null) textTools.declarations(openAI, filePolicy != "read-only").forEach(existing::put)
         val imageEnabled = options.optBoolean("imageInput") && (storage != null || home != null)
         if (storage != null || home != null) existing.put(Deliverables.declaration(openAI))
-        val terminal = shell?.takeIf { questions != null && filePolicy != "read-only" }
+        val terminal = shell?.takeIf { questions != null }
         val jobReplies = options.optJSONArray("jobReplies")?.let { replies ->
             buildSet {
                 add(options.getJSONObject("fileObservation").getString("reply"))
                 for (i in 0 until replies.length()) add(replies.getString(i))
             }
         }
-        if (terminal != null) ShellJobs.declarations(openAI, terminal.cwd).forEach(existing::put)
+        if (terminal != null) ShellJobs.declarations(openAI, terminal.cwd, filePolicy).forEach(existing::put)
         val available = buildList {
             if (imageEnabled) add(Tool("read_image",
                 "Read a PNG/JPEG/WebP/GIF file and return the image itself. Large images are downscaled automatically; do not install image libraries or create thumbnails to inspect an image.",
@@ -314,12 +314,10 @@ internal class WorkspaceAgent(
                     }
                     if (call.name == "android_shell") {
                         check(terminal != null && questions != null) { "Android shell unavailable." }
-                        val command = checkNotNull(call.args).get("command") as String
-                        val background = call.args.has("run_in_background") && call.args.get("run_in_background") as Boolean
-                        terminal.run(command, ensureActive, background = background,
-                            reply = options.getJSONObject("fileObservation").getString("reply")) { details ->
-                            questions.approve(call.name, details).also { approval = if (it) "approved" else "rejected" }
-                        }
+                        terminal.dispatch(checkNotNull(call.args), filePolicy, storage, home,
+                            options.getJSONObject("fileObservation").getString("reply"), ensureActive, { request ->
+                                questions.approve(call.name, request).also { approval = if (it) "approved" else "rejected" }
+                            }, ::record)
                     } else if (call.name in ShellJobs.controls) {
                         check(terminal != null) { "Android shell unavailable." }
                         WorkspaceMcp.Result(ShellJobs.call(terminal.session, call.name, checkNotNull(call.args), ensureActive), false)

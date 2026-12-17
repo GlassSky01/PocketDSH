@@ -1297,6 +1297,9 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
     (result) => result.outputRef ? [result.outputRef] : []
   ) ?? []).slice(-128)
   const policy = getSession(sessionId)?.filePolicy ?? useAgentSettings.getState().legacyPolicy
+  const origin = request.question.origin
+  const needsReview = (origin && policy === 'danger-full-access') ||
+    ((origin === 'recovery' || origin === 'job') && policy === 'workspace-write')
   const fileTools = isAndroidApp
       ? { id: workspaceId, sharedStorage, compaction: contextPolicy(model), mcpServers,
           goal: getSession(sessionId)?.goal,
@@ -1304,7 +1307,7 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
           shell: useAgentSettings.getState().shell && request.question.origin !== 'recovery',
           jobReplies: useAgentSettings.getState().shell ? previousReplies.map((reply) => reply.id) : undefined,
           checkpoint: !request.prefix,
-          filePolicy: (request.question.origin === 'recovery' || request.question.origin === 'job') && policy === 'workspace-write' ? 'ask' as const : policy,
+          filePolicy: needsReview ? 'ask' as const : policy,
           imageInput: model.image ?? supportsFiles,
           skillUserText: request.prefix || request.question.origin ? undefined : request.question.content,
           skillCatalog: previousReplies.findLast((reply) => reply.contextInjections?.some(isSkillCatalog))

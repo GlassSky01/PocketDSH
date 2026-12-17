@@ -5,7 +5,7 @@ import { callAndroid } from './android/bridge.js'
 import { defaultTimeContext, readTimeContextOptions, type TimeContextOptions } from './chat/timeContext.js'
 
 export type McpServer = { id: string; name: string; url: string; workspace?: string }
-export type FilePolicy = 'workspace-write' | 'ask' | 'read-only'
+export type FilePolicy = 'workspace-write' | 'ask' | 'read-only' | 'danger-full-access'
 type AgentSettings = {
   jobWake: boolean
   shell: boolean
@@ -38,7 +38,7 @@ const validServer = ({ name, url }: Pick<McpServer, 'name' | 'url'>) => {
 
 export function resolveFilePolicy(value: unknown, fallback: FilePolicy): FilePolicy {
   if (value === 'request-write') {return 'ask'}
-  return value === 'read-only' || value === 'ask' || value === 'workspace-write' ? value : fallback
+  return value === 'read-only' || value === 'ask' || value === 'workspace-write' || value === 'danger-full-access' ? value : fallback
 }
 
 export const useAgentSettings = create<AgentSettings>(() => {

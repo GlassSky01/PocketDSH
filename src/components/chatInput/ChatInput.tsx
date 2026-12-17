@@ -55,11 +55,12 @@ const permissions = [
   ['read-only', 'agentFileRead'],
   ['ask', 'agentFileAsk'],
   ['workspace-write', 'agentFileWrite'],
+  ['danger-full-access', 'agentFullAccess'],
 ] as const
 
 function PermissionIcon({ policy }: { policy: FilePolicy }) {
   return (
-    <svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor"
+    <svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke={policy === 'danger-full-access' ? '#dc4545' : 'currentColor'}
       strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
       <path d={policy === 'ask' ? 'M17 8V5L10 2 3 5v4c0 4 3 7 7 9' : 'M10 2 3 5v4c0 4 3 7 7 9 4-2 7-5 7-9V5Z'} />
       {policy === 'read-only' ? <path d="m6.5 10 2.3 2.3 4.7-5" /> : policy === 'ask'
@@ -192,6 +193,7 @@ const Input = ({ sessionId, draftId }: { sessionId: string | null; draftId: stri
   const canSend = !importingHistory && !streaming && draftReady
 
   const [cap, setCap] = useState('256')
+  const [fullAccessTarget, setFullAccessTarget] = useState<string>()
   const [confirmedGoal, setConfirmedGoal] = useState<string>()
   const send = (confirmation?: string) => {
     const prepared = prepareDraftMessage(getDraft(draftId), useUploads.getState().tasks)
@@ -350,7 +352,12 @@ const Input = ({ sessionId, draftId }: { sessionId: string | null; draftId: stri
         />
         {isAndroidApp && <Menu side="top" options={permissions.map(([key, label]) => ({
           key, label: t(label), icon: <PermissionIcon policy={key} />, selected: key === policy,
-          onSelect: () => sessionId ? setFilePolicy(sessionId, key) : setDraftPolicy(draftId, key),
+          onSelect: () => {
+            if (key === 'danger-full-access' && key !== policy) {
+              setFullAccessTarget(sessionId ?? draftId)
+            } else if (sessionId) {setFilePolicy(sessionId, key)}
+            else {setDraftPolicy(draftId, key)}
+          },
         }))}>
           {({ open, toggle }) => (
             <button type="button" className={styles.addButton} aria-haspopup="menu" aria-expanded={open}
@@ -387,6 +394,18 @@ const Input = ({ sessionId, draftId }: { sessionId: string | null; draftId: stri
           )}
         </div>
       </div>
+      {fullAccessTarget !== undefined && fullAccessTarget === (sessionId ?? draftId) &&
+        <Modal title={t('agentFullAccess')} onClose={() => setFullAccessTarget(undefined)}
+          footer={<>
+            <Button variant="outlined" onClick={() => setFullAccessTarget(undefined)}>{t('cancel')}</Button>
+            <Button variant="dangerOutlined" onClick={() => {
+              setFullAccessTarget(undefined)
+              if (sessionId) {setFilePolicy(sessionId, 'danger-full-access')}
+              else {setDraftPolicy(draftId, 'danger-full-access')}
+            }}>{t('confirm')}</Button>
+          </>}>
+          <p>{t('fullAccessWarning')}</p>
+        </Modal>}
       {confirmedGoal && <Modal title={t('goalCreate')} onClose={() => setConfirmedGoal(undefined)}
         footer={<>
           <Button variant="outlined" onClick={() => setConfirmedGoal(undefined)}>{t('cancel')}</Button>

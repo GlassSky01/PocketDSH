@@ -35,6 +35,7 @@
             android:grantUriPermissions="true">
             <meta-data android:name="android.support.FILE_PROVIDER_PATHS" android:resource="@xml/deliverables" />
         </provider>
+        <service android:name=".SandboxFilters" android:exported="false" android:isolatedProcess="true" />
         <service
             android:name=".StreamService"
             android:exported="false"

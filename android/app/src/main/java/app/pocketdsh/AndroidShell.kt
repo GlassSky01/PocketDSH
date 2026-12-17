@@ -12,6 +12,7 @@ internal class AndroidShell(
     val session: String,
     private val start: File,
     private val executable: String = "/system/bin/sh",
+    private val context: android.content.Context? = null,
 ) : AutoCloseable {
     @Volatile private var process: Process? = null
     @Volatile private var closed = false
@@ -21,6 +22,66 @@ internal class AndroidShell(
         private set
     var cwd: String = start.absolutePath
         private set
+
+    @Synchronized
+    fun dispatch(args: JSONObject, policy: String, workspace: WorkspaceStorage?, home: WorkspaceStorage?,
+                 reply: String, active: () -> Unit, approve: (JSONObject) -> Boolean,
+                 record: (String, WorkspaceChanges.Version, WorkspaceChanges.Version) -> Unit): WorkspaceMcp.Result {
+        val command = args.get("command") as String
+        val background = args.has("run_in_background") && args.get("run_in_background") as Boolean
+        require(policy in setOf("ask", "read-only", "request-write", "workspace-write", ShellJobs.FULL_ACCESS))
+        val mode = args.opt("sandbox_permissions")
+        check(policy != "read-only" || mode == null) { "Strict read-only mode prohibits escalation." }
+        if (mode != null || args.has("justification")) {
+            require(mode in listOf("workspace-write", ShellJobs.FULL_ACCESS) &&
+                (args.opt("justification") as? String)?.isNotBlank() == true) {
+                "Pair sandbox_permissions with a non-empty justification."
+            }
+        }
+        fun verify() {
+            active()
+            check(!closed) { "Shell reset." }
+        }
+        verify()
+        if (policy == ShellJobs.FULL_ACCESS || mode == ShellJobs.FULL_ACCESS) {
+            if (policy == ShellJobs.FULL_ACCESS) return run(command, active, background = background, reply = reply) { true }
+            // Do not carry elevated environment variables or a changed cwd into the next approval.
+            return AndroidShell(session, start, executable).use { once ->
+                once.run(command, ::verify, background = background, reply = reply) {
+                    ShellJobs.authorize(policy, args, it, approve)
+                }
+            }
+        }
+        val plan = try { WorkspaceShell(command, workspace, home) } catch (e: IllegalArgumentException) {
+            if (policy == "read-only") error("Unsupported command in strict read-only mode.")
+            throw e
+        }
+        var writable = policy == "workspace-write"
+        if (plan.writes && !writable) {
+            check(policy in setOf("ask", "request-write")) { "Strict read-only mode prohibits writes." }
+            check(mode == "workspace-write" || policy == "ask") { "Request workspace-write with justification." }
+            check(approve(JSONObject(args.toString()).put("sandbox_permissions", "workspace-write").put("directory", "."))) {
+                "The user rejected this command. Do not retry it another way."
+            }
+            verify()
+            writable = true
+        }
+        val app = checkNotNull(context)
+        val filter = { argv: List<String>, text: String -> isolatedFilter(app, argv, text) }
+        if (background) return synchronized(Companion) {
+            verify()
+            WorkspaceMcp.Result(ShellJobs.startSandbox(session, command, reply) { running ->
+                plan.execute(writable, running, filter) { _, _, _ -> }
+            }, false)
+        }
+        busy = true
+        return try {
+            plan.execute(writable, ::verify, filter, record)
+        } finally {
+            lastUse = System.nanoTime()
+            busy = false
+        }
+    }
 
     @Synchronized
     fun run(command: String, active: () -> Unit, timeout: Long = 300_000, background: Boolean = false, reply: String = "",
@@ -134,7 +195,7 @@ internal class AndroidShell(
         }
 
         @Synchronized
-        fun acquire(session: String, cwd: File): AndroidShell {
+        fun acquire(session: String, cwd: File, context: android.content.Context? = null): AndroidShell {
             require(session.isNotBlank() && cwd.isDirectory)
             val current = sessions[session]
             if (current != null && !current.closed && current.start == cwd && current.process?.isAlive != false) return current
@@ -143,7 +204,7 @@ internal class AndroidShell(
                 val idle = sessions.values.filterNot { it.busy }.minByOrNull { it.lastUse }
                 if (idle != null) sessions.remove(idle.session)?.close()
             }
-            return AndroidShell(session, cwd).also { sessions[session] = it }
+            return AndroidShell(session, cwd, context = context).also { sessions[session] = it }
         }
     }
 }

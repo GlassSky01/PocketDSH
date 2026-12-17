@@ -13,6 +13,25 @@ internal fun verifyShell(cache: File) {
     check(File(executable).canExecute()) { "Missing test shell: $executable" }
     val dir = File(cache, "shell-${UUID.randomUUID()}").apply { check(mkdir()) }
     try {
+        val escalation = JSONObject().put("sandbox_permissions", "danger-full-access")
+        val legacy = JSONObject()
+        check(runCatching { ShellJobs.authorize("read-only", legacy, JSONObject()) { true } }.isFailure)
+        check(runCatching { ShellJobs.authorize("workspace-write", escalation, JSONObject()) { true } }.isFailure)
+        escalation.put("justification", "test operation")
+        for (policy in listOf("ask", "workspace-write", "request-write")) {
+            var reviews = 0
+            repeat(2) {
+                check(ShellJobs.authorize(policy, escalation, JSONObject()) { details ->
+                    reviews++
+                    details.getString("justification") == "test operation"
+                })
+            }
+            check(reviews == 2)
+            check(!ShellJobs.authorize(policy, legacy, JSONObject()) { false })
+        }
+        for (args in listOf(legacy, escalation)) {
+            check(ShellJobs.authorize("danger-full-access", args, JSONObject()) { error("Unexpected prompt") })
+        }
         val suffix = "\n[status: completed, exit code 0]"
         val text = "a".repeat(40_000) + suffix
         val preview = WorkspaceToolOutputs(File(dir, "outputs"), null).job(text)

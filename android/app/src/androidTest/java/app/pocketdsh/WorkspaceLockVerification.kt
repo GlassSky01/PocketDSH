@@ -38,12 +38,14 @@ class WorkspaceLockVerification : Instrumentation() {
     private var sharedStorageMode: String? = null
     private var agentContextMode = false
     private var workspaceOnly = false
+    private var shellIsolation = false
 
     override fun onCreate(arguments: Bundle?) {
         super.onCreate(arguments)
         sharedStorageMode = arguments?.getString("sharedStorage")
         agentContextMode = arguments?.getString("agentContext") == "true"
         workspaceOnly = arguments?.getString("workspaceOnly") == "true"
+        shellIsolation = arguments?.getString("shellIsolation") == "true"
         start()
     }
 
@@ -51,7 +53,9 @@ class WorkspaceLockVerification : Instrumentation() {
         val report = Bundle()
         try {
             val mode = sharedStorageMode
-            if (agentContextMode) {
+            if (shellIsolation) {
+                report.putString("stream", verifyShellIsolation(targetContext))
+            } else if (agentContextMode) {
                 verifyAgentContext(targetContext.cacheDir)
                 verifyAndroidImages(targetContext.cacheDir)
                 report.putString("stream", "PASS: Runtime and time context, workspace instructions, MCP, and saved tool output.\n")
@@ -324,6 +328,13 @@ class WorkspaceLockVerification : Instrumentation() {
                 "No matches found")
             check(shell("cat $publicPath/nested/source.txt") == "updated fixture")
             check(shell("cat $publicPath/nested/result.txt") == "new fixture")
+            fun sandbox(cmd: String) = WorkspaceShell(cmd, storage, null).execute(true, {},
+                { argv, input -> isolatedFilter(targetContext, argv, input) }) { _, _, _ -> }
+            check(sandbox("cat nested/source.txt | grep updated").content.contains("updated fixture"))
+            check(!sandbox("echo temporary > nested/sandbox.txt").isError)
+            check(!sandbox("sed -i 's/temporary/persisted/g' nested/sandbox.txt").isError)
+            check(shell("cat $publicPath/nested/sandbox.txt").trim() == "persisted")
+            storage.deleteFile("nested/sandbox.txt")
             val grant = WorkspaceFolderBindings(targetContext).get(id)
             check(targetContext.contentResolver.persistedUriPermissions.any { it.uri == grant && it.isReadPermission })
             verify(activity, id, storage)
@@ -338,12 +349,13 @@ class WorkspaceLockVerification : Instrumentation() {
             bindings.detach(id)
             check(runCatching { WorkspaceFiles.storage(targetContext, id) }.isFailure)
             check(runCatching { storage.deleteFile("nested/result.txt") }.isFailure)
+            check(runCatching { sandbox("echo denied > nested/result.txt") }.isFailure)
             check(shell("cat $publicPath/nested/result.txt") == if (workspaceOnly) "new fixture" else "Workspace agent result")
             check(targetContext.contentResolver.persistedUriPermissions.none { it.uri == grant })
         } finally {
             bindings.detach(id)
             runOnMainSync { activity.finish() }
-            shell("rm -f $publicPath/nested/source.txt $publicPath/nested/result.txt $publicPath/nested/delete-fixture.txt")
+            shell("rm -f $publicPath/nested/source.txt $publicPath/nested/result.txt $publicPath/nested/delete-fixture.txt $publicPath/nested/sandbox.txt")
             shell("rmdir $publicPath/nested/renamed")
             shell("rmdir $publicPath/empty $publicPath/renamed")
             shell("rmdir $publicPath/nested $publicPath")

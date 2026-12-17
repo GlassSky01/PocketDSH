@@ -42,13 +42,13 @@ internal object StreamRequests {
             val home = runCatching { GlobalHome(context.applicationContext).storage() }.getOrNull()
             val logs = File(context.filesDir, "workspace-runs").apply { mkdirs() }
             val appContext = context.applicationContext
-            val shell = if (it.optBoolean("shell") && it.optString("filePolicy") != "read-only" &&
+            val shell = if (it.optBoolean("shell") &&
                 File("/system/bin/sh").canExecute()) {
                 val session = it.getJSONObject("fileObservation").getString("session")
                 val direct = storage?.searchDirectory()?.let(::File)?.takeIf { path -> path.isDirectory && path.canRead() }
                 val cwd = direct ?: File(context.cacheDir, "shell/" + java.util.UUID.nameUUIDFromBytes(session.toByteArray()))
                     .apply { check(isDirectory || mkdirs() || isDirectory) }
-                AndroidShell.acquire(session, cwd)
+                AndroidShell.acquire(session, cwd, appContext)
             } else null
             val assets = appContext.assets
             WorkspaceRun(storage, sharedStorage, File(logs, "$id.jsonl"), it, home, shell) {
