@@ -18,7 +18,41 @@ function checkPath(path) {
   return path
 }
 
+export function logRef(name) {
+  if (name === 'HEAD') return name
+  const branch = name.replace(/^refs\/heads\//, '')
+  if (!/^[\p{L}\p{N}_][\p{L}\p{N}_./-]{0,127}$/u.test(branch) || branch.includes('..') ||
+      branch.split('/').some(p => !p || p.startsWith('.') || p.endsWith('.') || p.endsWith('.lock'))) {
+    throw Error('Expected HEAD or a local branch')
+  }
+  return 'refs/heads/' + branch
+}
+
+export async function reflog(repo, name) {
+  const path = repo.dir + '/.git/logs/' + logRef(name)
+  const bytes = await repo.fs.promises.readFile(path).catch(e => {
+    if (e.code === 'ENOENT') return null
+    throw e
+  })
+  if (!bytes?.length) return []
+  const text = decoder.decode(bytes)
+  if (!text.endsWith('\n')) throw Error('Incomplete reflog')
+  return text.slice(0, -1).split('\n').reverse().map(line => {
+    const match = /^([0-9a-f]{40}) ([0-9a-f]{40}) [^\t]+(?:\t(.*))?$/.exec(line)
+    if (!match) throw Error('Invalid reflog')
+    return { old: match[1], oid: match[2], message: match[3] ?? '' }
+  })
+}
+
 export async function revision(repo, ref) {
+  const selector = /^(.+)@\{(\d+)\}$/.exec(ref)
+  if (selector) {
+    const rows = await reflog(repo, selector[1])
+    const n = Number(selector[2])
+    const oid = n === rows.length ? rows.at(-1)?.old : rows[n]?.oid
+    if (!oid || /^0+$/.test(oid)) throw Error('No such reflog entry: ' + ref)
+    return oid
+  }
   const parts = /^([A-Za-z0-9_][\w./-]*?)(?:~(\d{1,2})|(\^))?$/.exec(ref)
   if (!parts || parts[1].includes('..')) throw Error('Unsupported revision: ' + ref)
   const name = checkPath(parts[1])

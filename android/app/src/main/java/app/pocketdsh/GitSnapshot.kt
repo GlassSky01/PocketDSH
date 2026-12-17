@@ -99,6 +99,7 @@ internal class GitSnapshot(private val files: ShellFiles, private val active: ()
         require(entries.length() in 1..32)
         val root = checkNotNull(meta)
         val prefix = inputs.entries.single { it.value.file.label == root.label + "/HEAD" }.key.removeSuffix("HEAD")
+        val logs = linkedMapOf<String, ByteArray?>()
         var bytes = 0
         for (i in 0 until entries.length()) {
             val entry = entries.getJSONObject(i)
@@ -115,6 +116,15 @@ internal class GitSnapshot(private val files: ShellFiles, private val active: ()
             require(key.startsWith(prefix))
             val path = key.removePrefix(prefix)
             workspacePath(path)
+            if (!stash && path.startsWith("logs/")) {
+                val ref = path.removePrefix("logs/")
+                require(ref !in logs && key in inputs && (ref == "HEAD" || ref == branch || ref == targetRef))
+                val data = if (entry.isNull("bytes")) null else Base64.decode(entry.getString("bytes"), Base64.NO_WRAP)
+                bytes += data?.size ?: 0
+                require(bytes <= 1048576) { "[limit] Git writes exceed 1 MiB." }
+                logs[ref] = data
+                continue
+            }
             if (stash && path in setOf("refs/stash", "logs/refs/stash")) {
                 val dest = inputs.getValue(key).file
                 require(dest !in writes)
@@ -125,7 +135,7 @@ internal class GitSnapshot(private val files: ShellFiles, private val active: ()
                 continue
             }
             if (entry.isNull("bytes")) {
-                require(path == targetRef && entries.length() == 1 && inputs[key]?.before != null)
+                require(path == targetRef && entries.length() <= 2 && inputs[key]?.before != null)
                 writes[inputs.getValue(key).file] = null
                 continue
             }
@@ -208,7 +218,36 @@ internal class GitSnapshot(private val files: ShellFiles, private val active: ()
             require(paths.containsAll(workFiles))
             require(if (checkout.isEmpty()) "index" !in paths else pointer in paths && "index" in paths)
         }
+        if (logs.isNotEmpty()) validateReflogs(prefix, logs)
         check(root.root.canWriteWorkspace()) { "$denied Read-only scope." }
+    }
+
+    private fun validateReflogs(prefix: String, logs: Map<String, ByteArray?>) {
+        val current = checkNotNull(branch)
+        val zero = "0".repeat(40)
+        fun previous(ref: String) = inputs.getValue(prefix + ref).before?.toString(Charsets.UTF_8)?.trim()
+            ?: inputs.getValue(prefix + "packed-refs").before?.toString(Charsets.UTF_8)?.lineSequence()
+                ?.singleOrNull { it.endsWith(" $ref") }?.substringBefore(' ') ?: zero
+        val switching = inputs.getValue(prefix + "HEAD").file in writes
+        for ((ref, data) in logs) {
+            val log = inputs.getValue(prefix + "logs/" + ref)
+            val source = if (ref == "HEAD") current else ref
+            val dest = if (ref == "HEAD" && switching) checkNotNull(targetRef) else source
+            val pointer = inputs.getValue(prefix + dest).file
+            if (data == null) {
+                require(ref == targetRef && pointer in writes && writes[pointer] == null && log.before != null)
+            } else {
+                require(pointer in writes || (ref == "HEAD" && switching) || resetMode != null)
+                val from = previous(source)
+                val to = if (pointer in writes) checkNotNull(writes[pointer]).toString(Charsets.UTF_8).trim() else previous(dest)
+                val n = log.before?.size ?: 0
+                require(data.size > n && (log.before == null || data.copyOfRange(0, n).contentEquals(log.before)))
+                val line = String(data, n, data.size - n, Charsets.UTF_8)
+                require(line.startsWith("$from $to ") &&
+                    line.matches(Regex("[0-9a-f]{40} [0-9a-f]{40} [^\\r\\n\\t]+ [0-9]+ [+-][0-9]{4}\\t[^\\r\\n]*\\n")))
+            }
+            writes[log.file] = data
+        }
     }
 
     private fun validateStashLog(before: String, after: String): Boolean {
@@ -254,7 +293,9 @@ internal class GitSnapshot(private val files: ShellFiles, private val active: ()
         if (targetRef != null || stash || resetMode != null) check(!files.reader(root.root).exists(root.path + "/worktrees")) {
             "Branch changes are unavailable in a repository with linked worktrees."
         }
-        for (lock in listOf("ORIG_HEAD.lock", "refs/stash.lock", "logs/refs/stash.lock", "config.lock", "index.lock", "HEAD.lock", "packed-refs.lock", "MERGE_HEAD", "CHERRY_PICK_HEAD",
+        val logLocks = writes.keys.filter { it.path.startsWith(root.path + "/logs/") }
+            .map { it.path.removePrefix(root.path + "/") + ".lock" }
+        for (lock in logLocks + listOf("ORIG_HEAD.lock", "refs/stash.lock", "logs/refs/stash.lock", "config.lock", "index.lock", "HEAD.lock", "packed-refs.lock", "MERGE_HEAD", "CHERRY_PICK_HEAD",
             "REVERT_HEAD", "rebase-apply", "rebase-merge", checkNotNull(branch) + ".lock") + listOfNotNull(targetRef?.let { "$it.lock" })) {
             active()
             check(!files.reader(root.root).exists(root.path + "/" + lock)) { "Repository busy: $lock" }
@@ -275,7 +316,7 @@ internal class GitSnapshot(private val files: ShellFiles, private val active: ()
             stash && file.path == root.path + "/refs/stash" -> if (saving) 2 else 4
             stash && file.path == root.path + "/logs/refs/stash" -> if (saving) 1 else 3
             saving && !file.path.startsWith(root.path + "/objects/") -> 3
-            file.path == root.path + "/HEAD" || (merging || resetMode != null) && file.path == root.path + "/" + branch -> 3
+            file.path == root.path + "/HEAD" || file.path == root.path + "/" + branch -> 3
             file.path == root.path + "/index" -> 2
             file.path.startsWith(root.path + "/refs/") -> 1
             else -> 0

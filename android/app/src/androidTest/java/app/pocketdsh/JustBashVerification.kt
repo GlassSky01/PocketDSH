@@ -163,6 +163,8 @@ internal class JustBashVerification(private val test: Instrumentation) : AutoClo
             runGit("git add .")
             runGit("git commit -m 'feature'")
             val tip = runGit("git rev-parse HEAD", "read-only")
+            check(runGit("git reflog -n 1", "read-only") == tip.take(7) + " HEAD@{0}: commit: feature\n")
+            check(runGit("git reflog show feature", "read-only").contains("feature@{1}: branch: Created from HEAD"))
             check(runCatching { runGit("git reset --soft HEAD~1", "read-only") }.isFailure)
             check(runCatching { execute(storage, path, "git reset --mixed HEAD~1", "ask") { false } }.isFailure)
             check(!storage.exists("$dir/.git/ORIG_HEAD"))
@@ -174,9 +176,11 @@ internal class JustBashVerification(private val test: Instrumentation) : AutoClo
             check(runGit("git show :first.txt", "read-only") == "first\n")
             check(WorkspaceFiles.readText(storage, path) == "feature\n")
             check(WorkspaceFiles.readText(storage, "$dir/new.txt") == "added\n")
-            runGit("git reset " + tip.trim())
+            check(runGit("git show 'HEAD@{2}:first.txt'", "read-only") == "feature\n")
+            runGit("git reset 'HEAD@{2}'")
             check(runGit("git status --short", "read-only") == "(no output)")
             if (storage is LocalHomeStorage) {
+                val history = runGit("git reflog", "read-only")
                 val backup = WorkspaceFiles.readText(storage, "$dir/.git/ORIG_HEAD")
                 var failRef = true
                 val failing = object : WorkspaceStorage by storage {
@@ -192,6 +196,7 @@ internal class JustBashVerification(private val test: Instrumentation) : AutoClo
                 check(failed.exceptionOrNull()?.message == "Simulated reset failure")
                 check(runGit("git rev-parse HEAD", "read-only") == tip)
                 check(WorkspaceFiles.readText(storage, "$dir/.git/ORIG_HEAD") == backup)
+                check(runGit("git reflog", "read-only") == history)
                 check(runGit("git status --short", "read-only") == "(no output)")
             }
             check(runCatching { execute(storage, path, "git switch main", "ask") { false } }.isFailure)

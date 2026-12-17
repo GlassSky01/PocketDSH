@@ -135,6 +135,7 @@ Android Shell 默认关闭。开启后，模型可通过 `android_shell` 执行�
 | `git add .` | 暂存当前目录及子目录的变动，遵循忽略规则。审批时列出实际暂存路径 |
 | `git restore --staged -- README.md` | 从 HEAD 恢复索引，保留工作区修改 |
 | `git restore -- README.md` | 用暂存区内容覆盖工作区文件，未暂存的修改会丢失。仅支持已有目录下的 UTF-8 文本 |
+| `git reflog [show] [-n 1..99] [HEAD或本地分支名]` | 查看最近的指针移动，默认显示 HEAD 的最新 99 条 |
 | `git reset --soft HEAD~1` | 将当前分支退回上一个提交，保留暂存区和工作区 |
 | `git reset --mixed HEAD~1` | 将当前分支和暂存区恢复到上一个提交，保留工作区文件 |
 | `git reset` | 默认使用 `--mixed HEAD`，取消全部暂存，保留工作区文件 |
@@ -145,6 +146,10 @@ Android Shell 默认关闭。开启后，模型可通过 `android_shell` 执行�
 从当前目录向上查找到授权根为止。工作区需要能列出真实的 `.git/` 目录。暂不跟随 Git worktree 或子模块的 `.git` 指向文件。不支持联网、运行 Git 钩子或签名提交。单个文件或 pack 最多读取 1 MiB，每次脚本累计最多读取 4 MiB 的 Git 数据，仍受脚本时间、请求数和输出大小限制。适合小型仓库，状态不做重命名检测。
 
 每次单独调用一条 Git 写命令。新仓库可依次执行 `git init`，设置姓名、邮箱，执行 `git add .`，用 `git diff --cached` 检查后再提交。除 `git add .` 外，暂存和恢复需指定具体文件，不支持通配符或整目录恢复。Git 元数据单次最多写入 32 项、合计 1 MiB，索引本身占一项。批量暂存超限时请分批指定文件。
+
+`git reflog` 读取原生 Git 日志。提交、切换分支、创建分支、快进合并和重置会更新相应日志，删除分支也会删除该分支的日志。仓库设置 `core.logAllRefUpdates=false` 时不追加日志。应用不会补写升级前的操作。日志与其它 Git 写入共享大小限制。
+
+可用 `git show 'HEAD@{1}'` 查看上一次的位置，或用 `git diff 'main@{1}' main` 对比指定分支的前后变化。确认目标后，可用 `git reset --soft 'HEAD@{1}'` 移动当前分支并保留暂存区和工作区。每次新操作都可能改变记录编号。
 
 `git reset` 需要已有提交，目标可用本地分支名、提交 ID、`HEAD^`、`HEAD~N` 或 `ORIG_HEAD`。每次重置会把操作前的提交 ID 写入 `ORIG_HEAD`。例如执行 `git reset --soft HEAD~1` 后，可立即用 `git reset --soft ORIG_HEAD` 返回原提交。`ORIG_HEAD` 只记录提交，无法找回 `--mixed` 覆盖的未提交暂存内容。此处不支持 `--hard` 或按路径重置。取消单个文件的暂存请用 `git restore --staged -- 文件路径`。
 

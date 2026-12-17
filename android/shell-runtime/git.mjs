@@ -1,4 +1,4 @@
-import { inspectGit, revision, stagedBlob } from './git-diff.mjs'
+import { inspectGit, logRef, reflog, revision, stagedBlob } from './git-diff.mjs'
 import { Buffer } from 'buffer'
 import { isDescendent, writeBlob, writeTree, readCommit, readBlob, STAGE, TREE, walk, add, commit, getConfig, init, setConfig, remove, resetIndex, currentBranch, listBranches, listFiles, log, resolveRef, statusMatrix } from 'isomorphic-git'
 
@@ -88,6 +88,26 @@ async function run(repo, [cmd, ...args]) {
     const rows = await statusMatrix({ ...repo, refresh: false })
     return rows.map(shortStatus).filter(Boolean).sort((a, b) => Number(a.startsWith('??')) - Number(b.startsWith('??')))
   }
+  if (cmd === 'reflog') {
+    if (args[0] === 'show') args.shift()
+    let limit = 99
+    let name
+    while (args.length) {
+      const arg = args.shift()
+      if (arg === '--oneline') continue
+      if (arg.startsWith('-')) {
+        const count = arg === '-n' ? args.shift() : arg.replace(/^-n?/, '')
+        if (!/^[1-9]\d?$/.test(count)) throw Error('Expected reflog show [-n 1..99] [HEAD|branch]')
+        limit = Number(count)
+      } else if (!name) name = arg
+      else throw Error('Expected one local branch')
+    }
+    name ??= 'HEAD'
+    const rows = await reflog(repo, name)
+    if (!rows.length && name !== 'HEAD') await resolveRef({ ...repo, ref: logRef(name) })
+    return rows.slice(0, limit).map(({ oid, message }, i) => oid.slice(0, 7) + ' ' +
+      name.replace(/^refs\/heads\//, '') + '@{' + i + '}: ' + message)
+  }
   if (cmd === 'log') {
     const count = args.filter(arg => arg !== '--oneline').join(' ')
     const match = /^(?:-n ?|-)([1-9]\d?)$/.exec(count)
@@ -95,7 +115,7 @@ async function run(repo, [cmd, ...args]) {
     const commits = await log({ ...repo, depth: match ? Number(match[1]) : 10 })
     return commits.map(({ oid, commit }) => oid.slice(0, 7) + ' ' + commit.message.split('\n')[0])
   }
-  throw Error('Supported local Git commands: init, config, status, branch, switch, merge, stash, reset, rev-parse, ls-files, log, diff, show, add, restore, commit')
+  throw Error('Supported local Git commands: init, config, status, branch, switch, merge, stash, reset, reflog, rev-parse, ls-files, log, diff, show, add, restore, commit')
 }
 
 async function initialize(dir, args, drive) {
@@ -462,7 +482,7 @@ async function planReset(repo, current, request, pending, options, ref) {
   const spec = args[0] ?? 'HEAD'
   const base = spec.replace(/(?:~\d{1,2}|\^)$/, '')
   let name = spec
-  if (!['HEAD', 'ORIG_HEAD'].includes(base) && !/^[0-9a-f]{7,40}$/.test(base)) {
+  if (!/@\{\d+\}$/.test(spec) && !['HEAD', 'ORIG_HEAD'].includes(base) && !/^[0-9a-f]{7,40}$/.test(base)) {
     const branch = base.replace(/^refs\/heads\//, '')
     if (!(await listBranches(repo)).includes(branch)) throw Error('Unknown local branch: ' + base)
     await request('gitWatch', meta + 'refs/heads/' + branch)
@@ -494,6 +514,54 @@ async function planReset(repo, current, request, pending, options, ref) {
   pending.set(meta + 'ORIG_HEAD', Buffer.from(head + '\n'))
   if (target !== head) pending.set(meta + ref, Buffer.from(target + '\n'))
   return ''
+}
+
+async function planReflogs(repo, request, pending, ref, cmd, options) {
+  const meta = repo.dir + '/.git/'
+  const zero = '0'.repeat(40)
+  const changed = [...pending.keys()].find(path => path.startsWith(meta + 'refs/heads/'))
+  const checkout = pending.get(meta + 'HEAD')?.toString().trim().slice(5)
+  if (!changed && !checkout && cmd !== 'reset') return
+  const config = async path => getConfig({ ...repo, path })
+  if (String(await config('core.logAllRefUpdates')).toLowerCase() === 'false') return
+  const clean = value => value.replace(/[<>\x00-\x1f]/g, ' ').trim()
+  const user = clean(await config('user.name') || 'PocketDSH')
+  const email = clean(await config('user.email') || 'pocketdsh@localhost')
+  const identity = user + ' <' + email + '> ' + Math.floor(Date.now() / 1000) + ' +0000'
+  async function record(path, from, to, message) {
+    const file = meta + 'logs/' + path
+    await request('gitWatch', file)
+    const before = await repo.fs.promises.readFile(file).catch(e => {
+      if (e.code === 'ENOENT') return null
+      throw e
+    })
+    if (!to) {
+      if (before) pending.set(file, null)
+      return
+    }
+    if (before?.length && before.at(-1) !== 10) throw Error('Incomplete reflog for ' + path)
+    const line = from + ' ' + to + ' ' + identity + '\t' + message.replace(/[\x00-\x1f]/g, ' ') + '\n'
+    pending.set(file, Buffer.concat([before ?? Buffer.alloc(0), Buffer.from(line)]))
+  }
+  const next = changed && pending.get(changed)?.toString().trim()
+  if (changed && changed !== meta + ref) {
+    await record(changed.slice(meta.length), zero, next, 'branch: Created from HEAD')
+    if (!checkout) return
+  }
+  const old = await resolveRef({ ...repo, ref }).catch(e => {
+    if (cmd === 'commit' && e.code === 'NotFoundError') return zero
+    throw e
+  })
+  if (checkout) {
+    const target = next ?? await resolveRef({ ...repo, ref: checkout })
+    await record('HEAD', old, target, 'checkout: moving from ' + ref.slice(11) + ' to ' + checkout.slice(11))
+    return
+  }
+  const message = cmd === 'commit' ? (old === zero ? 'commit (initial): ' : 'commit: ') + options[1].split('\n')[0]
+    : cmd === 'merge' ? 'merge ' + options.at(-1) + ': Fast-forward'
+    : 'reset: moving to ' + (options.find(arg => !arg.startsWith('-')) ?? 'HEAD')
+  await record('HEAD', old, next ?? old, message)
+  await record(ref, old, next ?? old, message)
 }
 
 async function planWrite(repo, args, request, drive, plan, cwd) {
@@ -577,6 +645,7 @@ async function planWrite(repo, args, request, drive, plan, cwd) {
     pending.set(meta + ref, Buffer.from(oid + '\n'))
     stdout = '[' + ref.slice(11) + ' ' + oid.slice(0, 7) + '] ' + options[1].split('\n')[0] + '\n'
   }
+  if (cmd !== 'stash') await planReflogs(repo, request, pending, ref, cmd, options)
   const entries = [...pending].map(([path, data]) => ({ path, bytes: data === null ? null : data.toString('base64') }))
   if (entries.length > 32 || entries.reduce((n, e) => n + (e.bytes?.length ?? 0), 0) > 1398104) throw Error('Git write exceeds 32 entries or 1 MiB')
   plan.entries = entries
