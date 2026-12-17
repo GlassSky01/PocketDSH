@@ -68,3 +68,63 @@ test('busy inboxes retain order, notifications coalesce, failed acknowledgements
   assert.deepEqual([...seen],['b1','a1','a2'])
   assert.equal(records.length,0)
 })
+
+test('an acknowledgement failure blocks only that session and never re-accepts saved items', async () => {
+  const pending = ['a1','a2','b1','c1'].map(id=>({id,session:id[0]}))
+  const accepted=[], acknowledged=[], scheduled=[]
+  let now=100, fail=true
+  const refresh=createInbox(async()=>[...pending],async item=>{
+    accepted.push(item.id)
+    return item.id==='c1'?'discard':true
+  }, async (id, delivered)=>{
+    if (fail && ['a1','c1'].includes(id)) throw Error('ack failed')
+    acknowledged.push([id,delivered])
+    pending.splice(pending.findIndex(item=>item.id===id),1)
+  }, delay=>scheduled.push(delay),()=>now)
+  await assert.rejects(Promise.all([refresh(),refresh()]), /ack failed/)
+  assert.deepEqual(accepted,['a1','b1','c1'])
+  assert.deepEqual(acknowledged,[['b1',true]])
+  assert.deepEqual(scheduled,[1000])
+  pending.push({id:'d1',session:'d'})
+  now+=450
+  await refresh()
+  assert.deepEqual(accepted,['a1','b1','c1','d1'])
+  assert.equal(scheduled.at(-1),550)
+  now+=550
+  await assert.rejects(refresh(),/ack failed/)
+  assert.equal(scheduled.at(-1),2000)
+  fail=false
+  now+=2000
+  await refresh()
+  assert.deepEqual(accepted,['a1','b1','c1','d1','a2'])
+  assert.deepEqual(acknowledged,[['b1',true],['d1',true],['a1',true],['a2',true],['c1',false]])
+  assert.equal(pending.length,0)
+  assert.equal(scheduled.at(-1),undefined)
+})
+
+test('failed acceptance and listing use bounded retry without starving unrelated sessions', async () => {
+  let now=0, delay, available=false
+  const pending=[{session:'a',id:'a1'},{session:'a',id:'a2'},{session:'b',id:'b1'}]
+  const accepted=[]
+  const refresh=createInbox(async()=>{
+    if (!available) throw Error('offline')
+    return pending.slice()
+  },async item=>{
+    if (item.id==='a1') throw Error('cannot save')
+    accepted.push(item.id)
+    return true
+  }, async id=>{pending.splice(pending.findIndex(item=>item.id===id),1)}, d=>{delay=d},()=>now)
+  await assert.rejects(refresh(),/offline/)
+  assert.equal(delay,1000)
+  available=true
+  for (let i=0;i<10;i++) {
+    await assert.rejects(refresh(),/cannot save/)
+    assert.equal(delay,Math.min(1000*2**i,60000))
+    now+=delay
+  }
+  assert.deepEqual(accepted,['b1'])
+  pending.shift() // removed at source while waiting
+  await refresh()
+  assert.deepEqual(accepted,['b1','a2'])
+  assert.equal(delay,undefined)
+})

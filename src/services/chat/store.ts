@@ -1702,6 +1702,7 @@ function disarmGoal(id: string) {
 }
 
 let deliveryTimer: number | undefined
+let retryTimer: number | undefined
 export type PendingSnapshot = { entries: PendingTurn[]; nextWake?: number }
 
 const inbox = createInbox(
@@ -1750,7 +1751,12 @@ const inbox = createInbox(
     const session = getSession(id)
     if (epoch !== historyEpoch || !session || get().importingHistory || getStreamController(id) ||
       deletingSessions.has(id) || !eligible(session)) {return false}
-    if (session.messages.some((message) => message.id === delivery.id)) {return !!await persist(id)}
+    const requireSaved = async (saving: ReturnType<typeof persist>) => {
+      if (await saving) {return true}
+      if (get().sessionSaveErrors[id]) {throw Error('Pending message could not be saved')}
+      return false
+    }
+    if (session.messages.some((message) => message.id === delivery.id)) {return requireSaved(persist(id))}
     const route = getSessionModelConnection(id)
     if (!route.apiKey || session.goal?.activation === 'armed' || document.hidden ||
         (scheduled && !matchesTarget(delivery, route.selection)) ||
@@ -1763,9 +1769,15 @@ const inbox = createInbox(
     updateSession(id, (s) => ({ ...appendBranch(s, history.at(-1)?.id ?? null, [question, reply]), updatedAt: Date.now() }))
     const saved = persist(id)
     void streamReply(id, reply, { history, question })
-    return !!await saved
+    return requireSaved(saved)
   },
   (id, delivered) => callAndroid('sessions.ack', {id, delivered}),
+  (delay) => {
+    window.clearTimeout(retryTimer)
+    if (delay !== undefined && !document.hidden) {
+      retryTimer = window.setTimeout(refreshInbox, delay)
+    }
+  },
 )
 
 export function flushPendingTurns() {
