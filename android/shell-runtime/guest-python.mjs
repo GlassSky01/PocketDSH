@@ -2,8 +2,7 @@ import { ConsoleStdout, Directory, File, OpenFile, PreopenDirectory, WASI } from
 import { Buffer } from 'buffer'
 import { captureFiles } from './guest-files.mjs'
 
-const encoder = new TextEncoder()
-const decoder = new TextDecoder('utf8', { fatal: true, ignoreBOM: true })
+const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true })
 const outputLimit = 2097152
 
 function workspace(snapshot) {
@@ -19,7 +18,7 @@ function workspace(snapshot) {
     folders.set(path, node)
     put(path, node)
   }
-  for (const [path, value] of snapshot.files) put(path, new File(encoder.encode(value)))
+  for (const [path, value] of snapshot.files) put(path, new File(Uint8Array.from(value)))
   return root
 }
 
@@ -37,7 +36,7 @@ function resultFiles(root) {
         visit(entry, path + '/')
       } else if (entry instanceof File) {
         if (entry.data.byteLength > outputLimit) throw Error('Python file exceeds 2 MiB')
-        files.set(path, decoder.decode(entry.data))
+        files.set(path, entry.data)
       } else throw Error('Unsupported Python file type')
     }
   }
@@ -156,14 +155,20 @@ export function pythonCommands(drive, assets) {
       env.push('PYTHONHOME=/python', 'PYTHONUTF8=1', 'PYTHONPATH=' + snapshot.cwd + ':' + snapshot.cwd + '/lib',
         'PATH=/bin', 'PWD=' + snapshot.cwd, 'HOME=' + snapshot.cwd)
       const wasi = new WASI(['python3', '-BSu', '-c', launcher, snapshot.cwd, ...args], env, [
-        new OpenFile(new File(encoder.encode(snapshot.stdin), { readonly: true })), sink(out), sink(err),
+        new OpenFile(new File(snapshot.stdin, { readonly: true })), sink(out), sink(err),
         new PreopenDirectory('/python', home.contents), new PreopenDirectory(snapshot.cwd, root.contents),
         new PreopenDirectory('/', root.contents), new PreopenDirectory('/tmp', []),
       ], { debug: false })
       const guest = new WebAssembly.Instance(module, imports(module, wasi, memory))
       const exitCode = wasi.start(guest)
       if (exitCode === 0) await snapshot.publish(resultFiles(root))
-      return { exitCode, stdout: Buffer.concat(out).toString('utf8'), stderr: Buffer.concat(err).toString('utf8') }
+      const bytes = Buffer.concat(out)
+      const stderr = Buffer.concat(err).toString('utf8')
+      try {
+        return { exitCode, stdout: decoder.decode(bytes), stderr }
+      } catch {
+        return { exitCode, stdout: bytes.toString('latin1'), stdoutKind: 'bytes', stderr }
+      }
     } catch (error) {
       return { exitCode: 1, stdout: '', stderr: 'python: ' + error.message + '\n' }
     }

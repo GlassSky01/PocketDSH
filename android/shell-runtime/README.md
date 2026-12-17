@@ -2,9 +2,11 @@
 
 Gradle 将 worker.mjs 及 just-bash 的许可证打包到应用 assets/shell。仅 androidTest APK 包含 fixtures/cases.json。打包使用 browser 入口，禁用依赖 Node zlib 的压缩功能。脚本运行在独立 WebView 创建的临时 Worker 内，不提供聊天页面的 Android 桥。WebView 要求多进程支持，不能保证它与聊天页面使用不同的渲染进程。
 
-加载器空闲 60 秒或收到系统内存回收通知后释放。每条脚本独立创建 Worker 和内存文件系统，执行异常或取消时销毁加载器。脚本执行限时 30 秒，文件服务最多往返 2,048 次，共 32,768 项操作，普通目录和消息累计上限 12 MiB，文本快照上限 8 MiB，单个文件最多 2 MiB，最多 96 项变更、4 MiB 写回。这些限制不等同于系统级内存配额。
+加载器空闲 60 秒或收到系统内存回收通知后释放。每条脚本独立创建 Worker 和内存文件系统，执行异常或取消时销毁加载器。脚本执行限时 30 秒，文件服务最多往返 2,048 次，共 32,768 项操作，普通目录和消息累计上限 12 MiB，文本和二进制文件的快照合计上限 8 MiB，单个文件最多 2 MiB，最多 96 项变更、4 MiB 写回。这些限制不等同于系统级内存配额。
 
-静态加载页通过 [WebView 本地资源拦截](https://developer.android.com/develop/ui/views/layout/webapps/load-local-content) 读取 APK 内的 worker.js。每次加载使用单独的随机域名，只允许四个本地路径，禁用 WebView 联网。调用 Python 时按需加载 [CPython WASM](https://www.npmjs.com/package/@webpodjs/tool-cpython) 和标准库，使用 [WASI](https://github.com/bjorn3/browser_wasi_shim) 提供内存文件系统。JavaScript 命令由 [QuickJS](https://github.com/justjake/quickjs-emscripten) 执行。解释器只接收当前目录的文本副本，写回与其它脚本共用审批和版本核验。
+静态加载页通过 [WebView 本地资源拦截](https://developer.android.com/develop/ui/views/layout/webapps/load-local-content) 读取 APK 内的 worker.js。每次加载使用单独的随机域名，只允许四个本地路径，禁用 WebView 联网。调用 Python 时按需加载 [CPython WASM](https://www.npmjs.com/package/@webpodjs/tool-cpython) 和标准库，使用 [WASI](https://github.com/bjorn3/browser_wasi_shim) 提供内存文件系统。JavaScript 命令由 [QuickJS](https://github.com/justjake/quickjs-emscripten) 执行。解释器只接收当前目录的文件副本，写回与其他脚本共用审批和版本核验。
+
+文件桥保留普通 UTF-8 文本和 BOM。含零字节或无效 UTF-8 的文件用带 `bytes` 字段的 Base64 对象传输，配额按解码后的字节计算。删除使用 `text: null`，空文件使用空字符串。Python 以二进制模式读写文件，标准库 `zipfile` 可处理压缩包。QuickJS 内单独加载 Buffer 实现，`fs.readFileSync(path, null)` 对任意文件返回原始字节。脚本可用二进制管道及重定向，传回聊天的最终输出仍按文本展示。
 
 ## 复测
 
@@ -22,7 +24,7 @@ Set-Location android
 
 选择已解锁的专用设备，替换上面的序列号。[验证脚本](../verify.ps1)安装隔离的验证版，不会替换日常安装包。首次构建后如果修改源码，需去掉 `-SkipBuild` 重新构建。
 
-- `Core` 覆盖解释器、权限、审批、文件冲突、取消、通配符、后台任务、离线 Python 和 JavaScript，以及本地 Git 查询、合并、拣选、撤销、变基和冲突处理。
+- `Core` 覆盖解释器、权限、审批、文件冲突、取消、通配符、后台任务、离线 Python 和 JavaScript、二进制管道与 ZIP 条目修改，以及本地 Git 查询、合并、拣选、撤销、变基和冲突处理。
 - `Storage` 操作系统文件选择器，验证 SAF 工作区读写。会报告连续三次 `git status`、仓库操作及初始化与分支操作的耗时，便于在同一设备上比较。
 - `Recovery` 在写入一半时强制停止验证版，按原目录授权、内容摘要和记录进度恢复文件，确认不会覆盖其他程序的后续修改。
 

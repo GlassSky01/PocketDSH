@@ -12,7 +12,18 @@ internal class ScriptSnapshot(
     private val state: ShellState, private val args: JSONObject, private val policy: String,
     private val observe: (String, String?) -> Unit
 ) {
-    private data class Entry(val file: ShellPath, val before: String?, val folder: Boolean = false, val children: List<String>? = null)
+    private data class Entry(val file: ShellPath, val before: ByteArray?, val folder: Boolean = false, val children: List<String>? = null)
+
+    private fun fileValue(bytes: ByteArray): Any {
+        if (0.toByte() !in bytes) {
+            try {
+                return bytes.decodeToString(throwOnInvalidSequence = true)
+            } catch (_: java.nio.charset.CharacterCodingException) {
+                // Invalid UTF-8 is ordinary binary data.
+            }
+        }
+        return JSONObject().put("bytes", BinaryFiles.encode(bytes))
+    }
 
     fun execute(active: () -> Unit, approve: (JSONObject) -> Boolean,
                 historyOwner: WorkspaceHistory.Owner? = null, record: ChangeRecorder): WorkspaceMcp.Result {
@@ -68,21 +79,20 @@ internal class ScriptSnapshot(
                         val file = files.resolve(name)
                         if (op == "directory") {
                             val children = if (files.reader(file.root).exists(file.path)) files.list(name) else null
-                            return@getOrPut Entry(file, if (children == null) null else "", true, children)
+                            return@getOrPut Entry(file, if (children == null) null else ByteArray(0), true, children)
                         }
-                        val text = try {
-                            files.scriptText(file)
-                        } catch (e: Exception) {
-                            if (op == "readOptional" && (e is WorkspaceFiles.BinaryContent || e is WorkspaceFiles.TextTooLarge ||
-                                e is java.nio.charset.CharacterCodingException)) return false
+                        val bytes = try {
+                            files.scriptBytes(file)
+                        } catch (e: FileTooLarge) {
+                            if (op == "readOptional") return false
                             throw e
                         }
-                        total += text?.toByteArray()?.size ?: 0
+                        total += bytes?.size ?: 0
                         require(total <= 8_388_608) { "[limit] Snapshot exceeds 8 MiB." }
-                        Entry(file, text)
+                        Entry(file, bytes)
                     }
                     require(entry.folder == (op == "directory"))
-                    entry.before ?: JSONObject.NULL
+                    entry.before?.let(::fileValue) ?: JSONObject.NULL
                 }
                 else -> error("$denied Unknown file request.")
             }
@@ -130,18 +140,22 @@ internal class ScriptSnapshot(
         }
         val edits = result.getJSONArray("changes")
         require(edits.length() <= 96) { "[limit] At most 96 changed files." }
-        val changes = mutableMapOf<Entry, String?>()
+        val changes = mutableMapOf<Entry, ByteArray?>()
         var savedBytes = 0
         for (i in 0 until edits.length()) {
             val edit = edits.getJSONObject(i)
             val name = edit.getString("path")
             val entry = checkNotNull(targets[name]) { "$denied Unobserved output $name." }
-            val after = if (entry.folder) {
-                if (edit.get("directory") as Boolean) "" else null
-            } else edit.get("text").let { if (it === JSONObject.NULL) null else it as String }
-            require(entry !in changes && after != entry.before)
-            require(after == null || ('\u0000' !in after && after.toByteArray().size <= SCRIPT_FILE_LIMIT))
-            savedBytes += after?.toByteArray()?.size ?: 0
+            require(edit.length() == 2) { "Invalid script change." }
+            val after = when {
+                entry.folder -> if (edit.get("directory") as Boolean) ByteArray(0) else null
+                edit.has("bytes") -> BinaryFiles.decode(edit.get("bytes") as String, SCRIPT_FILE_LIMIT)
+                else -> edit.get("text").let {
+                    if (it === JSONObject.NULL) null else WorkspaceFiles.textBytes(it as String, SCRIPT_FILE_LIMIT)
+                }
+            }
+            require(entry !in changes && !after.contentEquals(entry.before))
+            savedBytes += after?.size ?: 0
             require(savedBytes <= 4_194_304) { "[limit] Script changes exceed 4 MiB." }
             changes[entry] = after
         }
@@ -175,7 +189,7 @@ internal class ScriptSnapshot(
                         val source = files.reader(file.root)
                         val now = if (source.exists(file.path)) source.listFolder(file.path).sorted() else null
                         check(now == entry.children) { "Directory changed during script: " + file.label }
-                    } else check(files.scriptText(file) == entry.before) { "File changed during script: " + file.label }
+                    } else check(files.scriptBytes(file).contentEquals(entry.before)) { "File changed during script: " + file.label }
                 }
                 files.endReadPhase()
                 val batch = WorkspaceTransaction(recovery, active).retain(
@@ -189,15 +203,13 @@ internal class ScriptSnapshot(
                         changes.keys.filterNot { it.folder }.sortedBy { changes[it] == null } +
                         folders.asReversed().filter { changes[it] == null }
                     for (entry in ordered) {
-                        batch.put(entry.file, entry.before?.toByteArray(), changes[entry]?.toByteArray(), entry.folder)
+                        batch.put(entry.file, entry.before, changes[entry], entry.folder)
                     }
                     batch.commit()
                     for (entry in ordered) {
-                        val after = changes[entry]
-                        if (!entry.folder) observe(entry.file.label, after)
-                        record(entry.file.label + if (entry.folder) "/" else "",
-                            entry.before?.let { WorkspaceChanges.Version.Text(it) } ?: WorkspaceChanges.Version.Missing,
-                            after?.let { WorkspaceChanges.Version.Text(it) } ?: WorkspaceChanges.Version.Missing)
+                        val after = WorkspaceChanges.version(changes[entry])
+                        if (!entry.folder) observe(entry.file.label, (after as? WorkspaceChanges.Version.Text)?.content)
+                        record(entry.file.label + if (entry.folder) "/" else "", WorkspaceChanges.version(entry.before), after)
                     }
                 }
             }

@@ -116,7 +116,7 @@ internal class ShellFiles(
     }
 
     /** Script snapshots have an independent aggregate byte budget. */
-    fun scriptText(file: ShellPath): String? {
+    fun scriptBytes(file: ShellPath): ByteArray? {
         active()
         require(file.path != ".")
         val source = reader(file.root)
@@ -125,7 +125,7 @@ internal class ShellFiles(
             source.exists(file.path) -> source.open(file.path)
             else -> return null
         }
-        return stream.use { WorkspaceFiles.readText(it, SCRIPT_FILE_LIMIT) }
+        return stream.use { it.readBounded(SCRIPT_FILE_LIMIT, active) }
     }
 
     fun prior(file: ShellPath): String? = if (reader(file.root).exists(file.path)) read(file, false) else null
@@ -203,7 +203,11 @@ internal class ShellFiles(
                 val content = contents(file)
                 val prior = if (target.root.exists(target.path)) contents(target) else null
                 val copy = Edit(target, prior, content)
-                if (op == "mv") commit(copy, Edit(file, content, null)) else commit(copy)
+                if (op == "mv") commit(copy, Edit(file, content, null))
+                else {
+                    commit(copy)
+                    (WorkspaceChanges.version(content) as? WorkspaceChanges.Version.Text)?.let { observe(file.label, it.content) }
+                }
             }
         }
     }

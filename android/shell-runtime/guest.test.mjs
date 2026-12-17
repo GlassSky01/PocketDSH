@@ -87,3 +87,97 @@ test('both guests participate in shell pipelines without publishing failed write
   assert.equal(file.stdout, 'local')
   assert.deepEqual(file.changes, [{ path: '/work/out', text: 'local' }])
 })
+
+test('QuickJS reads and writes raw bytes, typed slices and text without aliasing the original', async () => {
+  const data = Buffer.from([...Array(256).keys()])
+  const drive = fixture({ 'source.bin': { bytes: data.toString('base64') }, 'note': '\uFEFF中文', 'empty': '' })
+  const [js] = javascriptCommands(drive)
+  const result = await js.execute(['-e', [
+    'const fs=require("fs"), {Buffer}=require("node:buffer");',
+    'const data=fs.readFileSync("source.bin");',
+    'console.log(Buffer.isBuffer(data),data.length,fs.statSync("note").size,fs.readFileSync("note",null).toString("hex"));',
+    'data[0]=255;',
+    'fs.writeFileSync("copy",data);',
+    'fs.appendFileSync("copy",new Uint8Array([5,0,254,0,6]).subarray(1,4));',
+    'fs.appendFileSync("copy","00ff","hex");',
+    'fs.copyFileSync("source.bin","tmp");fs.renameSync("tmp","original");',
+    'fs.writeFileSync("raw",fs.readFileSync("original","base64"),{encoding:"base64"});',
+    'fs.writeFileSync("empty",Buffer.alloc(0));',
+    'fs.writeFileSync("note",fs.readFileSync("note",{encoding:null}));',
+  ].join('')], context)
+  assert.equal(result.exitCode, 0, result.stderr)
+  assert.equal(result.stdout, 'true 256 9 efbbbfe4b8ade69687\n')
+  const edits = new Map((await drive.changes()).map(e => [e.path, Buffer.from(e.bytes, 'base64')]))
+  assert.equal(edits.size, 3)
+  assert.deepEqual(edits.get('/work/original'), data)
+  assert.deepEqual(edits.get('/work/raw'), data)
+  data[0] = 255
+  assert.deepEqual(edits.get('/work/copy'), Buffer.concat([data, Buffer.from([0,254,0,0,255])]))
+})
+
+test('CPython edits an existing binary in place and preserves other bytes and unchanged files', async () => {
+  const data = Buffer.from([...Array(256).keys()])
+  const drive = fixture({ 'data': { bytes: data.toString('base64') }, 'note': '\uFEFF中文' })
+  const [python] = pythonCommands(drive, assets)
+  const result = await python.execute(['-c', [
+    'from pathlib import Path',
+    'assert Path("data").read_bytes() == bytes(range(256))',
+    'with open("data","r+b") as f:',
+    '    f.seek(30); f.write(bytes([255,0,255]))',
+    'Path("copy").write_bytes(Path("data").read_bytes())',
+    'Path("note").write_bytes(Path("note").read_bytes())',
+  ].join('\n')], context)
+  assert.equal(result.exitCode, 0, result.stderr)
+  const edits = await drive.changes()
+  assert.equal(edits.length, 2)
+  data.set([255,0,255], 30)
+  for (const edit of edits) assert.deepEqual(Buffer.from(edit.bytes, 'base64'), data, edit.path)
+})
+
+test('binary stdin, stdout, guest handoff and redirection preserve every byte', async () => {
+  const data = Buffer.from([...Array(256).keys()])
+  const request = async (op, path) => {
+    if (op === 'list') return ['data']
+    if (op === 'read' || op === 'readOptional') return path === '/work/data' ? { bytes: data.toString('base64') } : null
+    throw Error(op)
+  }
+  const py = 'python -c \'import sys; sys.stdout.buffer.write(sys.stdin.buffer.read()[::-1])\''
+  const js = 'node -e \'const fs=require("fs"); process.stdout.write(fs.readFileSync(0,null))\''
+  const result = await runScript(request, { command: 'cat data | ' + py + ' | ' + js + ' > out' }, assets)
+  assert.equal(result.exitCode, 0, result.stderr)
+  assert.deepEqual(result.changes, [{ path: '/work/out', bytes: data.reverse().toString('base64') }])
+})
+
+test('CPython updates deflated Office package parts and retains embedded binary media', async () => {
+  const drive = fixture()
+  const [python] = pythonCommands(drive, assets)
+  const run = async code => {
+    const result = await python.execute(['-c', code.join('\n')], context)
+    assert.equal(result.exitCode, 0, result.stderr)
+  }
+  const packages = [
+    'from zipfile import ZipFile, ZIP_DEFLATED',
+    'parts = [("note.docx","word/document.xml"),("book.xlsx","xl/worksheets/sheet1.xml")]',
+  ]
+  await run([...packages,
+    'for name, path in parts:',
+    '    with ZipFile(name, "w", ZIP_DEFLATED) as z:',
+    '        z.writestr(path, "<t>before</t>")',
+    '        z.writestr("media/blob.bin", bytes(range(256))*4)',
+  ])
+  await run([...packages,
+    'for name, path in parts:',
+    '    with ZipFile(name) as src, ZipFile("changed-"+name,"w",ZIP_DEFLATED) as dst:',
+    '        for p in src.namelist():',
+    '            data = src.read(p)',
+    '            dst.writestr(p, data.replace(b"before","已更新".encode()) if p == path else data)',
+  ])
+  await run([...packages,
+    'for name, path in parts:',
+    '    with ZipFile("changed-"+name) as z:',
+    '        assert z.testzip() is None',
+    '        assert z.read(path).decode() == "<t>已更新</t>"',
+    '        assert z.read("media/blob.bin") == bytes(range(256))*4',
+  ])
+  assert.equal((await drive.changes()).filter(edit => edit.bytes).length, 4)
+})

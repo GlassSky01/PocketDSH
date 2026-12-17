@@ -67,3 +67,53 @@ test('directory operations protect roots and reject cross-grant moves', async ()
   await assert.rejects(fixture().fs.rm('/work', { recursive: true }))
   await assert.rejects(fixture().fs.mv('/work/sub', '/home/user/.dsh/sub'))
 })
+
+test('binary originals, copied guest reads and no-op rewrites stay byte-exact', async () => {
+  const values = {
+    opaque: { bytes: 'AP+A/g==' },
+    malformed: { bytes: 'wK8=' },
+    bom: '\uFEFF好',
+    empty: '',
+    literal: '{"bytes":"AA=="}',
+  }
+  const drive = workspace(async (op, path) => op === 'list' ? Object.keys(values) : values[path.slice(6)] ?? null)
+  for (const [name, value] of Object.entries(values)) {
+    const path = '/work/' + name
+    const expected = typeof value === 'string' ? Buffer.from(value) : Buffer.from(value.bytes, 'base64')
+    const view = await drive.guestBytes(path)
+    assert.deepEqual(Buffer.from(view), expected)
+    view.fill(255)
+    assert.deepEqual(Buffer.from(await drive.fs.readFileBuffer(path)), expected)
+    await drive.fs.writeFile(path, Uint8Array.from(expected))
+  }
+  assert.deepEqual(await drive.changes(), [])
+  await drive.fs.mv('/work/opaque', '/work/moved')
+  await drive.fs.appendFile('/work/malformed', new Uint8Array([0]))
+  const edits = await drive.changes()
+  assert.ok(edits.some(edit => edit.path === '/work/opaque' && edit.text === null))
+  assert.ok(edits.some(edit => edit.path === '/work/moved' && edit.bytes === values.opaque.bytes))
+  assert.ok(edits.some(edit => edit.path === '/work/malformed' && edit.bytes === 'wK8A'))
+})
+
+test('script limits count decoded output, including the last byte', async () => {
+  const drive = workspace(async op => op === 'list' ? [] : null)
+  const data = new Uint8Array(2097152).fill(255)
+  await drive.fs.writeFile('/work/first', data)
+  await drive.fs.writeFile('/work/second', data)
+  const edits = await drive.changes()
+  assert.equal(edits.length, 2)
+  assert.equal(Buffer.from(edits[0].bytes, 'base64').length, data.length)
+  await drive.fs.writeFile('/work/extra', new Uint8Array([0]))
+  await assert.rejects(drive.changes(), /4 MiB/)
+  const single = workspace(async op => op === 'list' ? [] : null)
+  await single.fs.writeFile('/work/too-big', new Uint8Array(2097153))
+  await assert.rejects(single.changes(), /2 MiB/)
+})
+
+test('invalid input envelopes never turn into empty files', async () => {
+  for (const value of [{ bytes: 'X' }, { bytes: 'AB==' }, { text: '' }, false]) {
+    const drive = workspace(async op => op === 'list' ? ['bad'] : value)
+    await assert.rejects(drive.fs.readFile('/work/bad'), /Invalid binary/)
+    await assert.rejects(drive.changes())
+  }
+})

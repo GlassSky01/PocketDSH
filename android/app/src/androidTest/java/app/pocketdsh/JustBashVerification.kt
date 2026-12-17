@@ -35,6 +35,7 @@ internal class JustBashVerification(private val test: Instrumentation) : AutoClo
     }
 
     fun verifyStorage(storage: WorkspaceStorage, path: String) = measure(storage, "shell suite") {
+        verifyBinaryScripts(context, storage)
 
         val original = WorkspaceFiles.readText(storage, path)
         val cmd = "for f in note.md; do echo verified >> \"\$f\"; done"
@@ -589,7 +590,7 @@ internal class JustBashVerification(private val test: Instrumentation) : AutoClo
         val storage = LocalHomeStorage(dir)
         val start = SystemClock.elapsedRealtime()
         val note = File(dir, "note.md").apply { writeText("中文") }
-        val binary = File(dir, "binary.bin").apply { writeBytes(byteArrayOf(0, 1, 2)) }
+        val large = File(dir, "too-big.bin").apply { writeBytes(ByteArray(SCRIPT_FILE_LIMIT + 1)) }
         fun script(command: String) = execute(storage, note.name, command, "read-only")
         fun expect(command: String, expected: String) {
             val result = script(command)
@@ -615,12 +616,14 @@ internal class JustBashVerification(private val test: Instrumentation) : AutoClo
             check(note.readText() == "中文")
             execute(storage, note.name, update, "ask") { true }
             check(note.readText() == "已修改")
-            val bad = "node -e 'require(\"fs\").writeFileSync(\"binary.bin\",\"bad\")'"
+            val bad = "node -e 'require(\"fs\").writeFileSync(\"too-big.bin\",\"bad\")'"
             check(runCatching { execute(storage, note.name, bad, "workspace-write") }
                 .exceptionOrNull()?.message?.contains("skipped file") == true)
-            check(binary.readBytes().contentEquals(byteArrayOf(0, 1, 2)))
+            check(large.length() == SCRIPT_FILE_LIMIT + 1L)
+            check(large.delete())
+            verifyBinaryScripts(context, storage)
             check(runCatching { script("python -c 'open(\"/system/build.prop\")'") }.isFailure)
-            return "PASS: guest scripts, imports, loader restart after memory trim, UTF-8 pipeline, permissions and skipped files. JS cold $loaded ms, Python $python ms.\n"
+            return "PASS: guest scripts, imports, loader restart after memory trim, text and binary pipelines, ZIP, permissions, stale-write protection, undo and skipped files. JS cold $loaded ms, Python $python ms.\n"
         } finally {
             dir.deleteRecursively()
         }

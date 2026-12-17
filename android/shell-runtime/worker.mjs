@@ -21,7 +21,9 @@ self.onmessage = async ({ data }) => {
     }
     const result = await runScript(request, data)
     if (JSON.stringify({ ...result, git: undefined, changes: undefined }).length > 2097152) throw Error('Output exceeds 2 MiB')
-    if (JSON.stringify(result.changes).length > 4194304) throw Error('Script changes too large')
+    // The byte budget is enforced before serialization and again on Android.
+    // Leave room for Base64 and path metadata on the wire.
+    if (JSON.stringify(result.changes).length > 6291456) throw Error('Script changes too large')
     self.postMessage(result)
   } catch (error) {
     self.postMessage({ error: String(error).slice(0, 500) })

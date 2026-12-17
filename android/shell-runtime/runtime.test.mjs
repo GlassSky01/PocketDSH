@@ -46,8 +46,18 @@ test('browser data and text commands include pipelines, regex, work files and ch
   }
 })
 
-test('shell execution rejects binary writes, escapes, host executables and failed script changes', async () => {
-  await assert.rejects(runScript(request, { command: 'echo AAAA | base64 -d > binary' }))
+test('binary redirection keeps bytes and shell failures discard all changes', async () => {
+  const data = Buffer.from([...Array(256).keys()]).toString('base64')
+  const result = await runScript(request, { command: 'echo ' + data + ' | base64 -d > binary && cp binary copy && base64 copy' })
+  assert.equal(result.exitCode, 0, result.stderr)
+  assert.equal(result.stdout.replace(/\s/g, ''), data)
+  assert.deepEqual(result.changes, [{ path: '/work/binary', bytes: data }, { path: '/work/copy', bytes: data }])
+  const failed = await runScript(request, { command: 'echo ' + data + ' | base64 -d > binary; false' })
+  assert.notEqual(failed.exitCode, 0)
+  assert.deepEqual(failed.changes, [])
+})
+
+test('shell execution rejects escapes, host executables and failed script changes', async () => {
   const denied = await runScript(request, { command: 'sh -c "echo test > /outside"' })
   assert.notEqual(denied.exitCode, 0)
   assert.deepEqual(denied.changes, [])

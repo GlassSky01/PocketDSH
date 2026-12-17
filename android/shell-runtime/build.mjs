@@ -1,5 +1,6 @@
 import { copyFile, cp, readFile, writeFile } from 'node:fs/promises'
 import { build } from 'esbuild'
+import guestBuffer from './guest-buffer.mjs'
 import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -16,6 +17,7 @@ await build({
   plugins: [{
     name: 'disable-node-compression',
     setup(builder) {
+      builder.onLoad({ filter: /[\\/]guest-buffer\.mjs$/ }, () => ({ contents: guestBuffer, loader: 'text' }))
       builder.onResolve({ filter: /^node:zlib$/ }, () => ({ path: 'zlib', namespace: 'disabled' }))
       builder.onLoad({ filter: /.*/, namespace: 'disabled' }, () => ({
         contents: "export const constants={}, gzipSync=()=>{throw Error('unavailable')}, gunzipSync=gzipSync",

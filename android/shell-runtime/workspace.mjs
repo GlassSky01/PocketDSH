@@ -1,4 +1,5 @@
 import { InMemoryFs } from 'just-bash/browser'
+import { encodeFile, decodeFile, sameBytes, outputLimit } from './file-bytes.mjs'
 
 const parent = path => path.slice(0, path.lastIndexOf('/')) || '/'
 const roots = ['/work', '/home/user/.dsh']
@@ -36,17 +37,20 @@ export function workspace(request) {
     await loaded.get(dir)
   }
 
+  async function load(path, value) {
+    if (value === null) return null
+    const bytes = decodeFile(value)
+    memory.writeFileSync(path, bytes.slice())
+    // Virtual permission only. Android document providers have no executable bit.
+    if (typeof value === 'string' && (/\.(?:ba)?sh$/.test(path) || /^#![^\n]*\b(?:ba)?sh(?:\s|$)/.test(value))) {
+      await memory.chmod(path, 0o755)
+    }
+    return bytes
+  }
+
   async function hydrate(path) {
     if (!mapped(path) || dirs.has(path)) return
-    if (!originals.has(path)) originals.set(path, (async () => {
-      const text = await request('read', path)
-      if (text !== null) {
-        memory.writeFileSync(path, text)
-        // Virtual permission only. Android document providers have no executable bit.
-        if (/\.(?:ba)?sh$/.test(path) || /^#![^\n]*\b(?:ba)?sh(?:\s|$)/.test(text)) await memory.chmod(path, 0o755)
-      }
-      return text
-    })())
+    if (!originals.has(path)) originals.set(path, Promise.resolve(request('read', path)).then(value => load(path, value)))
     await originals.get(path)
   }
 
@@ -138,16 +142,17 @@ export function workspace(request) {
   })
   return {
     fs,
-    async guestText(path) {
-      if (!mapped(path) || dirs.has(path)) throw Error('Not a granted input')
+    async guestBytes(path) {
+      if (!mapped(path)) throw Error('Not a granted input')
+      await list(parent(path))
+      if (dirs.has(path)) throw Error('Not a granted input')
       if (!originals.has(path)) {
         const value = await request('readOptional', path)
-        if (typeof value !== 'string') return null
-        originals.set(path, Promise.resolve(value))
-        memory.writeFileSync(path, value)
-        if (/\.(?:ba)?sh$/.test(path)) await memory.chmod(path, 0o755)
+        if (value === false || value === null) return null
+        originals.set(path, load(path, value))
       }
-      return memory.readFile(path, 'utf8')
+      await originals.get(path)
+      return Uint8Array.from(await memory.readFileBuffer(path))
     },
     dirty: () => changed.size > 0 || directoryChanges.size > 0,
     async changes() {
@@ -157,11 +162,14 @@ export function workspace(request) {
         const directory = dirs.has(path)
         if (before !== directory) edits.push({ path, directory })
       }
+      let saved = 0
       for (const path of changed) {
-        const text = await memory.exists(path)
-          ? new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(await memory.readFileBuffer(path)) : null
-        if (text?.includes('\0')) throw Error('Binary writes are unsupported')
-        if (text !== await originals.get(path)) edits.push({ path, text })
+        const bytes = await memory.exists(path) ? await memory.readFileBuffer(path) : null
+        if (sameBytes(bytes, await originals.get(path))) continue
+        saved += bytes?.length ?? 0
+        if (saved > outputLimit) throw Error('Script changes exceed 4 MiB')
+        const value = bytes === null ? null : encodeFile(bytes)
+        edits.push(typeof value === 'object' && value !== null ? { path, ...value } : { path, text: value })
       }
       return edits
     },

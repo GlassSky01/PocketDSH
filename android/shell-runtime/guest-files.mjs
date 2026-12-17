@@ -1,4 +1,5 @@
 import { Buffer } from 'buffer'
+import { fileLimit, outputLimit, sameBytes } from './file-bytes.mjs'
 
 // Synchronous guest APIs work on a bounded copy of the current directory.
 // The host checks every write again through the normal script snapshot.
@@ -38,14 +39,14 @@ export async function captureFiles(drive, ctx) {
     }
     for (let i = 0; i < leaves.length; i += 8) {
       await Promise.all(leaves.slice(i, i + 8).map(async path => {
-        const text = await drive.guestText(cwd + '/' + path)
-        if (text === null) {
+        const bytes = await drive.guestBytes(cwd + '/' + path)
+        if (bytes === null) {
           excluded.add(path)
           return
         }
-        size += Buffer.byteLength(text)
+        size += bytes.byteLength
         if (size > 8388608) throw Error('Guest input exceeds 8 MiB. Run in a smaller directory.')
-        files.set(path, text)
+        files.set(path, bytes)
       }))
     }
   }
@@ -54,7 +55,7 @@ export async function captureFiles(drive, ctx) {
   async function publish(next) {
     const added = [...next.directories].filter(path => !directories.has(path)).sort((a, b) => depth(a) - depth(b))
     const removed = [...directories].filter(path => !next.directories.has(path)).sort((a, b) => depth(b) - depth(a))
-    const changes = [...new Set([...files.keys(), ...next.files.keys()])].filter(path => files.get(path) !== next.files.get(path))
+    const changes = [...new Set([...files.keys(), ...next.files.keys()])].filter(path => !sameBytes(files.get(path), next.files.get(path)))
     if (added.length + removed.length + changes.length > 96) throw Error('Guest changes exceed 96 entries')
     let saved = 0
     for (const path of [...added, ...removed, ...changes]) {
@@ -65,11 +66,11 @@ export async function captureFiles(drive, ctx) {
       if (files.has(path) && next.directories.has(path) || directories.has(path) && next.files.has(path)) {
         throw Error('File type changes are unsupported: ' + path)
       }
-      const text = next.files.get(path)
-      if (text === undefined) continue
-      if (typeof text !== 'string' || text.includes('\0') || Buffer.byteLength(text) > 2097152) throw Error('Expected UTF-8 text up to 2 MiB')
-      saved += Buffer.byteLength(text)
-      if (saved > 4194304) throw Error('Guest output exceeds 4 MiB')
+      const bytes = next.files.get(path)
+      if (bytes === undefined) continue
+      if (!(bytes instanceof Uint8Array) || bytes.byteLength > fileLimit) throw Error('Expected a file up to 2 MiB')
+      saved += bytes.byteLength
+      if (saved > outputLimit) throw Error('Guest output exceeds 4 MiB')
     }
     for (const path of added) await fs.mkdir(cwd + '/' + path)
     for (const path of changes) {
@@ -82,5 +83,5 @@ export async function captureFiles(drive, ctx) {
 
   const env = Object.fromEntries([...ctx.env].filter(([key, value]) =>
     /^[A-Za-z_][a-zA-Z0-9_]*$/.test(key) && value.length <= 2048 && !value.includes('\0')))
-  return { files, directories, publish, cwd, env, stdin: Buffer.from(ctx.stdin, 'latin1').toString('utf8') }
+  return { files, directories, publish, cwd, env, stdin: Buffer.from(ctx.stdin, 'latin1') }
 }

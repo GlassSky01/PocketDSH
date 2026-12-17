@@ -32,18 +32,22 @@ internal interface WorkspaceStorage {
 
 /** Bound the actual stream even when a provider omits or misreports size. */
 internal fun WorkspaceStorage.readBounded(path: String, limit: Int, active: () -> Unit = {}): ByteArray =
-    open(path).use { input ->
-        val result = ByteArrayOutputStream()
-        val buffer = ByteArray(32_768)
-        while (true) {
-            active()
-            val count = input.read(buffer)
-            if (count < 0) break
-            require(result.size() + count <= limit) { "[limit] File exceeds $limit bytes." }
-            result.write(buffer, 0, count)
-        }
-        result.toByteArray()
+    open(path).use { it.readBounded(limit, active) }
+
+internal class FileTooLarge(limit: Int) : IllegalArgumentException("[limit] File exceeds $limit bytes.")
+
+internal fun InputStream.readBounded(limit: Int, active: () -> Unit): ByteArray {
+    val result = ByteArrayOutputStream()
+    val buffer = ByteArray(32_768)
+    while (true) {
+        active()
+        val count = read(buffer)
+        if (count < 0) break
+        if (result.size() + count > limit) throw FileTooLarge(limit)
+        result.write(buffer, 0, count)
     }
+    return result.toByteArray()
+}
 
 private val workspaceIdPattern = Regex("[A-Za-z0-9-]{1,80}")
 internal fun validateWorkspaceId(id: String): String =
