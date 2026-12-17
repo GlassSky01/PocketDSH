@@ -1,5 +1,7 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <application>
+        <!-- Lint checks the debug overlay separately from the main manifest. -->
+        <service android:name=".StreamService" android:foregroundServiceType="dataSync" />
         <service android:name=".ShellIsolationProbe"
             android:isolatedProcess="true"
             android:exported="false" />

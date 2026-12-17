@@ -2,6 +2,7 @@ package app.pocketdsh
 
 import android.content.ContentResolver
 import android.net.Uri
+import android.os.Build
 import android.provider.DocumentsContract
 import android.provider.DocumentsContract.Document
 import android.webkit.MimeTypeMap
@@ -294,10 +295,41 @@ internal class DocumentWorkspaceStorage(
 
     fun checkOutsideOtherRoot(path: String, other: DocumentWorkspaceStorage) {
         if (tree.authority != other.tree.authority) return
-        val target = folder(workspacePath(path))
-        require(target.id != other.rootId && !DocumentsContract.isChildDocument(resolver, uri(target.id), other.uri(other.rootId))) {
-            "Cannot delete an active root or its parent."
+        val target = subtree(path)
+        val containsRoot = if (Build.VERSION.SDK_INT >= 29) {
+            target.rootId == other.rootId ||
+                DocumentsContract.isChildDocument(resolver, uri(target.rootId), other.uri(other.rootId))
+        } else target.containsFolderById(other)
+        require(!containsRoot) { "Cannot delete an active root or its parent." }
+    }
+
+    // On API 26–28 provider IDs are opaque and isChildDocument isn't public.
+    // Walk only directories under the candidate, rejecting incomplete listings.
+    internal fun containsFolderById(other: DocumentWorkspaceStorage): Boolean {
+        if (tree.authority != other.tree.authority) return false
+        val visited = mutableSetOf<String>()
+        val pending = ArrayDeque<String>()
+        pending.add(rootId)
+        val columns = arrayOf(Document.COLUMN_DOCUMENT_ID, Document.COLUMN_MIME_TYPE)
+        while (pending.isNotEmpty()) {
+            val id = pending.removeLast()
+            if (id == other.rootId) return true
+            if (!visited.add(id)) continue
+            val children = DocumentsContract.buildChildDocumentsUriUsingTree(tree, id)
+            val cursor = resolver.query(children, columns, null, null, null) ?: error("Cannot check folder contents.")
+            cursor.use {
+                check(!it.extras.getBoolean(DocumentsContract.EXTRA_LOADING) &&
+                    !it.extras.containsKey(DocumentsContract.EXTRA_ERROR)) { "Incomplete folder listing." }
+                val docId = it.getColumnIndexOrThrow(Document.COLUMN_DOCUMENT_ID)
+                val mime = it.getColumnIndexOrThrow(Document.COLUMN_MIME_TYPE)
+                while (it.moveToNext()) {
+                    if (checkNotNull(it.getString(mime)) == Document.MIME_TYPE_DIR) {
+                        pending.add(checkNotNull(it.getString(docId)))
+                    }
+                }
+            }
         }
+        return false
     }
 
     override fun deleteFolder(path: String, recursive: Boolean) {

@@ -308,6 +308,13 @@ class WorkspaceLockVerification : Instrumentation() {
             check(storage.renameFolder("empty", "renamed") == "renamed")
             check(storage.moveFolder("renamed", "nested") == "nested/renamed")
             check("renamed/" in storage.listFolder("nested"))
+            val nestedRoot = storage.subtree("nested/renamed")
+            check(storage.containsFolderById(nestedRoot))
+            check(nestedRoot.containsFolderById(nestedRoot))
+            check(!nestedRoot.containsFolderById(storage))
+            check(runCatching { storage.checkOutsideOtherRoot("nested", nestedRoot) }
+                .exceptionOrNull()?.message?.contains("active root") == true)
+            storage.checkOutsideOtherRoot("nested/renamed", storage)
             check(runCatching { storage.listFolder("..") }.isFailure)
             check(runCatching { storage.createFolder("../outside") }.isFailure)
             check(runCatching { storage.deleteFolder(".", true) }.isFailure)
