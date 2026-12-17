@@ -1,6 +1,6 @@
 import { inspectGit, stagedBlob } from './git-diff.mjs'
 import { Buffer } from 'buffer'
-import { add, commit, getConfig, remove, resetIndex, currentBranch, listBranches, listFiles, log, resolveRef, statusMatrix } from 'isomorphic-git'
+import { add, commit, getConfig, init, setConfig, remove, resetIndex, currentBranch, listBranches, listFiles, log, resolveRef, statusMatrix } from 'isomorphic-git'
 
 const missing = () => { throw Object.assign(Error('Missing path'), { code: 'ENOENT' }) }
 const denied = async () => { throw Object.assign(Error('Git is read-only'), { code: 'EROFS' }) }
@@ -95,19 +95,98 @@ async function run(repo, [cmd, ...args]) {
     const commits = await log({ ...repo, depth: match ? Number(match[1]) : 10 })
     return commits.map(({ oid, commit }) => oid.slice(0, 7) + ' ' + commit.message.split('\n')[0])
   }
-  throw Error('Supported read-only Git commands: status --short, branch, rev-parse HEAD, ls-files, log --oneline, diff, show')
+  throw Error('Supported local Git commands: init, config, status, branch, rev-parse, ls-files, log, diff, show, add, restore, commit')
+}
+
+async function initialize(dir, args, drive) {
+  let defaultBranch = 'main'
+  if (args.length) {
+    if (args.length !== 2 || args[0] !== '-b') throw Error('Expected git init [-b branch]')
+    defaultBranch = args[1]
+    if (!/^[\w][\w./-]{0,127}$/.test(defaultBranch) || defaultBranch.includes('..') ||
+        defaultBranch.split('/').some(p => !p || p.startsWith('.') || p.endsWith('.') || p.endsWith('.lock'))) {
+      throw Error('Invalid initial branch')
+    }
+  }
+  if (dir.split('/').some(part => part.toLowerCase() === '.git')) throw Error('Cannot initialize inside Git metadata')
+  const meta = dir + '/.git'
+  if ((await drive.fs.readdir(dir)).some(name => name.toLowerCase() === '.git')) {
+    throw Error('A .git entry already exists. Existing repositories are never reinitialized.')
+  }
+  // Populate only the virtual drive. The normal script approval and conflict checks apply.
+  const promises = {
+    stat: async () => missing(), lstat: async () => missing(), readFile: async () => missing(),
+    unlink: denied, rmdir: denied, readlink: denied, symlink: denied, readdir: denied,
+    mkdir: path => drive.fs.mkdir(path, { recursive: true }),
+    writeFile: (path, value) => drive.fs.writeFile(path, value),
+  }
+  await init({ fs: { promises }, dir, defaultBranch, noHooks: true })
+  return 'Initialized empty Git repository in ' + meta + '/\n'
+}
+
+async function identity(repo, args, plan, request) {
+  const options = args.slice()
+  if (options[0] === '--local') options.shift()
+  const get = options[0] === '--get'
+  if (get) options.shift()
+  const [path, value] = options
+  if (!['user.name', 'user.email'].includes(path) || options.length > (get ? 1 : 2)) {
+    throw Error('Expected git config [--local] user.name|user.email [value]')
+  }
+  if (value === undefined) {
+    const current = await getConfig({ ...repo, path })
+    if (current === undefined) return { exitCode: 1, stdout: '', stderr: '' }
+    return { exitCode: 0, stdout: current + '\n', stderr: '' }
+  }
+  if (!plan || !value.trim() || value.trim() !== value || value.length > 254 || /[\\\x00-\x1f\x7f"<>;#]/.test(value) ||
+      (path === 'user.email' && !/^[^\s@]+@[^\s@]+$/.test(value))) throw Error('Invalid local Git identity')
+  const config = repo.dir + '/.git/config'
+  await request('gitWatch', repo.dir + '/.git/HEAD')
+  await request('gitWatch', config)
+  const promises = { ...repo.fs.promises, writeFile: (file, data) => {
+    if (file !== config) return denied()
+    // Keep unrelated config lines out of the conversation's text diff.
+    const bytes = Buffer.from(data)
+    if (bytes.length > 1048576) throw Error('Git config exceeds 1 MiB')
+    plan.entries = [{ path: file, bytes: bytes.toString('base64') }]
+  } }
+  await setConfig({ ...repo, fs: { promises }, path, value })
+  return { exitCode: 0, stdout: '', stderr: '' }
+}
+
+async function changedFiles(repo, cwd) {
+  const scope = cwd.slice(repo.dir.length + 1)
+  const rows = await statusMatrix({ ...repo, refresh: false, filepaths: [scope || '.'] })
+  const paths = rows.filter(([path, , work, stage]) => work !== stage &&
+    (!scope || path.startsWith(scope + '/'))).map(([path]) => path)
+  // A nested repository must not be flattened into the parent index.
+  const checked = new Set()
+  for (const path of paths) {
+    let dir = parent(repo.dir + '/' + path)
+    while (dir !== repo.dir && !checked.has(dir)) {
+      checked.add(dir)
+      const entries = await repo.fs.promises.readdir(dir).catch(e => { if (e.code === 'ENOENT') return []; throw e })
+      if (entries.some(name => name.toLowerCase() === '.git')) throw Error('Nested repository: ' + dir)
+      dir = parent(dir)
+    }
+  }
+  return paths
 }
 
 // isomorphic-git writes into an overlay. Only the host can publish it after approval.
-async function planWrite(repo, args, request, drive, plan) {
+async function planWrite(repo, args, request, drive, plan, cwd) {
   const { dir, fs: { promises: disk } } = repo
   const meta = dir + '/.git/'
   const pending = new Map()
   const [cmd, ...options] = args
-  const paths = options.slice()
+  let paths = options.slice()
   const staged = cmd === 'restore' && paths[0] === '--staged'
   if (staged) paths.shift()
   if (paths[0] === '--') paths.shift()
+  if (cmd === 'add' && paths.length === 1 && paths[0] === '.') {
+    paths = await changedFiles(repo, cwd)
+    if (!paths.length) return ''
+  }
   if (cmd !== 'commit' && (!paths.length || paths.length > 32 || paths.some(path =>
     path.startsWith('-') || /[\\*?\x00-\x1f]/.test(path) ||
     path.split('/').some(part => !part || ['.', '..', '.git'].includes(part.toLowerCase()))))) {
@@ -141,7 +220,7 @@ async function planWrite(repo, args, request, drive, plan) {
     const tracked = new Set(await listFiles(repo))
     for (const filepath of paths) {
       const path = dir + '/' + filepath
-      await request('gitWatch', path)
+      await request('gitStage', path)
       const stat = await disk.stat(path).catch(e => { if (e.code !== 'ENOENT') throw e })
       if (!stat && tracked.has(filepath)) await remove({ ...current, filepath })
       else {
@@ -181,9 +260,14 @@ export function gitCommand(request, dirty, drive, plan) {
   return { name: 'git', execute: async (args, ctx) => {
     try {
       if (dirty() || plan?.entries) throw Error('Run Git in a separate command after saving changes')
+      if (args[0] === 'init' && drive) {
+        const stdout = await initialize(ctx.cwd, args.slice(1), drive)
+        return { exitCode: 0, stdout, stderr: '' }
+      }
       const repo = await repository(ctx.cwd, request)
+      if (args[0] === 'config') return await identity(repo, args.slice(1), plan, request)
       if (plan && ['add', 'restore', 'commit'].includes(args[0])) {
-        const stdout = await planWrite(repo, args, request, drive, plan)
+        const stdout = await planWrite(repo, args, request, drive, plan, ctx.cwd)
         return { exitCode: 0, stdout, stderr: '' }
       }
       if (args[0] === 'diff' || args[0] === 'show') {

@@ -43,6 +43,49 @@ internal class JustBashVerification(private val test: Instrumentation) : AutoClo
         execute(storage, path, "rm -r renamed", "workspace-write")
         check(!storage.exists(parent + "renamed"))
         verifyGit(storage, path, parent)
+        verifyFirstCommit(storage, parent)
+    }
+
+    private fun verifyFirstCommit(storage: WorkspaceStorage, parent: String) {
+        val dir = parent + "local-repo"
+        check(!storage.exists(dir) && storage.createFolder(dir) == dir)
+        val path = "$dir/first.txt"
+        fun runGit(cmd: String, policy: String = "workspace-write") = execute(storage, path, cmd, policy)
+        try {
+            check(runCatching { runGit("git init", "read-only") }.isFailure)
+            check(runCatching { execute(storage, path, "git init", "ask") { false } }.isFailure)
+            check(!storage.exists("$dir/.git"))
+            runGit("git init")
+            check(runGit("git branch --show-current", "read-only") == "main\n")
+            check(runCatching { runGit("git init -b other") }.isFailure)
+            check(runCatching { runGit("git config user.name Wrong", "read-only") }.isFailure)
+            runGit("git config --local user.name 'Device Fixture'")
+            runGit("git config user.email test@example.invalid")
+            check(runGit("git config --get user.name", "read-only") == "Device Fixture\n")
+            WorkspaceFiles.writeText(storage, "$dir/.gitignore", "*.tmp\n")
+            WorkspaceFiles.writeText(storage, "$dir/skipped.tmp", "ignored")
+            WorkspaceFiles.writeText(storage, path, "first\n")
+            val review = ScriptSnapshot(context, storage, null, ShellState(dir), JSONObject().put("command", "git add ."),
+                "ask", { _, _ -> })
+            var listed = emptyList<String>()
+            val rejection = runCatching {
+                review.execute({}, { request ->
+                    val paths = request.getJSONArray("changes")
+                    listed = List(paths.length()) { paths.getString(it) }
+                    false
+                }) { _, _, _ -> error("Rejected operation wrote changes") }
+            }
+            check(rejection.exceptionOrNull()?.message?.contains("rejected") == true)
+            check("git add $path" in listed && "git add $dir/.gitignore" in listed && listed.none { it.contains("skipped.tmp") })
+            check(!storage.exists("$dir/.git/index"))
+            runGit("git add .")
+            check(runGit("git ls-files", "read-only") == ".gitignore\nfirst.txt\n")
+            runGit("git commit -m 'first commit'")
+            check(runGit("git show HEAD:first.txt", "read-only") == "first\n")
+            check(runGit("git status --short", "read-only") == "(no output)")
+        } finally {
+            storage.deleteFolder(dir, true)
+        }
     }
 
     private fun verifyGit(storage: WorkspaceStorage, path: String, parent: String) {

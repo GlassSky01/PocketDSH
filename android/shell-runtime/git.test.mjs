@@ -34,7 +34,7 @@ test('local Git matches native queries and produces a valid index and commit', a
     assert.ok(key.startsWith('/work') && !key.includes('..'))
     const file = join(dir, key.slice(5))
     if (op === 'list') return readdirSync(file, { withFileTypes: true }).map(f => f.name + (f.isDirectory() ? '/' : ''))
-    if (op === 'gitWatch') return true
+    if (op === 'gitWatch' || op === 'gitStage') return true
     if (op === 'read') return readFileSync(file, 'utf8')
     assert.equal(op, 'gitRead')
     return readFileSync(file).toString('base64')
@@ -117,4 +117,68 @@ test('linked worktrees, pending edits and missing grants cannot fall through to 
   assert.deepEqual(calls, [])
   assert.match((await query(false)).stderr, /Linked/)
   assert.deepEqual(calls, [['list', '/work/sub']])
+})
+
+test('empty workspace to first local commit, scoped add, ignored files and deletions', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'pdsh-init-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const git = (...args) => execFileSync('git', args, { cwd: dir, encoding: 'utf8' })
+  const local = key => join(dir, key.slice(5))
+  const request = async (op, key) => {
+    assert.ok(key.startsWith('/work') && !key.includes('..'))
+    const file = local(key)
+    if (op === 'list') return readdirSync(file, { withFileTypes: true }).map(f => f.name + (f.isDirectory() ? '/' : ''))
+    if (op === 'gitWatch' || op === 'gitStage' || op === 'directory') return true
+    try { return readFileSync(file, op === 'gitRead' ? 'base64' : 'utf8') }
+    catch (e) { if (op === 'read' && e.code === 'ENOENT') return null; throw e }
+  }
+  async function run(args, cwd = '/work') {
+    const drive = workspace(request)
+    const plan = {}
+    const result = await gitCommand(request, drive.dirty, drive, plan).execute(args, { cwd })
+    assert.equal(result.exitCode, 0, result.stderr)
+    const edits = await drive.changes()
+    for (const edit of edits) if (edit.directory) mkdirSync(local(edit.path), { recursive: true })
+    for (const edit of edits) if (!edit.directory) writeFileSync(local(edit.path), edit.text)
+    for (const entry of plan.entries ?? []) {
+      const path = local(entry.path)
+      mkdirSync(join(path, '..'), { recursive: true })
+      writeFileSync(path, Buffer.from(entry.bytes, 'base64'))
+    }
+    return result.stdout
+  }
+  await assert.rejects(run(['init', '-b', '../bad']))
+  await run(['init', '-b', 'topic'])
+  await assert.rejects(run(['init']))
+  assert.equal(git('symbolic-ref', '--short', 'HEAD'), 'topic\n')
+  git('config', '--local', 'core.editor', 'example')
+  await run(['config', '--local', 'user.name', 'Mobile Tester'])
+  assert.equal(git('config', '--local', 'core.editor'), 'example\n')
+  await run(['config', 'user.email', 'tester@example.invalid'])
+  assert.equal(await run(['config', '--get', 'user.name']), 'Mobile Tester\n')
+  assert.equal(git('config', '--local', 'user.email'), 'tester@example.invalid\n')
+  await assert.rejects(run(['config', '--global', 'user.name', 'Other']))
+  await assert.rejects(run(['config', 'user.name', 'Bad\n[core]']))
+  mkdirSync(join(dir, 'sub'))
+  writeFileSync(join(dir, '.gitignore'), '*.tmp\n')
+  writeFileSync(join(dir, 'sub/a.txt'), 'first\n')
+  writeFileSync(join(dir, 'sub/ignore.tmp'), 'ignored')
+  writeFileSync(join(dir, 'b.txt'), 'root\n')
+  await run(['add', '.'], '/work/sub')
+  assert.equal(git('ls-files'), 'sub/a.txt\n')
+  await run(['add', '.'])
+  assert.equal(git('ls-files'), '.gitignore\nb.txt\nsub/a.txt\n')
+  await run(['commit', '-m', 'first local commit'])
+  assert.equal(git('log', '-1', '--format=%an <%ae>'), 'Mobile Tester <tester@example.invalid>\n')
+  assert.equal(git('status', '--porcelain'), '')
+  rmSync(join(dir, 'sub/a.txt'))
+  writeFileSync(join(dir, 'b.txt'), 'updated\n')
+  await run(['add', '.'])
+  assert.equal(git('diff', '--cached', '--name-status'), 'M\tb.txt\nD\tsub/a.txt\n')
+  const index = readFileSync(join(dir, '.git/index'))
+  mkdirSync(join(dir, 'inner/.git'), { recursive: true })
+  writeFileSync(join(dir, 'inner/another.txt'), 'nested repository')
+  await assert.rejects(run(['add', '.']), /Nested repository/)
+  assert.deepEqual(readFileSync(join(dir, '.git/index')), index)
+  git('fsck', '--no-dangling')
 })

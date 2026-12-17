@@ -9,6 +9,7 @@ internal class GitSnapshot(private val files: ShellFiles, private val active: ()
     private data class Input(val file: ShellPath, val before: ByteArray?)
     private val inputs = mutableMapOf<String, Input>()
     private val writes = linkedMapOf<ShellPath, ByteArray>()
+    private val staged = linkedSetOf<String>()
     private var total = 0
     private var watched = false
     private var meta: ShellPath? = null
@@ -40,6 +41,7 @@ internal class GitSnapshot(private val files: ShellFiles, private val active: ()
             Input(file, bytes)
         }
         if (op == "gitRead") return Base64.encodeToString(checkNotNull(input.before), Base64.NO_WRAP)
+        if (op == "gitStage") staged.add(input.file.label)
         watched = true
         if (key.endsWith("/.git/HEAD")) {
             meta = files.resolve(name.removeSuffix("/HEAD"))
@@ -70,6 +72,9 @@ internal class GitSnapshot(private val files: ShellFiles, private val active: ()
                 path.matches(Regex("objects/[0-9a-f]{2}/[0-9a-f]{38}")) -> {
                     check(!dest.root.exists(dest.path)) { "Git object already exists. Check repository state." }
                 }
+                path == "config" -> {
+                    require(entries.length() == 1 && key in inputs && data.isNotEmpty() && 0.toByte() !in data)
+                }
                 path == "index" -> {
                     require(key in inputs && data.size >= 32 && String(data, 0, 4) == "DIRC")
                 }
@@ -85,6 +90,7 @@ internal class GitSnapshot(private val files: ShellFiles, private val active: ()
     }
 
     fun describe(summary: JSONArray) {
+        staged.forEach { summary.put("git add " + it) }
         writes.keys.forEach { file ->
             if (!file.path.startsWith(checkNotNull(meta).path + "/objects/")) summary.put("Git " + file.label)
         }
@@ -93,7 +99,7 @@ internal class GitSnapshot(private val files: ShellFiles, private val active: ()
     fun verify() {
         if (!watched) return
         val root = checkNotNull(meta)
-        for (lock in listOf("index.lock", "HEAD.lock", "packed-refs.lock", "MERGE_HEAD", "CHERRY_PICK_HEAD",
+        for (lock in listOf("config.lock", "index.lock", "HEAD.lock", "packed-refs.lock", "MERGE_HEAD", "CHERRY_PICK_HEAD",
             "REVERT_HEAD", "rebase-apply", "rebase-merge", checkNotNull(branch) + ".lock")) {
             active()
             check(!root.root.exists(root.path + "/" + lock)) { "Repository busy: $lock" }
