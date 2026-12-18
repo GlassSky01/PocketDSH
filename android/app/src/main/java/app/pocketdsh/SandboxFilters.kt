@@ -17,7 +17,13 @@ import kotlin.concurrent.thread
 
 internal val filterNames = setOf("cat", "grep", "wc", "sort", "uniq", "head", "tail", "sed", "tr", "cut", "awk")
 internal const val FILTER_LIMIT = 131072
-internal data class FilterResult(val code: Int, val text: String)
+internal class FilterResult private constructor(val code: Int, private val message: String?, val raw: ByteArray?) {
+    constructor(code: Int, text: String) : this(code, text, null)
+    constructor(code: Int, bytes: ByteArray) : this(code, null, bytes)
+
+    // Decode only at the text boundary. Redirected streams may be arbitrary bytes.
+    val text: String get() = message ?: WorkspaceFiles.readText(checkNotNull(raw).inputStream(), FILTER_LIMIT)
+}
 
 /** No workspace paths, credentials or file descriptors cross into this process. */
 class SandboxFilters : Service() {

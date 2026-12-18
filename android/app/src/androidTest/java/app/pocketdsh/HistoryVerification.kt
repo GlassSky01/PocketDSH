@@ -36,7 +36,7 @@ internal fun verifyRecoveryActions(context: Context, workspace: String, storage:
     check(metadata.getInt("size") == bytes.size && metadata.getString("data").isEmpty())
     val write = JSONObject().put("file_path", "remove/sub/binary.bin").put("data", "CQ==").put("offset", 1)
     tools.call("write_binary", write, {}, { _, before, after ->
-        check(before == WorkspaceChanges.Version.Binary && after == WorkspaceChanges.Version.Binary)
+        check(before is WorkspaceChanges.Version.Binary && after is WorkspaceChanges.Version.Binary)
     })
     check(storage.readBounded("remove/sub/binary.bin", 1024).contentEquals(bytes.copyOf().apply { set(1, 9) }))
     text("read", "remove/sub/child.txt")

@@ -9,8 +9,8 @@ internal class WorkspaceChanges(private val directory: File) {
     sealed interface Version {
         data class Text(val content: String) : Version
         data object Missing : Version
-        data object Binary : Version
-        data object Oversized : Version
+        data class Binary(val sha256: String) : Version
+        data class Oversized(val sha256: String) : Version
         data object Unavailable : Version
     }
 
@@ -21,9 +21,9 @@ internal class WorkspaceChanges(private val directory: File) {
         val entry = JSONObject().put("path", path)
         val state = when {
             original == Version.Unavailable || after == Version.Unavailable -> "unavailable"
-            original == Version.Oversized || after == Version.Oversized -> "oversized"
-            original == Version.Binary || after == Version.Binary -> "binary"
             original == after -> "unchanged"
+            original is Version.Binary || after is Version.Binary -> "binary"
+            original is Version.Oversized || after is Version.Oversized -> "oversized"
             else -> {
                 val oldLines = lines(original)
                 val newLines = lines(after)
@@ -46,9 +46,13 @@ internal class WorkspaceChanges(private val directory: File) {
     companion object {
         fun version(bytes: ByteArray?): Version = when {
             bytes == null -> Version.Missing
-            bytes.size > FILTER_LIMIT -> Version.Oversized
-            else -> runCatching { Version.Text(WorkspaceFiles.readText(bytes.inputStream(), FILTER_LIMIT)) }
-                .getOrElse { Version.Binary }
+            0.toByte() in bytes -> Version.Binary(WorkspaceTransaction.digest(bytes).gitHex())
+            bytes.size > FILTER_LIMIT -> Version.Oversized(WorkspaceTransaction.digest(bytes).gitHex())
+            else -> try {
+                Version.Text(bytes.decodeToString(throwOnInvalidSequence = true))
+            } catch (_: java.nio.charset.CharacterCodingException) {
+                Version.Binary(WorkspaceTransaction.digest(bytes).gitHex())
+            }
         }
 
         private fun lines(version: Version): List<String> {

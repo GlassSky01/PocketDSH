@@ -36,6 +36,32 @@ class ShellFilesTest {
         assertEquals(listOf("out", "next", "out", "next"), changes)
     }
 
+    @Test fun catAndStreamRedirectsAreBinarySafeAndCheckForLateWrites() {
+        val data = ByteArray(210_000) { it.toByte() }
+        val tail = byteArrayOf(0, -1, -64, 10)
+        source.writeBytes(data)
+        target.writeBytes(byteArrayOf(1, 0))
+        fun run(command: String, stream: (() -> FilterResult)? = null) =
+            WorkspaceShell(command, root, null, stream = { _, _, _ -> checkNotNull(stream).invoke() })
+                .execute(true, cache, {}, { _, _ -> error("Expected raw bytes") }) { path, _, _ -> changes.add(path) }
+        assertFalse(run("cat in > out").isError)
+        assertArrayEquals(data, target.readBytes())
+        assertFalse(run("cat in in >> out").isError)
+        assertArrayEquals(data + data + data, target.readBytes())
+        assertFalse(run("head -n 1 in >> out") { FilterResult(0, tail) }.isError)
+        assertArrayEquals(data + data + data + tail, target.readBytes())
+        assertTrue(run("head -n 1 in > out") { FilterResult(1, "failed") }.isError)
+        assertArrayEquals(data + data + data + tail, target.readBytes())
+        assertThrows(IllegalStateException::class.java) {
+            run("head -n 1 in > out") {
+                target.writeBytes(tail)
+                FilterResult(0, byteArrayOf(1))
+            }
+        }
+        assertArrayEquals(tail, target.readBytes())
+        assertEquals(listOf("out", "out", "out"), changes)
+    }
+
     @Test fun failedMoveRestoresExistingOrMissingDestination() {
         for (initial in listOf(null, "old contents")) {
             source.writeText("move me")

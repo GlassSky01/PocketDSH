@@ -153,7 +153,7 @@ internal class FilterPipeline(private val context: Context, private val plan: St
                 data.setDataSize(0)
                 sent.get(3, TimeUnit.SECONDS)
                 active()
-                return FilterResult(code, bytes.inputStream().use { input -> WorkspaceFiles.readText(input, FILTER_LIMIT) })
+                return FilterResult(code, bytes)
             }
         } finally {
             binder = null

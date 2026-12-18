@@ -20,7 +20,7 @@ internal fun verifyBinaryScripts(context: Context, storage: WorkspaceStorage) {
         val args = JSONObject().put("command", command)
         val result = ScriptSnapshot(context, storage, null, cwd, args, policy, { _, _ -> })
             .execute({}, approve, owner) { path, before, after ->
-                check(before == WorkspaceChanges.Version.Binary || after == WorkspaceChanges.Version.Binary)
+                check(before is WorkspaceChanges.Version.Binary || after is WorkspaceChanges.Version.Binary)
                 observed.add(path)
             }
         check(!result.isError) { result.content }
@@ -31,6 +31,14 @@ internal fun verifyBinaryScripts(context: Context, storage: WorkspaceStorage) {
     storage.createFolder(directory)
     try {
         put("all.bin", raw)
+        val command = WorkspaceShell("cat all.bin > redirected.bin && head -n 1 all.bin >> redirected.bin",
+            storage, null, ShellState(directory), historyOwner = owner) { plan, files, active ->
+            FilterPipeline(context, plan, files).run(active)
+        }
+        check(!command.execute(true, context.fileTransactions, {}, { _, _ -> error("Expected streaming IO") }) { _, _, _ -> }.isError)
+        check(get("redirected.bin").contentEquals(raw + raw.copyOf(11)))
+        history.undo(storage, null, owner, history.review(owner).revision)
+        check(!storage.exists("$directory/redirected.bin"))
         val js = """node -e 'const fs=require("fs"), b=fs.readFileSync("all.bin"); b[1]=254; fs.writeFileSync("all.bin",b)'"""
         check(runCatching { run(js, "read-only") }.exceptionOrNull()?.message?.contains("Read-only") == true)
         check(runCatching { run(js, "ask") { false } }.exceptionOrNull()?.message?.contains("rejected") == true)

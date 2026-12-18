@@ -461,7 +461,16 @@ private fun verifyWorkspaceChanges(dir: File) {
     val missing = WorkspaceChanges.Version.Missing
     check(changes.record("new.txt", missing, text("one\ntwo\n")).getInt("added") == 2)
     check(changes.record("new.txt", text("one\ntwo\n"), missing).getString("state") == "unchanged")
-    check(changes.record("image.png", WorkspaceChanges.Version.Binary, missing).getString("state") == "binary")
+    val binary = WorkspaceChanges.version(byteArrayOf(0, -1))
+    val other = WorkspaceChanges.version(byteArrayOf(0, -2))
+    check(changes.record("image.png", binary, missing).getString("state") == "binary")
+    check(changes.record("image.png", missing, other).getString("state") == "binary")
+    check(changes.record("image.png", other, WorkspaceChanges.version(byteArrayOf(0, -1))).getString("state") == "unchanged")
+    check(WorkspaceChanges.version(byteArrayOf(-1)) is WorkspaceChanges.Version.Binary)
+    check(WorkspaceChanges.version(ByteArray(FILTER_LIMIT + 1)) is WorkspaceChanges.Version.Binary)
+    val large = WorkspaceChanges.version(ByteArray(FILTER_LIMIT + 1) { 65 })
+    check(changes.record("large", large, missing).getString("state") == "oversized")
+    check(changes.record("large", missing, large).getString("state") == "unchanged")
     check(changes.record("line.txt", text("a"), text("a\n")).getString("state") == "unchanged")
 }
 

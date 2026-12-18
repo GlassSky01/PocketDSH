@@ -86,17 +86,27 @@ internal class WorkspaceShell(
     private fun pipeline(line: ShellLine, files: ShellFiles, active: () -> Unit,
                          filter: (List<String>, String) -> FilterResult): FilterResult {
         var target = line.target?.let { files.resolve(expandWord(it, state)) }
-        var before = target?.let(files::prior)
+        val single = line.stages.singleOrNull()
+        if (target != null && single != null && single.first() == "cat" && single.size > 1) {
+            val args = single.drop(1).map { expandWord(it, state) }
+            require(args.sumOf { it.length } <= 16384 && args.none { it.startsWith("-") }) { unsupported }
+            val sources = args.flatMap(files::expand).map(files::resolve)
+            require(sources.size in 1..64)
+            files.redirect(target, files.priorBytes(target), line.redirect == ">>") { files.stream(sources, it, active) }
+            return FilterResult(0, "")
+        }
         if (stream != null) {
             val plan = StreamPlan.parse(line, state, files)
             if (plan != null) {
+                val previous = target?.let(files::priorBytes)
                 val result = stream.invoke(plan, files, active)
                 if (result.code != 0 || target == null) return result
                 active()
-                files.save(target, before, (if (line.redirect == ">>") before.orEmpty() else "") + result.text)
+                files.redirect(target, previous, line.redirect == ">>") { it.write(result.raw ?: result.text.toByteArray()) }
                 return FilterResult(0, "")
             }
         }
+        var before = target?.let(files::prior)
         var text = ""
         for ((index, words) in line.stages.withIndex()) {
             active()

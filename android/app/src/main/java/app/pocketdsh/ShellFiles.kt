@@ -162,6 +162,24 @@ internal class ShellFiles(
     private fun contents(file: ShellPath): ByteArray =
         file.root.readBounded(file.path, BinaryFiles.FILE_LIMIT, active)
 
+    fun priorBytes(file: ShellPath): ByteArray? {
+        require(file.path != ".") { "$denied Cannot modify a root." }
+        return if (file.root.exists(file.path)) contents(file) else null
+    }
+
+    fun redirect(file: ShellPath, before: ByteArray?, append: Boolean, produce: (java.io.OutputStream) -> Unit) {
+        val sink = object : java.io.ByteArrayOutputStream() {
+            private fun limit(length: Int) {
+                require(length <= BinaryFiles.FILE_LIMIT - size()) { "[limit] File exceeds 16 MiB." }
+            }
+            override fun write(b: Int) { limit(1); super.write(b) }
+            override fun write(b: ByteArray, off: Int, len: Int) { limit(len); super.write(b, off, len) }
+        }
+        if (append && before != null) sink.write(before)
+        produce(sink)
+        commit(Edit(file, before, sink.toByteArray()))
+    }
+
     fun modify(op: String, args: List<String>) {
         val parents = op == "mkdir" && args.firstOrNull() == "-p"
         val operands = if (parents) args.drop(1) else args
@@ -201,7 +219,7 @@ internal class ShellFiles(
                 val target = resolve(operands.last())
                 require(file.root === target.root && file.path != target.path && target.path != ".") { "$denied Use distinct files within one root." }
                 val content = contents(file)
-                val prior = if (target.root.exists(target.path)) contents(target) else null
+                val prior = priorBytes(target)
                 val copy = Edit(target, prior, content)
                 if (op == "mv") commit(copy, Edit(file, content, null))
                 else {
