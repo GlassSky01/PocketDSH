@@ -17,12 +17,24 @@ import kotlin.concurrent.thread
 
 internal val filterNames = setOf("cat", "grep", "wc", "sort", "uniq", "head", "tail", "sed", "tr", "cut", "awk")
 internal const val FILTER_LIMIT = 131072
-internal class FilterResult private constructor(val code: Int, private val message: String?, val raw: ByteArray?) {
-    constructor(code: Int, text: String) : this(code, text, null)
-    constructor(code: Int, bytes: ByteArray) : this(code, null, bytes)
+internal class FilterResult private constructor(
+    val code: Int, private val message: String?, val raw: ByteArray?, val diagnostics: String
+) {
+    constructor(code: Int, text: String) : this(code, text, null, "")
+    constructor(code: Int, bytes: ByteArray, diagnostics: String = "") : this(code, null, bytes, diagnostics)
 
-    // Decode only at the text boundary. Redirected streams may be arbitrary bytes.
-    val text: String get() = message ?: WorkspaceFiles.readText(checkNotNull(raw).inputStream(), FILTER_LIMIT)
+    // Decode only at the chat boundary. Never substitute invalid bytes in a file.
+    val text: String get() {
+        if (message != null) return message
+        val hint = "Binary output. Redirect to a file and use read_binary to inspect it."
+        val stdout = try {
+            checkNotNull(raw).decodeToString(throwOnInvalidSequence = true)
+        } catch (_: java.nio.charset.CharacterCodingException) {
+            throw IllegalArgumentException(hint)
+        }
+        require('\u0000' !in stdout) { hint }
+        return stdout + diagnostics
+    }
 }
 
 /** No workspace paths, credentials or file descriptors cross into this process. */

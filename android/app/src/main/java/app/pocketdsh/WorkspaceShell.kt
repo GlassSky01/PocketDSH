@@ -103,7 +103,7 @@ internal class WorkspaceShell(
                 if (result.code != 0 || target == null) return result
                 active()
                 files.redirect(target, previous, line.redirect == ">>") { it.write(result.raw ?: result.text.toByteArray()) }
-                return FilterResult(0, "")
+                return FilterResult(0, result.diagnostics)
             }
         }
         var before = target?.let(files::prior)

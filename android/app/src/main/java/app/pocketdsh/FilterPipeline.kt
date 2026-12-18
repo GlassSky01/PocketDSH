@@ -14,6 +14,7 @@ import java.io.InputStream
 import java.io.OutputStream
 import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.ExecutionException
 import java.util.concurrent.FutureTask
 import java.util.concurrent.TimeUnit
 import kotlin.concurrent.thread
@@ -143,17 +144,18 @@ internal class FilterPipeline(private val context: Context, private val plan: St
                 val sent = asyncFilter {
                     sink.use { output -> files.stream(plan.input, output, active) }
                 }
-                check(remote.transact(PIPELINE, data, reply, 0))
+                check(remote.transact(PIPELINE, data, reply, 0)) { "Isolated filter pipeline failed." }
                 reply.readException()
                 val code = reply.readInt()
                 val bytes = checkNotNull(reply.createByteArray())
-                require(bytes.size <= FILTER_LIMIT)
+                val diagnostics = checkNotNull(reply.readString())
+                require(bytes.size + diagnostics.toByteArray().size <= FILTER_LIMIT)
                 // A short-circuiting head may have consumed just a prefix.
                 read.close()
                 data.setDataSize(0)
                 sent.get(3, TimeUnit.SECONDS)
                 active()
-                return FilterResult(code, bytes)
+                return FilterResult(code, bytes, diagnostics)
             }
         } finally {
             binder = null
@@ -168,6 +170,15 @@ internal class FilterPipeline(private val context: Context, private val plan: St
 
 private fun <T> asyncFilter(block: () -> T) = FutureTask(block).also {
     thread(name = "filter-pipe", isDaemon = true, block = it::run)
+}
+
+private fun FutureTask<ByteArray>.outputBytes(): ByteArray = try {
+    get(1, TimeUnit.SECONDS)
+} catch (error: ExecutionException) {
+    // Binder cannot marshal ExecutionException. Preserve the limit failure
+    // instead of making a truncated output look like a successful redirect.
+    if (error.cause is FileTooLarge) throw IllegalArgumentException("[limit] Filter output exceeds 128 KiB.")
+    throw IllegalStateException("Could not read filter output.", error.cause)
 }
 
 private class FilterChildren {
@@ -219,7 +230,7 @@ internal object IsolatedPipelines {
                         }
                     }
                 }
-                fun read(source: InputStream) = asyncFilter { source.use { WorkspaceFiles.readText(it, FILTER_LIMIT) } }
+                fun read(source: InputStream) = asyncFilter { source.use { it.readBounded(FILTER_LIMIT) {} } }
                 val errors = children.map { read(it.errorStream) }
                 val output = read(children.last().inputStream)
                 val end = System.nanoTime() + TimeUnit.SECONDS.toNanos(25)
@@ -227,17 +238,20 @@ internal object IsolatedPipelines {
                     check(child.waitFor((end - System.nanoTime()).coerceAtLeast(1), TimeUnit.NANOSECONDS)) { "Filter timed out" }
                 }
                 for (pump in pumps) pump.get(2, TimeUnit.SECONDS)
-                val result = buildString {
-                    append(output.get(1, TimeUnit.SECONDS))
+                // Only stdout belongs in a redirected file. Keep its exact
+                // bytes all the way across Binder, including NUL and non-UTF-8.
+                val result = output.outputBytes()
+                val diagnostics = buildString {
                     for (error in errors) {
-                        val text = error.get(1, TimeUnit.SECONDS)
-                        if (text.isNotEmpty()) append("[stderr]\n").append(text)
+                        val bytes = error.outputBytes()
+                        if (bytes.isNotEmpty()) append("[stderr]\n").append(bytes.decodeToString().replace('\u0000', '\uFFFD'))
                     }
-                }.toByteArray()
-                require(result.size <= FILTER_LIMIT) { "[limit] Filter output exceeds 128 KiB." }
+                }
+                require(result.size + diagnostics.toByteArray().size <= FILTER_LIMIT) { "[limit] Filter output exceeds 128 KiB." }
                 reply.writeNoException()
                 reply.writeInt(children.last().exitValue())
                 reply.writeByteArray(result)
+                reply.writeString(diagnostics)
             } finally {
                 running.remove(id)
                 runCatching { id.unlinkToDeath(death, 0) }

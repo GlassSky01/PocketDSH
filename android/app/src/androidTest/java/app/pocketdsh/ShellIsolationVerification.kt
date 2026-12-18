@@ -52,6 +52,12 @@ private fun verifyBroker(context: Context) {
             check(run("cat big.log | head -n 2 | wc -l").trim().toInt() == 2)
             val hash = java.security.MessageDigest.getInstance("SHA-256").digest(big.readBytes()).gitHex()
             check(run("sha256sum big.log").startsWith(hash))
+            val existing = File(dir, "too-big.bin").apply { writeBytes(byteArrayOf(0, -1)) }
+            try {
+                val failure = runCatching { run("cat big.log | cat > too-big.bin", "workspace-write") }.exceptionOrNull()
+                check(failure?.message?.contains("128 KiB") == true) { failure.toString() }
+                check(existing.readBytes().contentEquals(byteArrayOf(0, -1)))
+            } finally { existing.delete() }
         } finally { big.delete() }
         val script = File(dir, "entry.sh")
         val library = File(dir, "lib.sh")

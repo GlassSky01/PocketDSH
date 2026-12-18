@@ -621,6 +621,23 @@ internal class JustBashVerification(private val test: Instrumentation) : AutoClo
                 .exceptionOrNull()?.message?.contains("skipped file") == true)
             check(large.length() == SCRIPT_FILE_LIMIT + 1L)
             check(large.delete())
+            // Exercise the real WebView/worker bridge at the raw-byte boundary.
+            // A plain JVM test misses Base64 and JSON expansion on Android.
+            val boundary = File(dir, "boundary.bin")
+            val expected = ByteArray(SCRIPT_FILE_LIMIT) { (it xor (it ushr 4)).toByte() }
+            boundary.writeBytes(expected)
+            execute(storage, note.name, """python3 -c 'from pathlib import Path
+p=Path("boundary.bin")
+data=bytearray(p.read_bytes())
+data[-1]=123
+p.write_bytes(data)'""", "workspace-write")
+            expected[expected.lastIndex] = 123
+            check(boundary.readBytes().contentEquals(expected))
+            execute(storage, note.name, """node -e 'const fs=require("fs"), b=fs.readFileSync("boundary.bin",null);
+b[15]=240; fs.writeFileSync("boundary.bin",b)'""", "workspace-write")
+            expected[15] = -16
+            check(boundary.readBytes().contentEquals(expected))
+            check(boundary.delete())
             verifyBinaryScripts(context, storage)
             check(runCatching { script("python -c 'open(\"/system/build.prop\")'") }.isFailure)
             return "PASS: guest scripts, imports, loader restart after memory trim, text and binary pipelines, ZIP, permissions, stale-write protection, undo and skipped files. JS cold $loaded ms, Python $python ms.\n"

@@ -48,7 +48,9 @@ class ShellFilesTest {
         assertArrayEquals(data, target.readBytes())
         assertFalse(run("cat in in >> out").isError)
         assertArrayEquals(data + data + data, target.readBytes())
-        assertFalse(run("head -n 1 in >> out") { FilterResult(0, tail) }.isError)
+        val redirected = run("head -n 1 in >> out") { FilterResult(0, tail, "[stderr]\nwarning\n") }
+        assertFalse(redirected.isError)
+        assertTrue(redirected.content.contains("warning"))
         assertArrayEquals(data + data + data + tail, target.readBytes())
         assertTrue(run("head -n 1 in > out") { FilterResult(1, "failed") }.isError)
         assertArrayEquals(data + data + data + tail, target.readBytes())
@@ -60,6 +62,15 @@ class ShellFilesTest {
         }
         assertArrayEquals(tail, target.readBytes())
         assertEquals(listOf("out", "out", "out"), changes)
+    }
+
+    @Test fun pipelineSeparatesDiagnosticsAndOnlyDecodesDisplayedOutput() {
+        assertEquals("ok\n[stderr]\nwarning\n", FilterResult(0, "ok\n".toByteArray(), "[stderr]\nwarning\n").text)
+        for (invalid in listOf(byteArrayOf(0), byteArrayOf(-1), byteArrayOf(-64, 10))) {
+            val result = FilterResult(0, invalid)
+            assertArrayEquals(invalid, result.raw)
+            assertTrue(assertThrows(IllegalArgumentException::class.java) { result.text }.message!!.contains("read_binary"))
+        }
     }
 
     @Test fun failedMoveRestoresExistingOrMissingDestination() {
