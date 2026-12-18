@@ -61,7 +61,6 @@ internal fun verifyAgentContext(cache: File) {
     }
     verifyUserQuestions()
     verifyApprovals(cache)
-    verifyBinaryAgent(cache)
     verifyGoalsAndCheckpoints(cache)
     verifyShell(cache)
     verifySkills(cache)
@@ -216,6 +215,7 @@ internal fun verifyAgentContext(cache: File) {
         val source = LocalHomeStorage(File(root, ".dsh").apply { check(mkdir()) })
         WorkspaceFiles.writeText(source, "AGENTS.md", "global-guidance")
         verifyTextTools(root)
+        verifyBinaryAgent(root)
         verifyToolLoop(root, source)
         verifyHomeTools(source)
         verifyHomeOnlyAgent(root, source)
