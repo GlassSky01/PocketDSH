@@ -78,3 +78,27 @@ test('only paired image references travel on the native side channel', () => {
     undefined, undefined, true, unmatched)
   assert.deepEqual(unmatched, [])
 })
+
+test('binary metadata remains history and is never replayed as incomplete tool arguments', () => {
+  const binary = ['read_binary', 'write_binary'].map((name, i) => ({
+    ...tool('raw' + i, i, name),
+    input: JSON.stringify({ file_path: 'data.bin', bytes: 42, sha256: 'digest' }),
+    output: JSON.stringify({ size: 42, sha256: 'digest', dataOmitted: true }),
+  }))
+  const turn = {
+    ...reply,
+    blocks: [...binary.map(item => ({ type: 'pocketdsh_tool', id: item.activityId, name: item.name, status: 'done' })),
+      { type: 'text', text: 'saved' }],
+    contextInjections: [],
+    toolResults: binary,
+  }
+  const messages = replay(turn)
+  for (const history of [messages, openAIMessages(messages)]) {
+    const json = JSON.stringify(history)
+    assert.match(json, /agent-history/)
+    assert.match(json, /write_binary/)
+    assert.match(json, /read_binary/)
+    assert.match(json, /dataOmitted/)
+    assert.doesNotMatch(json, /tool_calls|tool_use_id|"type":"tool_use"/)
+  }
+})

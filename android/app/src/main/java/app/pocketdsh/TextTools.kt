@@ -83,10 +83,7 @@ internal class TextTools(private val workspace: WorkspaceStorage?, private val h
 
     private fun byteNumber(args: JSONObject, key: String): Int? {
         if (!args.has(key)) return null
-        val value = args.get(key) as Number
-        val number = value.toInt()
-        require(number >= 0 && number.toDouble() == value.toDouble()) { "INVALID_ARGUMENT: invalid $key." }
-        return number
+        return BinaryFiles.number(args.opt(key), key)
     }
 
     private fun readBinary(file: Target, args: JSONObject): String {

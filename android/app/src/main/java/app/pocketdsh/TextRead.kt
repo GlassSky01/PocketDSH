@@ -12,20 +12,7 @@ private const val WINDOW_BYTES = 50 * 1024
 /** Hash the original bytes, including any BOM. Only buffer the visible part of a line. */
 internal fun readWindow(source: InputStream, hash: MessageDigest, label: String, offset: Int,
                         limit: Int, active: () -> Unit): String {
-    val stream = object : DigestInputStream(source, hash) {
-        private var sample = 8192
-        override fun read(buffer: ByteArray, off: Int, len: Int): Int {
-            val count = super.read(buffer, off, len)
-            if (sample > 0 && count > 0) {
-                val checked = minOf(sample, count)
-                for (i in off until off + checked) {
-                    require(buffer[i] != 0.toByte()) { "FS_NOT_TEXT: cannot read \"$label\": binary file" }
-                }
-                sample -= checked
-            }
-            return count
-        }
-    }
+    val stream = DigestInputStream(source, hash)
     val reader = InputStreamReader(stream, Charsets.UTF_8.newDecoder())
     val buffer = CharArray(8192)
     val line = StringBuilder(LINE_LIMIT + 2)
@@ -64,7 +51,10 @@ internal fun readWindow(source: InputStream, hash: MessageDigest, label: String,
             first = false
             while (start < size) {
                 var end = start
-                while (end < size && buffer[end] != '\n') end++
+                while (end < size && buffer[end] != '\n') {
+                    require(buffer[end] != '\u0000') { "FS_NOT_TEXT: binary file \"$label\". Use read_binary for bytes." }
+                    end++
+                }
                 if (end > start) {
                     hasText = true
                     if (wanted()) line.append(buffer, start, minOf(end - start, LINE_LIMIT + 2 - line.length))
@@ -74,7 +64,7 @@ internal fun readWindow(source: InputStream, hash: MessageDigest, label: String,
             }
         }
     } catch (error: CharacterCodingException) {
-        throw IllegalArgumentException("FS_NOT_TEXT: cannot read \"$label\": invalid UTF-8", error)
+        throw IllegalArgumentException("FS_NOT_TEXT: invalid UTF-8 in \"$label\". Use read_binary for bytes.", error)
     }
     if (hasText) flush()
     require(offset <= maxOf(total, 1L)) { "FS_NOT_FOUND: offset $offset is out of range for \"$label\" ($total lines)" }

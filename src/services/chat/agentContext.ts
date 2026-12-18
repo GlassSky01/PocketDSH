@@ -27,6 +27,9 @@ export function replayTools(reply: AssistantMessage, used: Set<string>) {
     const result = byActivity.get(block.id)
     if (!result || result.name !== block.name || !/^[a-zA-Z0-9_-]{1,64}$/.test(result.name) ||
         !/^[a-zA-Z0-9_-]+$/.test(result.id) || used.has(result.id)) {return}
+    // Binary calls retain metadata only. Replaying a write without its data
+    // would send an invalid tool call. Use the history summary for both sides.
+    if (result.name === 'write_binary' || result.name === 'read_binary') {return}
     let input: unknown
     try {
       input = JSON.parse(result.input)

@@ -43,14 +43,20 @@ internal class WorkspaceAgent(
     }
     private data class ToolCall(val id: String, val name: String, val args: JSONObject?) {
         // Keep payloads out of the approval, chat history, hook events and local trace.
-        fun publicInput(): JSONObject? {
+        fun publicInput(forApproval: Boolean = false): JSONObject? {
             if (name != "write_binary" || args == null) return args
             val input = JSONObject()
             for (key in listOf("file_path", "offset", "sandbox_permissions", "justification")) {
                 if (args.has(key)) input.put(key, args.opt(key))
             }
-            val bytes = (args.opt("data") as? String)?.let { runCatching { BinaryFiles.decode(it) }.getOrNull() }
-            if (bytes == null) return input.put("invalidData", true)
+            val bytes = try {
+                require((args.opt("file_path") as? String)?.isNotBlank() == true) { "INVALID_ARGUMENT: file_path is required." }
+                if (args.has("offset")) BinaryFiles.number(args.opt("offset"), "offset")
+                BinaryFiles.decode(args.opt("data") as? String ?: error("INVALID_ARGUMENT: data is required."))
+            } catch (e: Exception) {
+                if (forApproval) throw e
+                return input.put("invalidData", true)
+            }
             return input.put("bytes", bytes.size).put("sha256", WorkspaceTransaction.digest(bytes).gitHex())
         }
     }
@@ -346,7 +352,7 @@ internal class WorkspaceAgent(
                         }
                         if (filePolicy == "ask" || filePolicy == "request-write") {
                             val gate = checkNotNull(questions) { "Approval unavailable. Operation denied." }
-                            val approved = gate.approve(call.name, checkNotNull(call.publicInput()))
+                            val approved = gate.approve(call.name, checkNotNull(call.publicInput(forApproval = true)))
                             ensureActive()
                             approval = if (approved) "approved" else "rejected"
                             check(approved) { "The user rejected this file operation. Do not retry it another way." }
@@ -467,7 +473,10 @@ internal class WorkspaceAgent(
                     .put("durationMs", finished - toolStartedAt).toString())
                 val preview = if (call.name in setOf("read_tool_output", UserQuestions.NAME, "get_goal", "create_goal", "update_goal")) WorkspaceToolOutputs.Preview(toolOutput.content)
                     else if (!toolOutput.isError && call.name == "read_binary") {
-                        val metadata = JSONObject(toolOutput.content).apply { remove("data") }
+                        val metadata = JSONObject(toolOutput.content).apply {
+                            if (getInt("length") > 0) put("dataOmitted", true)
+                            remove("data")
+                        }
                         WorkspaceToolOutputs.Preview(metadata.toString(), modelText = toolOutput.content)
                     }
                     else if (!toolOutput.isError && call.name == "job_output") outputs.job(toolOutput.content)

@@ -14,6 +14,13 @@ internal object BinaryFiles {
 
     data class Window(val size: Int, val hash: ByteArray, val bytes: ByteArray, val nextOffset: Int?)
 
+    fun number(value: Any?, key: String): Int {
+        require(value is Number && value.toInt() in 0..FILE_LIMIT && value.toInt().toDouble() == value.toDouble()) {
+            "INVALID_ARGUMENT: invalid $key."
+        }
+        return value.toInt()
+    }
+
     fun encode(bytes: ByteArray): String = Base64.getEncoder().encodeToString(bytes)
 
     fun decode(data: String, limit: Int = WRITE_LIMIT): ByteArray {

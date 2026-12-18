@@ -274,6 +274,10 @@ internal fun verifyTextTools(cache: File) {
     check(read(window.name).contains("Showing lines 1-26. Use offset=27"))
     window.writeBytes(byteArrayOf(0, 1))
     rejected("FS_NOT_TEXT") { read(window.name) }
+    window.writeText("first\n" + "x".repeat(90_000) + "\u0000tail")
+    rejected("read_binary") { call("read", "file_path" to window.name, "limit" to 1) }
+    val trailing = JSONObject(call("read_binary", "file_path" to window.name, "offset" to 90_006, "limit" to 1))
+    check(trailing.getString("data") == "AA==")
     window.writeBytes(byteArrayOf(0xc3.toByte()))
     rejected("FS_NOT_TEXT") { read(window.name) }
     window.bufferedWriter().use { writer ->

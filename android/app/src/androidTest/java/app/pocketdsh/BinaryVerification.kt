@@ -80,7 +80,9 @@ internal fun verifyBinaryAgent(cache: File) {
         check(step == 3 && approvals == if (policy == "read-only") 0 else 1)
         check(events.none { payload in it } && payload !in journal.readText())
         val results = events.filter { it.startsWith("{") }.mapNotNull { JSONObject(it).optJSONObject("result") }
-        check(results.size == 2 && !JSONObject(results.first().getString("output")).has("data"))
+        check(results.size == 2)
+        val summary = JSONObject(results.first().getString("output"))
+        check(!summary.has("data") && summary.getBoolean("dataOmitted"))
         check(!JSONObject(results.last().getString("input")).has("data"))
         check(results.last().getBoolean("isError") == (policy != "request-write"))
         if (policy == "request-write") {

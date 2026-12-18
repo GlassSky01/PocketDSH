@@ -3,6 +3,21 @@ import { editAnswer, submitQuestions, useQuestions } from '../../services/androi
 import { useChatStore } from '../../services/chat/store.js'
 import styles from './QuestionPanel.module.css'
 
+function BinaryWriteReview({ input }: { input: Record<string, unknown> }) {
+  const t = useTranslate()
+  const { file_path, offset, bytes, sha256, justification } = input
+  return (
+    <>
+      <pre><bdi>{String(file_path)}</bdi></pre>
+      {typeof justification === 'string' && <p>{justification}</p>}
+      <p>{typeof offset === 'number'
+        ? t('binaryWriteAt', { offset, size: Number(bytes) })
+        : bytes === 0 ? t('binaryWriteEmpty') : t('binaryWriteReplace', { size: Number(bytes) })}</p>
+      <small>SHA-256 · <bdi>{String(sha256)}</bdi></small>
+    </>
+  )
+}
+
 function FileRecoveryReview({ input }: { input: Record<string, unknown> }) {
   const t = useTranslate()
   const { path, previousBytes, folder } = input
@@ -49,17 +64,18 @@ export function QuestionPanel({ session }: { session: string }) {
   if (!batch) {return null}
   if (batch.approval) {
     const recovery = batch.approval.tool === 'workspace_recovery'
+    const binary = batch.approval.tool === 'write_binary'
     const goal = batch.approval.tool.endsWith('_goal')
     const shell = batch.approval.tool === 'android_shell'
     const scoped = shell && batch.approval.arguments.sandbox_permissions === 'workspace-write'
     const background = shell && batch.approval.arguments.run_in_background === true
     const schedule = batch.approval.tool.startsWith('schedule_')
-    const title = recovery ? t('fileRecoveryTitle') : schedule ? t('scheduleReview') : batch.approval.tool === 'session_send_message' ? t('sessionSendReview') :
+    const title = binary ? t('processWriteBinary') : recovery ? t('fileRecoveryTitle') : schedule ? t('scheduleReview') : batch.approval.tool === 'session_send_message' ? t('sessionSendReview') :
       background ? t('shellBackgroundReview') : t(goal ? 'goalApprove' : shell ? 'shellReview' : 'fileApproval')
     return (
       <section className={styles.panel} key={batch.token} aria-label={title}>
         <div className={styles.approval}>
-          <strong>{batch.agent && batch.agent + ' · '}{title}{!recovery && ' · ' + batch.approval.tool}</strong>
+          <strong>{batch.agent && batch.agent + ' · '}{title}{!recovery && !binary && ' · ' + batch.approval.tool}</strong>
           {shell && <p>{t(scoped ? 'shellScopedReview' : 'shellWarning')}</p>}
           {shell && typeof batch.approval.arguments.justification === 'string' &&
             <p>{t(scoped ? 'agentFileWrite' : 'agentFullAccess')} · {batch.approval.arguments.justification}</p>}
@@ -67,7 +83,8 @@ export function QuestionPanel({ session }: { session: string }) {
             <pre>{batch.approval.arguments.changes.join('\n')}</pre>}
           {scoped && JSON.stringify(batch.approval.arguments.variables ?? {}) !== '{}' &&
             <pre>{JSON.stringify(batch.approval.arguments.variables, null, 2)}</pre>}
-          {recovery ? <FileRecoveryReview input={batch.approval.arguments} /> :
+          {binary ? <BinaryWriteReview input={batch.approval.arguments} /> :
+          recovery ? <FileRecoveryReview input={batch.approval.arguments} /> :
           schedule ? <ScheduleReview session={session} input={batch.approval.arguments} /> :
           <pre>{shell ? String(batch.approval.arguments.directory) + '\n$ ' + String(batch.approval.arguments.command)
             : JSON.stringify(batch.approval.arguments, null, 2)}</pre>}
